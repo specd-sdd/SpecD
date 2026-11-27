@@ -4,14 +4,19 @@ description:
   Use this skill to review code exhaustively. Supports local changes (staged/working tree),
   remote Pull Requests (by number or URL), and full codebase reviews. Analyzes correctness,
   maintainability, security, architecture compliance, and more using parallel subagents
-  with the most capable model.
+  when available.
 argument-hint: '[PR number, URL, or leave empty for local changes]'
-allowed-tools: Bash(git *), Bash(gh *), Bash(npm run *), Bash(pnpm run *), Bash(npx *), Read, Grep, Glob, Agent, mcp__gitnexus__query, mcp__gitnexus__context, mcp__gitnexus__impact, mcp__gitnexus__detect_changes, mcp__gitnexus__cypher, ReadMcpResourceTool, ListMcpResourcesTool
+allowed-tools: Bash(git *), Bash(gh *), Bash(npm run *), Bash(pnpm run *), Bash(npx *), Bash(node *), Bash(specd *), Read, Grep, Glob, Agent, Write
 ---
 
 # Code Reviewer
 
-Conduct exhaustive, professional code reviews. Always use the **most capable model** (`model: "opus"`) for all Agent subagents.
+Conduct exhaustive, professional code reviews. Do **not** pin or override the model for
+subagents — use the runtime default. Prefer SpecD's code graph (`specd graph`) for
+navigation and blast-radius analysis over ad hoc grep/glob.
+
+In this monorepo, invoke the CLI via `node packages/cli/dist/index.js ...` (not bare
+`specd`) when running graph or project commands.
 
 ---
 
@@ -73,30 +78,59 @@ Flag files with > 5 commits in the last 20 as high-churn. Spend proportionally m
 
 The review MUST verify compliance against ALL applicable specs, not a cherry-picked subset.
 
-**Step 1 — Load global specs (apply to every file in every package):**
+**Always use the SpecD CLI to discover and read specs. Never open `specs/**`paths with
+Read/Glob/find, and never guess filesystem paths.** Spec IDs are`workspace:capability-path`
+(look them up — do not invent them).
 
-Discover and read every `spec.md` under `specs/_global/`:
-
-```bash
-find specs/_global -name 'spec.md' -type f
-```
-
-Read ALL of them. Each one is a binding constraint. Common ones include architecture, conventions, testing, commits, docs, eslint, spec-layout, schema-format, config — but do not assume a fixed list. Read whatever exists.
-
-Also read the paired `verify.md` in each directory if you need to understand edge cases or expected behaviour for a particular rule.
-
-**Step 2 — Load scope-specific specs (apply to the package being reviewed):**
-
-For each package in scope, discover and read its specs:
+**Step 1 — Load binding project context and project-wide specs:**
 
 ```bash
-# Example: when reviewing @specd/core
-find specs/core -name 'spec.md' -type f
+node packages/cli/dist/index.js project context --format text
+node packages/cli/dist/index.js project context-specs --format toon
 ```
 
-These are binding for that package and add to (not replace) the global constraints.
+`project context` entries are binding directives — follow them. `context-specs` lists the
+project-pattern and workspace-pattern spec IDs that belong in review scope.
 
-**Step 3 — Load active Architecture Decision Records:**
+**Step 2 — Discover specs in scope:**
+
+```bash
+# Catalog (IDs + titles)
+node packages/cli/dist/index.js specs list --format text --summary
+
+# Narrow to a workspace under review (repeatable)
+node packages/cli/dist/index.js specs list --workspace <name> --format text --summary
+
+# Map changed code → related specs via the graph
+node packages/cli/dist/index.js graph search "<keyword>" --specs --format toon
+```
+
+Include every project-context / `_global`-style binding spec that applies, plus every
+workspace/package spec that maps to the files under review. Prefer over-inclusion when
+mapping is uncertain.
+
+**Step 3 — Read spec content via CLI (not the filesystem):**
+
+```bash
+# Full artifacts (default includes specs content)
+node packages/cli/dist/index.js specs show <specId> --format text
+
+# Verify scenarios when checking edge cases / expected behaviour
+node packages/cli/dist/index.js specs show <specId> --artifact verify --format text
+
+# Outline / compiled semantic context when full show is too large
+node packages/cli/dist/index.js specs outline <specId> --format toon
+node packages/cli/dist/index.js specs context <specId> --format text
+```
+
+If the review is scoped to an active change that may have uncommitted deltas:
+
+```bash
+node packages/cli/dist/index.js changes spec-preview <changeName> <specId> --format text
+node packages/cli/dist/index.js changes spec-preview <changeName> <specId> --artifact verify --format text
+```
+
+**Step 4 — Load active Architecture Decision Records:**
 
 Discover all ADRs:
 
@@ -106,7 +140,7 @@ find docs/adr -name '*.md' -type f | sort
 
 For each ADR, read the file and check the `status:` frontmatter field. Only load ADRs with `status: accepted`. Skip any with `status: deprecated`, `status: superseded`, or similar. These are binding architectural decisions that code must respect — treat violations as Critical findings.
 
-**Step 4 — Load project-level configuration:**
+**Step 5 — Load project-level configuration:**
 
 ```
 CLAUDE.md, AGENTS.md                          # Agent instructions / project context
@@ -114,62 +148,82 @@ CLAUDE.md, AGENTS.md                          # Agent instructions / project con
 tsconfig.json                                 # TypeScript strictness settings
 ```
 
-**Every finding must cite which spec or ADR it violates** — e.g., "Violates `specs/_global/architecture/spec.md` — Requirement: Domain layer is pure." or "Violates `docs/adr/0001-hexagonal-architecture.md` — Decision: infrastructure adapters must implement ports."
+**Every finding must cite which spec or ADR it violates** — e.g., "Violates `default:_global/architecture` — Requirement: Domain layer is pure." or "Violates `docs/adr/0001-hexagonal-architecture.md` — Decision: infrastructure adapters must implement ports." Cite **spec IDs**, not filesystem paths.
 
-### 1c. Understand the architecture
+### 1c. Understand the architecture (SpecD graph-first)
 
-Before reviewing code, build a mental model using GitNexus as the primary navigation tool:
+Before reviewing code, build a mental model using the SpecD code graph as the primary navigation tool. Grep/glob are fallbacks only.
 
-**Step 1 — Check index freshness and get codebase overview:**
+**Step 1 — Check index freshness and get overview:**
 
-```
-READ gitnexus://repo/specd/context
-```
-
-If stale, run `npx gitnexus analyze` before proceeding.
-
-**Step 2 — Map the functional areas:**
-
-```
-READ gitnexus://repo/specd/clusters
+```bash
+node packages/cli/dist/index.js project status --graph --format toon
+node packages/cli/dist/index.js graph stats --format toon
 ```
 
-This gives you all functional areas with cohesion scores — a pre-computed view of how code is organized, replacing manual barrel-file reading.
+If the graph is stale or missing, re-index before proceeding:
 
-**Step 3 — Understand execution flows:**
-
-```
-READ gitnexus://repo/specd/processes
+```bash
+node packages/cli/dist/index.js graph index --format toon
 ```
 
-This lists all execution flows in the codebase. Use it to understand how components interact.
+**Step 2 — Map hotspots and high-coupling areas:**
 
+```bash
+node packages/cli/dist/index.js graph hotspots --min-risk HIGH --format toon
+```
+
+Use this to prioritize review depth on highly coupled symbols.
+
+**Step 3 — Orient on changed symbols, source text, and related specs:**
+
+Choose the search modality that matches the intent. Do **not** default everything to `--symbols`.
+
+```bash
+# Named definitions / declarations (classes, functions, methods, types)
+node packages/cli/dist/index.js graph search "<symbolName>" --symbols --format toon
+
+# Comments, TODOs, string literals, prose, or other text inside source files
+node packages/cli/dist/index.js graph search "<text>" --files --snippet --format toon
+
+# Spec requirement / scenario wording
+node packages/cli/dist/index.js graph search "<keyword>" --specs --format toon
+
+# Docs / ADRs / guides indexed as documents
+node packages/cli/dist/index.js graph search "<keyword>" --documents --format toon
+```
+
+**Search modality rule:** use `--symbols` only when looking for a symbol by name. For
+comments, free text, error messages, magic strings, or anything that may live outside a
+declaration identifier, use `--files` (optionally with `--snippet`). Omit modality flags
+only when you intentionally want a multi-modal mix.
 **Step 4 — Fill gaps with manual inspection:**
 
-- Read barrel files (`index.ts`, `package.json`) only for details GitNexus doesn't surface (e.g., exact export lists, package metadata).
-- Identify entry points (CLI, API, MCP) if not clear from the processes list.
+- Read barrel files (`index.ts`, `package.json`) for exact export lists and package metadata the graph does not surface.
+- Identify entry points (CLI, API, MCP) from composition roots and public surfaces.
 
 ### 1d. Cross-package impact (monorepo)
 
-If any changed file is a public export (appears in a package's `index.ts` or `exports` in `package.json`), identify all other packages in the monorepo that depend on it.
+If any changed file is a public export (appears in a package's `index.ts` or `exports` in `package.json`), identify dependents via the graph.
 
-For each changed public symbol, run impact analysis to get the full blast radius:
+For each changed public symbol or file, run impact analysis:
 
-```
-gitnexus_impact({target: "symbolName", direction: "upstream"})
-```
+```bash
+# Blast radius (who depends on this)
+node packages/cli/dist/index.js graph impact --symbol "<name>" --direction dependents --format toon
+node packages/cli/dist/index.js graph impact --file "<workspace:path>" --direction dependents --format toon
 
-This returns direct callers (d=1), indirect dependents (d=2-3), affected execution flows, and a risk level.
+# What this consumes
+node packages/cli/dist/index.js graph impact --symbol "<name>" --direction dependencies --format toon
+node packages/cli/dist/index.js graph impact --file "<workspace:path>" --direction dependencies --format toon
 
-For a 360-degree view of a specific symbol (callers, callees, execution flow participation):
-
-```
-gitnexus_context({name: "symbolName"})
+# Both directions when needed
+node packages/cli/dist/index.js graph impact --symbol "<name>" --direction both --format toon
 ```
 
 Use this to determine whether the change broke any cross-package contract. Flag any cross-package breakage as Critical.
 
-**Fallback (if GitNexus is unavailable or index is stale):**
+**Fallback (if the graph is unavailable):**
 
 ```bash
 find packages -name 'package.json' -not -path '*/node_modules/*'
@@ -177,7 +231,7 @@ find packages -name 'package.json' -not -path '*/node_modules/*'
 
 Read each `package.json` and check `dependencies` / `devDependencies` for the changed package. For each dependent package, search for imports of the changed symbol.
 
-### 1d. Run automated checks (if available)
+### 1e. Run automated checks (if available)
 
 Ask the user before running. If they agree:
 
@@ -204,7 +258,7 @@ For each changed file, read the FULL file and analyze against ALL pillars below.
 
 ### 2b. Parallel analysis (for Full Codebase reviews)
 
-When reviewing > 40 files, split into parallel Agent subagents. **Always use `model: "opus"`** for subagents.
+When reviewing > 40 files, split into parallel Agent subagents if the runtime supports them. Do **not** set or override `model` on subagents — inherit the session default.
 
 Partition strategy — split by architectural layer or directory:
 
@@ -220,11 +274,12 @@ If the project doesn't follow this structure, partition by directory or package.
 Each subagent prompt MUST include:
 
 1. The full list of review pillars (copy verbatim from section 2c below)
-2. The full text of ALL global specs (`specs/_global/*/spec.md`) — every one of them, not a subset
-3. The full text of ALL scope-specific specs for the package the subagent is reviewing (e.g., `specs/core/*/spec.md`)
+2. The list of binding / scope-relevant **spec IDs** (from `project context-specs` + `specs list` / graph mapping) — not filesystem paths
+3. Instructions to load each of those specs via `specs show` / `specs context` (and `changes spec-preview` when reviewing a change), never by reading `specs/**` files directly
 4. The specific list of files to review
-5. Instructions to read EVERY file completely and return structured findings
-6. Instructions to check compliance against EVERY spec provided, citing the spec for each violation
+5. Instructions to read EVERY source file completely and return structured findings
+6. Instructions to check compliance against EVERY listed spec ID, citing the spec ID for each violation
+7. Instructions to use `specd graph` (`node packages/cli/dist/index.js graph ...`) for impact/search when analyzing symbols, not ad hoc grep-first navigation
 
 ### 2c. Review Pillars — Exhaustive Checklist
 
@@ -452,30 +507,34 @@ This makes the gap actionable, not just observable.
 
 ### 2d. Cross-File Analysis
 
-After per-file review, perform cross-cutting analysis using GitNexus as the primary tool.
+After per-file review, perform cross-cutting analysis using the SpecD code graph as the primary tool.
 
-**Structural checks via knowledge graph:**
+**Structural checks via code graph:**
 
-```
-# Find layer boundary violations — e.g., domain importing infrastructure
-gitnexus_cypher({query: "MATCH (a:Symbol)-[:IMPORTS]->(b:Symbol) WHERE a.layer = 'domain' AND b.layer = 'infrastructure' RETURN a.name, b.name, a.file, b.file"})
+```bash
+# Blast radius for changed / flagged symbols and files
+node packages/cli/dist/index.js graph impact --symbol "<name>" --direction both --format toon
+node packages/cli/dist/index.js graph impact --file "<workspace:path>" --direction both --format toon
 
-# Find circular dependencies between modules
-gitnexus_cypher({query: "MATCH (a:Symbol)-[:IMPORTS]->(b:Symbol)-[:IMPORTS]->(a) RETURN a.name, b.name, a.file, b.file"})
+# Related symbols by name
+node packages/cli/dist/index.js graph search "<SymbolName>" --symbols --format toon
 
-# Find conceptually related code that may be duplicated
-gitnexus_query({query: "spec resolution"})
+# Related wording / comments / duplicated prose in source
+node packages/cli/dist/index.js graph search "<phrase>" --files --snippet --format toon
+# High-risk coupling hotspots
+node packages/cli/dist/index.js graph hotspots --min-risk HIGH --format toon
 ```
 
 **Enrich findings with context:**
 
-For each symbol flagged in findings, use `gitnexus_context({name: "symbolName"})` to show the full dependency picture (callers, callees, process participation). This makes recommendations more actionable — the reviewer sees not just the problem, but its blast radius.
+For each symbol flagged in findings, run `graph impact` (dependents + dependencies) so recommendations include blast radius, not just the local problem.
 
-**Manual cross-file checks (complement GitNexus results):**
+**Manual cross-file checks (complement graph results):**
 
 - **Duplication:** look for near-identical functions/methods across files; check for duplicated type definitions
 - **Consistency:** are similar problems solved the same way? Are naming and error handling patterns uniform?
 - **API surface:** are barrel files (`index.ts`) exporting the right things? Are internal details leaking?
+- **Layering:** for domain/application files, confirm via `graph impact --direction dependencies` that they do not reach into infrastructure adapters
 
 ---
 
@@ -511,8 +570,7 @@ Use this structure:
 
 **Date:** [YYYY-MM-DD]
 **Scope:** [PR #N / Local changes / Full codebase (N files)]
-**Methodology:** code-reviewer skill — exhaustive 7-pillar analysis
-**Model:** [model used for analysis]
+**Methodology:** code-reviewer skill — exhaustive 7-pillar analysis (SpecD graph-first)
 
 ---
 
@@ -571,11 +629,12 @@ Each finding MUST include:
 
 ## Spec Compliance
 
-For EACH spec loaded in Phase 1 (global + scope-specific), add a subsection:
+For EACH spec loaded in Phase 1 (project-context + scope-specific IDs), add a subsection:
 
-### [spec name] (e.g., Architecture, Conventions, Testing, ...)
+### [spec title] (e.g., Architecture, Conventions, Testing, ...)
 
-- **Spec:** `specs/_global/<name>/spec.md` (or `specs/<package>/<name>/spec.md`)
+- **Spec ID:** `workspace:capability-path` (e.g. `default:_global/architecture`, `core:change`)
+- **Loaded via:** `specs show` / `specs context` / `changes spec-preview` (whichever was used)
 - **Requirements checked:** [list each requirement from the spec]
 - **Status per requirement:** PASS / PARTIAL / FAIL
 - Specific violations with `file:line` references and quoted spec text
@@ -583,9 +642,8 @@ For EACH spec loaded in Phase 1 (global + scope-specific), add a subsection:
 
 **IMPORTANT — Every violation is a finding:** Every PARTIAL or FAIL requirement MUST also appear as a numbered finding in the Findings section (Critical, Improvement, or Nitpick — classified by severity). The Spec Compliance section is the audit trail; the Findings section is the actionable checklist. No violation stays only in compliance — it must always be promoted to a finding so it is tracked and fixable.
 
-Repeat for every spec that applies to the files under review. Do NOT skip specs
-— if a spec exists under `specs/_global/`, every file must be checked against it.
-If a package-specific spec exists for the reviewed package, add it too.
+Repeat for every spec ID that applies to the files under review. Do NOT skip project-context
+binding specs. If a workspace/package has specs that map to the reviewed code, include them too.
 
 ---
 
@@ -704,17 +762,18 @@ Present them concisely, grouped if related. Wait for the user's answers before p
 
 **Step 2b — Impact analysis before planning**
 
-Before writing the plan, run impact analysis on each symbol that will be modified:
+Before writing the plan, run impact analysis on each symbol or file that will be modified:
 
-```
-gitnexus_impact({target: "symbolToFix", direction: "upstream"})
+```bash
+node packages/cli/dist/index.js graph impact --symbol "<symbolToFix>" --direction dependents --format toon
+node packages/cli/dist/index.js graph impact --file "<workspace:path>" --direction dependents --format toon
 ```
 
-This reveals the blast radius of each fix, helping prioritize order-of-attack and identify hidden dependencies between fixes. Include the risk level and affected dependents in the plan. If any fix has HIGH or CRITICAL risk, flag it explicitly so the user can decide on the approach.
+This reveals the blast radius of each fix, helping prioritize order-of-attack and identify hidden dependencies between fixes. Include affected dependents in the plan. If impact is large or crosses package boundaries, flag it explicitly so the user can decide on the approach.
 
 **Step 3 — Enter plan mode**
 
-Use the `EnterPlanMode` tool to switch to plan mode. Inside plan mode, write a concrete, ordered implementation plan to the plan file covering:
+Use the `EnterPlanMode` tool (or equivalent) to switch to plan mode when available. Inside plan mode, write a concrete, ordered implementation plan covering:
 
 - Each **Critical** finding (C1, C2, ...) — specific file, line, and exact change to make
 - Each **Improvement** finding (I1, I2, ...) — specific file, line, and action
@@ -722,7 +781,7 @@ Use the `EnterPlanMode` tool to switch to plan mode. Inside plan mode, write a c
 - Suggested order of attack (considering dependencies between fixes)
 - Estimated scope (files touched, rough complexity)
 
-Then call `ExitPlanMode` to present the plan to the user for approval. The user will review and approve before any code is touched.
+Then present the plan to the user for approval. The user will review and approve before any code is touched.
 
 **Step 4 — Ask about branching (after plan approval)**
 
@@ -749,4 +808,4 @@ Thank them and close. No plan is produced.
 - Be **fair**: acknowledge what's done well. Good code deserves recognition.
 - Be **thorough**: read every file completely. Don't skim. Don't assume. Don't skip.
 - Reference **project standards** when flagging violations — cite the spec.
-- Use the **most capable model** for all analysis. Quality over speed.
+- Navigate with **`specd graph`** first; do not pin a model for analysis quality.
