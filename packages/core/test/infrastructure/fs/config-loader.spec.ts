@@ -3462,3 +3462,188 @@ describe('Requirement: Privacy settings and Environment support', () => {
     expect(config.actorProvider).toBe('ldap')
   })
 })
+
+describe('Requirement: Workspace graph package override field', () => {
+  it('accepts false and { ecosystem, name } forms and leaves omitted workspaces undefined', async () => {
+    const configPath = await writeConfig(`schema: "@specd/schema-std"
+workspaces:
+  default:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./specs
+  static:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./static-specs
+    codeRoot: ./static
+    graph:
+      package: false
+  app:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./app-specs
+    codeRoot: ./app
+    graph:
+      package:
+        ecosystem: npm
+        name: "@acme/app"
+`)
+    const loader = createLoader({ configPath })
+    const config = await loader.load()
+
+    expect(config.workspaces.find((w) => w.name === 'default')?.graph?.package).toBeUndefined()
+    expect(config.workspaces.find((w) => w.name === 'static')?.graph?.package).toBe(false)
+    expect(config.workspaces.find((w) => w.name === 'app')?.graph?.package).toEqual({
+      ecosystem: 'npm',
+      name: '@acme/app',
+    })
+  })
+
+  it('lets specd.local.yaml replace workspace graph.package', async () => {
+    const configPath = await writeConfig(`schema: "@specd/schema-std"
+workspaces:
+  default:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./specs
+    graph:
+      package:
+        ecosystem: npm
+        name: pkg-a
+`)
+    await fs.writeFile(
+      path.join(tmpDir, 'specd.local.yaml'),
+      `extends: ./specd.yaml
+workspaces:
+  default:
+    graph:
+      package: false
+`,
+    )
+    const loader = createLoader({ startDir: tmpDir })
+    const config = await loader.load()
+
+    expect(config.workspaces.find((w) => w.name === 'default')?.graph?.package).toBe(false)
+  })
+
+  it('omits package key on graph when workspace declares graph without package', async () => {
+    const configPath = await writeConfig(`schema: "@specd/schema-std"
+workspaces:
+  default:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./specs
+    graph:
+      respectGitignore: false
+`)
+    const loader = createLoader({ configPath })
+    const config = await loader.load()
+    const wsGraph = config.workspaces.find((w) => w.name === 'default')?.graph
+
+    expect(wsGraph).toBeDefined()
+    expect('package' in (wsGraph ?? {})).toBe(false)
+  })
+
+  it('replaces workspace graph.package atomically across specd.local.yaml layers', async () => {
+    await writeConfig(`schema: "@specd/schema-std"
+workspaces:
+  default:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./specs
+    graph:
+      package:
+        ecosystem: npm
+        name: pkg-a
+`)
+    await fs.writeFile(
+      path.join(tmpDir, 'specd.local.yaml'),
+      `extends: ./specd.yaml
+workspaces:
+  default:
+    graph:
+      package:
+        ecosystem: pypi
+`,
+    )
+    const loader = createLoader({ startDir: tmpDir })
+    await expect(loader.load()).rejects.toThrow(ConfigValidationError)
+
+    await fs.writeFile(
+      path.join(tmpDir, 'specd.local.yaml'),
+      `extends: ./specd.yaml
+workspaces:
+  default:
+    graph:
+      package:
+        ecosystem: pypi
+        name: pkg-b
+`,
+    )
+    const replaced = await loader.load()
+    expect(replaced.workspaces.find((w) => w.name === 'default')?.graph?.package).toEqual({
+      ecosystem: 'pypi',
+      name: 'pkg-b',
+    })
+  })
+
+  it('rejects invalid workspace graph.package values with ConfigValidationError naming the location', async () => {
+    const invalidSnippets = [
+      'package: true',
+      'package: "pkg"',
+      'package: 42',
+      'package: null',
+      'package:\n        ecosystem: ""\n        name: pkg',
+      'package:\n        ecosystem: "   "\n        name: pkg',
+      'package:\n        ecosystem: npm\n        name: ""',
+      'package:\n        ecosystem: npm\n        name: "   "',
+      'package:\n        ecosystem: npm',
+      'package:\n        name: pkg',
+      'package:\n        ecosystem: npm\n        name: pkg\n        extra: 1',
+    ]
+
+    for (const snippet of invalidSnippets) {
+      const configPath = await writeConfig(`schema: "@specd/schema-std"
+workspaces:
+  default:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./specs
+    graph:
+      ${snippet}
+`)
+      const loader = createLoader({ configPath })
+      await expect(loader.load()).rejects.toThrow(/workspaces\.default\.graph\.package/)
+    }
+  })
+
+  it('rejects project-level graph.package with ConfigValidationError', async () => {
+    const configPath = await writeConfig(`schema: "@specd/schema-std"
+graph:
+  package: false
+workspaces:
+  default:
+    specs:
+      adapter:
+        type: fs
+        config:
+          path: ./specs
+`)
+    const loader = createLoader({ configPath })
+    await expect(loader.load()).rejects.toThrow(ConfigValidationError)
+  })
+})

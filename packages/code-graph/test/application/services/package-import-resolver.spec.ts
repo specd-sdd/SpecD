@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
-import { PackageImportResolver } from '../../../src/application/services/package-import-resolver.js'
+import {
+  PackageImportResolver,
+  type PackageManifestRecord,
+  type PackageRegistry,
+} from '../../../src/application/services/package-import-resolver.js'
 import { type IndexSession } from '../../../src/domain/value-objects/index-session.js'
 import { type LanguageAdapter } from '../../../src/domain/value-objects/language-adapter.js'
 import {
+  type PackageEcosystem,
   type PackageEntry,
+  type PackageEntryRequest,
   type PackageResolutionFacet,
 } from '../../../src/domain/value-objects/language-adapter-facets.js'
 import {
@@ -64,17 +70,28 @@ function binding(
  * Builds an adapter exposing a package resolution facet.
  * @param entries - Entries the facet returns.
  * @param matched - Package the facet matches, or undefined.
+ * @param options - Optional ecosystem, normalizer, or spies.
  * @returns The adapter double.
  */
 function adapterWith(
   entries: readonly PackageEntry[],
   matched: string | undefined,
+  options?: {
+    readonly ecosystem?: PackageEcosystem
+    readonly normalizeIdentity?: (identity: string) => string
+    readonly matchSpecifier?: PackageResolutionFacet['matchSpecifier']
+    readonly entrySurface?: (request: PackageEntryRequest) => readonly PackageEntry[]
+  },
 ): LanguageAdapter {
   const packageResolution: PackageResolutionFacet = {
+    ecosystem: options?.ecosystem ?? 'npm',
+    ...(options?.normalizeIdentity !== undefined
+      ? { normalizeIdentity: options.normalizeIdentity }
+      : {}),
     identity: () => undefined,
     prepare: () => undefined,
-    matchSpecifier: () => matched,
-    entrySurface: () => entries,
+    matchSpecifier: options?.matchSpecifier ?? (() => matched),
+    entrySurface: options?.entrySurface ?? (() => entries),
   }
   return { packageResolution } as unknown as LanguageAdapter
 }
@@ -83,7 +100,27 @@ const ENTRY: PackageEntry = {
   filePath: 'code-graph:src/public.ts',
   surface: 'code-graph:src/public.ts',
 }
-const PACKAGES = new Map([['@specd/code-graph', 'code-graph']])
+
+/**
+ * Builds a single-manifest registry for `@specd/code-graph` in `'npm'`.
+ * @returns Registry map.
+ */
+function singleRegistry(): PackageRegistry {
+  const record: PackageManifestRecord = {
+    ecosystem: 'npm',
+    name: '@specd/code-graph',
+    normalizedName: '@specd/code-graph',
+    packageRoot: '/repo/packages/code-graph',
+    manifestPath: '/repo/packages/code-graph/package.json',
+    workspaces: ['code-graph'],
+  }
+  return new Map([['npm', new Map([['@specd/code-graph', [record]]])]])
+}
+
+const DEFAULT_ROOTS = new Map([
+  ['code-graph', '/repo/packages/code-graph'],
+  ['sdk', '/repo/packages/sdk'],
+])
 
 describe('PackageImportResolver', () => {
   it('Given a name published by the entry, when resolved, then the target and step are returned', () => {
@@ -92,9 +129,11 @@ describe('PackageImportResolver', () => {
       [binding('pub1', ENTRY.surface, 'SymbolNode', SymbolSpace.Type, 'logical:SymbolNode')],
       { 'logical:SymbolNode': 'code-graph:src/symbol-node.ts:interface:SymbolNode:1:1' },
     )
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY], '@specd/code-graph'), 'sdk')
 
     const result = helpers.resolvePackageExport({
       specifier: '@specd/code-graph',
@@ -120,9 +159,11 @@ describe('PackageImportResolver', () => {
       [],
       {},
     )
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY], '@specd/code-graph'), 'sdk')
 
     const result = helpers.resolvePackageExport({
       specifier: '@specd/code-graph',
@@ -152,9 +193,11 @@ describe('PackageImportResolver', () => {
       ],
       { 'logical:one': 's1', 'logical:two': 's2' },
     )
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY, second], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY, second], '@specd/code-graph'), 'sdk')
 
     expect(
       helpers.resolvePackageExport({
@@ -176,9 +219,11 @@ describe('PackageImportResolver', () => {
       ],
       { 'logical:value': 's1', 'logical:type': 's2' },
     )
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY], '@specd/code-graph'), 'sdk')
 
     expect(
       helpers.resolvePackageExport({
@@ -200,9 +245,11 @@ describe('PackageImportResolver', () => {
       ],
       { 'logical:one': 's1' },
     )
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY], '@specd/code-graph'), 'sdk')
 
     const result = helpers.resolvePackageExport({
       specifier: '@specd/code-graph',
@@ -217,9 +264,11 @@ describe('PackageImportResolver', () => {
 
   it('Given a specifier no facet match, when entries are requested, then package-unknown', () => {
     const { session } = fakeSession({}, [], {})
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY], undefined),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY], undefined), 'sdk')
 
     expect(helpers.packageEntryFiles('express')).toEqual({
       status: 'unresolved',
@@ -229,9 +278,11 @@ describe('PackageImportResolver', () => {
 
   it('Given an adapter without the facet, when entries are requested, then facet-absent', () => {
     const { session } = fakeSession({}, [], {})
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      {} as unknown as LanguageAdapter,
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter({} as unknown as LanguageAdapter, 'sdk')
 
     expect(helpers.packageEntryFiles('@specd/code-graph')).toEqual({
       status: 'unresolved',
@@ -249,9 +300,11 @@ describe('PackageImportResolver', () => {
       surface: 'code-graph:src/missing.ts',
     }
     const { session } = fakeSession({ 'code-graph:test/x.ts': { category: 'test' } }, [], {})
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([testEntry, missing], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([testEntry, missing], '@specd/code-graph'), 'sdk')
 
     expect(helpers.packageEntryFiles('@specd/code-graph')).toEqual({
       status: 'unresolved',
@@ -265,9 +318,11 @@ describe('PackageImportResolver', () => {
       [binding('a', ENTRY.surface, 'X', SymbolSpace.Value, 'logical:orphan')],
       {},
     )
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY], '@specd/code-graph'), 'sdk')
 
     expect(
       helpers.resolvePackageExport({
@@ -293,9 +348,11 @@ describe('PackageImportResolver', () => {
       ],
       { 'logical:Decoy': 'legacy:decoy', 'logical:SymbolNode': 'code-graph:real' },
     )
-    const helpers = new PackageImportResolver({ session, packageToWorkspace: PACKAGES }).forAdapter(
-      adapterWith([ENTRY], '@specd/code-graph'),
-    )
+    const helpers = new PackageImportResolver({
+      session,
+      registry: singleRegistry(),
+      workspaceCodeRoots: DEFAULT_ROOTS,
+    }).forAdapter(adapterWith([ENTRY], '@specd/code-graph'), 'sdk')
 
     const result = helpers.resolvePackageExport({
       specifier: '@specd/code-graph',
@@ -306,5 +363,223 @@ describe('PackageImportResolver', () => {
     })
 
     expect(result).toMatchObject({ status: 'resolved', targetSymbolId: 'code-graph:real' })
+  })
+
+  it('Given packages in npm and pypi, when matchSpecifier runs for npm, then pypi identities are never passed', () => {
+    const seenKnown: string[][] = []
+    const npmRecord: PackageManifestRecord = {
+      ecosystem: 'npm',
+      name: 'utils',
+      normalizedName: 'utils',
+      packageRoot: '/repo/js-utils',
+      manifestPath: '/repo/js-utils/package.json',
+      workspaces: ['js-utils'],
+    }
+    const pyRecord: PackageManifestRecord = {
+      ecosystem: 'pypi',
+      name: 'py-only',
+      normalizedName: 'py-only',
+      packageRoot: '/repo/py-only',
+      manifestPath: '/repo/py-only/pyproject.toml',
+      workspaces: ['py-only'],
+    }
+    const registry: PackageRegistry = new Map([
+      ['npm', new Map([['utils', [npmRecord]]])],
+      ['pypi', new Map([['py-only', [pyRecord]]])],
+    ])
+    const { session } = fakeSession({ 'js-utils:src/index.ts': { category: 'source' } }, [], {})
+    const adapter = adapterWith(
+      [{ filePath: 'js-utils:src/index.ts', surface: 'js-utils:src/index.ts' }],
+      'utils',
+      {
+        ecosystem: 'npm',
+        matchSpecifier: (_spec, known) => {
+          seenKnown.push([...known])
+          return 'utils'
+        },
+      },
+    )
+
+    const resolver = new PackageImportResolver({
+      session,
+      registry,
+      workspaceCodeRoots: new Map([['app', '/repo/app']]),
+    })
+    const res = resolver.forAdapter(adapter, 'app').packageEntryFiles('utils')
+
+    expect(res.status).toBe('resolved')
+    expect(seenKnown).toEqual([['utils']])
+  })
+
+  it('Given a real same-ecosystem collision, when disambiguated by own workspace, ancestor proximity, or unrelated importer, then it resolves or returns ambiguous-package', () => {
+    const recA: PackageManifestRecord = {
+      ecosystem: 'npm',
+      name: 'shared',
+      normalizedName: 'shared',
+      packageRoot: '/repo/group-a/shared',
+      manifestPath: '/repo/group-a/shared/package.json',
+      workspaces: ['ws-a'],
+    }
+    const recB: PackageManifestRecord = {
+      ecosystem: 'npm',
+      name: 'shared',
+      normalizedName: 'shared',
+      packageRoot: '/repo/group-b/shared',
+      manifestPath: '/repo/group-b/shared/package.json',
+      workspaces: ['ws-b'],
+    }
+    const registry: PackageRegistry = new Map([['npm', new Map([['shared', [recA, recB]]])]])
+    const roots = new Map([
+      ['ws-a', '/repo/group-a/shared'],
+      ['ws-a-child', '/repo/group-a/shared/sub'],
+      ['ws-b', '/repo/group-b/shared'],
+      ['ws-c', '/repo/other'],
+    ])
+    const { session } = fakeSession(
+      {
+        'ws-a:src/index.ts': { category: 'source' },
+        'ws-b:src/index.ts': { category: 'source' },
+      },
+      [],
+      {},
+    )
+    const adapter = adapterWith([], 'shared', {
+      ecosystem: 'npm',
+      entrySurface: (req) => [
+        {
+          filePath: `${req.workspaces[0]}:src/index.ts`,
+          surface: `${req.workspaces[0]}:src/index.ts`,
+        },
+      ],
+    })
+    const resolver = new PackageImportResolver({ session, registry, workspaceCodeRoots: roots })
+
+    // Own workspace wins
+    expect(resolver.forAdapter(adapter, 'ws-a').packageEntryFiles('shared')).toMatchObject({
+      status: 'resolved',
+      workspaces: ['ws-a'],
+    })
+    // Ancestor codeRoot wins
+    expect(resolver.forAdapter(adapter, 'ws-a-child').packageEntryFiles('shared')).toMatchObject({
+      status: 'resolved',
+      workspaces: ['ws-a'],
+    })
+    // Unrelated importer gets ambiguous-package
+    expect(resolver.forAdapter(adapter, 'ws-c').packageEntryFiles('shared')).toEqual({
+      status: 'unresolved',
+      reason: 'ambiguous-package',
+    })
+    // Re-export linking helper enforces the exact same rule
+    expect(resolver.forReExportLinking(adapter)('ws-c', 'shared')).toEqual({
+      status: 'unresolved',
+      reason: 'ambiguous-package',
+    })
+    expect(resolver.forReExportLinking(adapter)('ws-a', 'shared')).toMatchObject({
+      status: 'resolved',
+      workspaces: ['ws-a'],
+    })
+  })
+
+  it('prefers the deeper ancestor codeRoot and handles ..-prefixed child directories, while ties return ambiguous-package', () => {
+    const { session } = fakeSession(
+      {
+        'outer:src/index.ts': { category: 'source' },
+        'inner:src/index.ts': { category: 'source' },
+      },
+      [],
+      {},
+    )
+    const adapter = adapterWith([], 'shared', {
+      ecosystem: 'npm',
+      entrySurface: (req) =>
+        req.workspaces.map((ws) => ({
+          filePath: `${ws}:src/index.ts`,
+          surface: `${ws}:src/index.ts`,
+        })),
+    })
+
+    const deepResolver = new PackageImportResolver({
+      session,
+      registry: new Map([
+        [
+          'npm',
+          new Map([
+            [
+              'shared',
+              [
+                {
+                  ecosystem: 'npm',
+                  name: 'shared',
+                  normalizedName: 'shared',
+                  packageRoot: '/repo',
+                  manifestPath: '/repo/package.json',
+                  workspaces: ['outer'],
+                },
+                {
+                  ecosystem: 'npm',
+                  name: 'shared',
+                  normalizedName: 'shared',
+                  packageRoot: '/repo/packages',
+                  manifestPath: '/repo/packages/package.json',
+                  workspaces: ['inner'],
+                },
+              ],
+            ],
+          ]),
+        ],
+      ]),
+      workspaceCodeRoots: new Map([
+        ['outer', '/repo'],
+        ['inner', '/repo/packages'],
+        ['child', '/repo/packages/..work'],
+      ]),
+    })
+
+    expect(deepResolver.forAdapter(adapter, 'child').packageEntryFiles('shared')).toMatchObject({
+      status: 'resolved',
+      workspaces: ['inner'],
+    })
+
+    const tieResolver = new PackageImportResolver({
+      session,
+      registry: new Map([
+        [
+          'npm',
+          new Map([
+            [
+              'shared',
+              [
+                {
+                  ecosystem: 'npm',
+                  name: 'shared',
+                  normalizedName: 'shared',
+                  packageRoot: '/repo/a',
+                  manifestPath: '/repo/a/package.json',
+                  workspaces: ['outer'],
+                },
+                {
+                  ecosystem: 'npm',
+                  name: 'shared',
+                  normalizedName: 'shared',
+                  packageRoot: '/repo/b',
+                  manifestPath: '/repo/b/package.json',
+                  workspaces: ['inner'],
+                },
+              ],
+            ],
+          ]),
+        ],
+      ]),
+      workspaceCodeRoots: new Map([
+        ['outer', '/repo'],
+        ['inner', '/repo'],
+        ['child', '/repo/sub'],
+      ]),
+    })
+
+    expect(tieResolver.forAdapter(adapter, 'child').packageEntryFiles('shared')).toEqual({
+      status: 'unresolved',
+      reason: 'ambiguous-package',
+    })
   })
 })

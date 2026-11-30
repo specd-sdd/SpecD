@@ -43,6 +43,7 @@ describe('docs/code-graph/language-adapters.md', () => {
     for (const reason of [
       'facet-absent',
       'package-unknown',
+      'ambiguous-package',
       'no-entry-surface',
       'not-exported',
       'ambiguous',
@@ -54,7 +55,11 @@ describe('docs/code-graph/language-adapters.md', () => {
     }
   })
 
-  it('Given the registration error, when the guide is read, then its code is documented', () => {
+  it('Given the registration error, when the guide is read, then its code and validation rules are documented', () => {
     expect(guide).toContain('INVALID_LANGUAGE_ADAPTER')
+    expect(guide).toContain('packageResolution.ecosystem')
+    expect(guide).toContain('packageResolution.normalizeIdentity')
+    expect(guide).toContain('resolutionManifests()')
+    expect(guide).toContain('packageOverride')
   })
 })

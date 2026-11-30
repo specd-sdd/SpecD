@@ -1,0 +1,68 @@
+- op: modified
+  description: 'Include per-workspace graph.package override in effective discovery fingerprint'
+  selector:
+    type: section
+    matches: 'Requirement: Discovery fingerprint uses effective config'
+  content: |
+    The graph fingerprint for an indexing run SHALL be computed from the effective discovery configuration actually used by the indexer, not only from the raw config declared in `specd.yaml`.
+
+    The effective fingerprint inputs MUST include:
+
+    - project-global `graph.includePaths`
+    - global `graph.excludePaths`
+    - each workspace's `allowedPaths`
+    - each workspace's `excludePaths`
+    - each workspace's `respectGitignore`
+    - each workspace's effective `maxFileBytes` (the workspace value, otherwise the project value, otherwise the default)
+    - each workspace's effective `largeFilePaths` (the project patterns and the workspace patterns, kept as two lists in the fingerprint; both are project-relative)
+    - the effective `testPaths` and `ignorePaths` of each workspace (project patterns and workspace patterns, kept as two lists)
+    - each workspace's `package` override or opt-out (`false` or `{ ecosystem, name }`, when configured)
+    - each workspace's project-relative `codeRoot` (its path from the project root)
+    - any synthetic exclusions derived from filesystem-backed repository `specsPath` roots
+    - a path-semantics marker identifying the project-relative evaluation defined by Requirement: Project-relative path evaluation. The marker MUST change whenever the reference root of any configured path or pattern changes, so that an index built under earlier semantics is fully rebuilt even though `specd.yaml` is unchanged
+    - the newline-normalized resolution-manifest hashes from Requirement: Adapter-sourced resolution fingerprint
+
+- op: modified
+  description: 'Build ecosystem-and-manifest package registry, honor graph.package overrides, disambiguate real collisions by proximity, and emit ambiguous-package'
+  selector:
+    type: section
+    matches: 'Requirement: Cross-workspace package resolution'
+  content: |
+    Before Pass 1, the indexer SHALL resolve, once per run and per configured workspace, the root of the repository that contains the workspace code root, using the VCS adapter detection (`createVcsAdapter(codeRoot)` followed by `rootDir()`). A workspace whose code root belongs to another repository than the project (for example a multirepo setup) therefore gets its own repository root. When no VCS is detected for a code root, or the detection fails, no repository root is provided for that workspace and its manifest search inspects only the code root. The project root is never used as the search boundary.
+
+    The indexer SHALL then build an ecosystem-namespaced, manifest-backed package registry for all accessible configured workspaces by combining per-workspace `graph.package` overrides with `packageResolution.identity(codeRoot, repoRoot, report)` from every registered adapter that provides the facet:
+
+    - When a workspace declares `graph.package: false`, the indexer SHALL skip manifest identity discovery for that workspace across all adapters (the workspace claims no package identity, while remaining free to import other packages).
+    - When a workspace declares `graph.package: { ecosystem, name }`, the indexer SHALL register a synthetic manifest claim for that `(ecosystem, normalizedName)` rooted at the workspace's canonical `codeRoot` (`manifestPath` keyed to that synthetic override), overriding manifest discovery for adapters of that `ecosystem` in that workspace while still asking adapters of other ecosystems.
+    - Otherwise, every adapter providing `packageResolution` is asked with the workspace's `codeRoot` and `repoRoot`, so a workspace holding manifests for several ecosystems (for example `package.json` and `composer.json`) keeps one identity per ecosystem.
+    - Each claim is normalized with the facet's `normalizeIdentity` (or exact name when omitted) and grouped by `(ecosystem, normalizedName)` → canonical `manifestPath`:
+      - Multiple workspaces pointing to the **same canonical `manifestPath`** form a single multi-workspace package record (`{ name, normalizedName, ecosystem, packageRoot, manifestPath, workspaces }`) and MUST NOT be reported as a collision.
+      - Identical names in **different ecosystems** (for example `npm` vs `pypi`) are stored in separate ecosystem maps and MUST NOT collide.
+      - Multiple **distinct canonical `manifestPath`s** claiming the same `(ecosystem, normalizedName)` constitute a real collision: the indexer SHALL append a non-fatal diagnostic in `IndexResult.diagnostics` naming the ecosystem, package name, and conflicting workspaces, and SHALL retain every conflicting manifest record in the registry instead of deleting the identity.
+    - Non-fatal manifest skip diagnostics emitted via `report` SHALL be appended to `IndexResult.diagnostics` without disabling the adapter. A failure thrown inside `identity` SHALL be recorded in `IndexResult.diagnostics`, that adapter SHALL be treated as not providing `packageResolution` for the rest of the run, and any manifest claims contributed solely by that adapter on earlier workspaces SHALL be purged from the registry; it MUST NOT stop the run and it MUST NOT disable the same adapter's `reExportLinking` facet for relative routes. Each adapter reads its own manifest. The indexer MUST NOT parse `package.json`, `exports`, `main`, `go.mod`, `pyproject.toml`, or `composer.json` itself, and MUST NOT branch on a language identifier, file extension, or manifest name.
+
+    The registry, per-workspace `graph.package` overrides/opt-outs, and prepared data SHALL cover every configured workspace (`IndexOptions.configuredWorkspaces ?? IndexOptions.workspaces`), not only the workspaces selected for incremental diffing and file extraction in the run (for example by `--workspace`), so the result for an indexed workspace does not depend on which subset was requested; files and symbols from unselected configured workspaces remain available from the hydrated store. A configured workspace whose code root is not accessible (for example a repository that is not cloned on this machine) SHALL be skipped with a diagnostic in `IndexResult.diagnostics`, its packages SHALL count as external, and it MUST NOT fail the run or the indexing of the other workspaces. The application use case SHALL obtain the accessibility and directory probe through an injected application port; it MUST NOT import or call `node:fs` directly. A filesystem-backed implementation SHALL be supplied by the composition layer, and a probe failure SHALL be handled as an inaccessible workspace with the same non-fatal diagnostic behavior.
+
+    The indexer SHALL then call `packageResolution.prepare` once per adapter with every accessible configured workspace, including workspaces that were only hydrated in an incremental run or not selected for the run, so entry surfaces are available for all packages. If `prepare` throws, the error SHALL be recorded in `IndexResult.diagnostics`, the adapter SHALL be treated as not providing `packageResolution` for the rest of the run, and any manifest claims contributed solely by that adapter SHALL be purged from the registry.
+
+    The indexer SHALL implement `packageEntryFiles` and `resolvePackageExport` of `ImportResolutionContext` (bound to the importing adapter and the importing file's workspace) and `resolvePackageEntries` of `ReExportLinkContext` generically, using only the importing adapter's `packageResolution` facet, the ecosystem-scoped registry, and the session's public bindings:
+
+    1. match the specifier with `matchSpecifier` against ONLY the known package identities registered for `facet.ecosystem`;
+    2. look up the manifest record(s) registered for `(facet.ecosystem, normalizedMatchedName)`:
+       - if exactly one manifest record exists, select it;
+       - if multiple distinct manifest records exist (a real same-ecosystem collision), prefer the unique manifest claimed by the importing workspace, else the unique manifest with the nearest ancestor `codeRoot` containing the importing workspace's `codeRoot`; if still ambiguous, return `{ status: 'unresolved', reason: 'ambiguous-package' }`;
+    3. obtain the entries with `entrySurface({ specifier, packageName, packageRoot, workspaces, session })` and keep those whose file is indexed and not classified as a test (a test file is never a package entry);
+    4. read the public bindings stored under each entry's surface for the requested name and symbol space;
+    5. resolve the name only when every entry that publishes it leads to the same logical target, and otherwise report `ambiguous` or `not-exported`.
+
+    The helper reports `facet-absent` when the importing adapter does not provide `packageResolution`, `package-unknown` when no known package in `facet.ecosystem` matches, `ambiguous-package` when a real same-ecosystem collision cannot be disambiguated for the importer, and `no-entry-surface` when the facet returns no indexed entry. It MUST NOT search symbols by name, and it MUST NOT select a candidate because its name is unique.
+
+    Public re-export bindings, including bindings whose target is another workspace, SHALL be the facts the adapter emits through `reExportLinking` after resolving the specifier through `context.resolvePackageEntries(importerWorkspace, specifier)`. The indexer MUST NOT extract a package specifier and then select the first symbol of that name in the target workspace.
+
+    The registry SHALL work for workspaces in one repo and for workspaces configured from separate repos, because identity comes from the adapter reading each workspace manifest and the search boundary is the repository of each code root.
+
+    A resolved import SHALL set the local binding target, persist the returned `import:package` step, and add the file-level `IMPORTS` relation to the entry file. An unresolved import SHALL leave nothing persisted. Its reason SHALL be reported as a non-persisted diagnostic in the indexing output, and SHALL NOT be written to the graph store.
+
+    An import of a package that no workspace declares in the importing adapter's ecosystem (reason `package-unknown`) is an external dependency, not a resolution failure. The run SHALL only count such imports, in `IndexResult.importDiagnostics.externalPackageImports`, and SHALL NOT include them in the failure total, the per-reason counts, or the samples. In contrast, `ambiguous-package` IS a resolution failure and SHALL be counted in `total`, `byReason['ambiguous-package']`, and `samples`.
+
+    `IndexResult.importDiagnostics` SHALL be a summary with `total` (the number of unresolved package imports excluding external ones), `byReason` (the exact count per reason, omitting reasons that never occurred), `samples` (at most 20 diagnostics per reason, in discovery order), `externalPackageImports`, and `adaptersWithoutPackageResolution` (one entry for each distinct registered adapter that does not provide the facet or whose package resolution was disabled by a facet failure, named by the first language identifier the adapter declares and sorted alphabetically; an adapter serving several languages is listed once, never once per language). An adapter without the facet is listed once per run; it is not a resolution failure and is never counted in `total`, `byReason`, or `samples`. In an incremental run the counts and samples cover only the files reprocessed in that run. The full list is not kept because it can be as large as the number of imports in the corpus.

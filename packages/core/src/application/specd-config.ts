@@ -55,6 +55,21 @@ export interface PrivacyConfig {
   readonly allowedMetadataKeys?: readonly string[] | undefined
 }
 
+/**
+ * Per-workspace package identity escape hatch for code graph indexing.
+ *
+ * - `false` opts the workspace out of manifest-discovered package identity claims.
+ * - `{ ecosystem, name }` overrides manifest discovery for the named ecosystem.
+ */
+export type SpecdWorkspaceGraphPackageConfig =
+  | false
+  | {
+      /** Package ecosystem identifier (e.g. `'npm'`, `'pypi'`, `'composer'`, `'go'`). */
+      readonly ecosystem: string
+      /** Package name claimed by this workspace in `ecosystem`. */
+      readonly name: string
+    }
+
 /** Per-workspace code graph configuration from `specd.yaml`. */
 export interface SpecdWorkspaceGraphConfig {
   /**
@@ -100,6 +115,11 @@ export interface SpecdWorkspaceGraphConfig {
    * Added to the project-level `graph.largeFilePaths` list.
    */
   readonly largeFilePaths?: readonly string[]
+  /**
+   * Optional per-workspace escape hatch controlling package identity discovery during code graph indexing.
+   * `false` opts out of manifest claims; `{ ecosystem, name }` overrides manifest discovery for that ecosystem.
+   */
+  readonly package?: SpecdWorkspaceGraphPackageConfig
 }
 
 /** Project-level code graph configuration from `specd.yaml`. */

@@ -402,6 +402,18 @@
 - **WHEN** `prepare` runs
 - **THEN** B's `package.json` is read once and its package resolves for imports from A
 
+#### Scenario: TypeScript package entry resolves across nested workspaces sharing one package.json
+
+- **GIVEN** a root `package.json` declaring `@acme/mono` with `exports["."]` pointing to a source file owned by a nested child workspace
+- **WHEN** `entrySurface` runs with `packageRoot` and all claiming `workspaces`
+- **THEN** it returns the entry file prefixed with the child workspace that owns that file
+
+#### Scenario: TypeScript re-export linking respects npm ecosystem isolation
+
+- **GIVEN** an `'npm'` workspace `utils` and a `'pypi'` workspace `utils`, and a TypeScript barrel containing `export { helper } from 'utils'`
+- **WHEN** `reExportLinking.link` runs via `context.resolvePackageEntries`
+- **THEN** the re-export resolves against the `'npm'` `utils` package and publishes `helper`
+
 ### Requirement: Capability truthfulness and failure behavior
 
 #### Scenario: Hierarchy capability requires emitted facts

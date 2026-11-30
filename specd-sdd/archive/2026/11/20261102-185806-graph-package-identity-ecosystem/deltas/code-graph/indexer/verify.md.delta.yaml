@@ -1,0 +1,77 @@
+- op: added
+  description: 'Verify workspace graph.package override participates in discovery fingerprint'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Discovery fingerprint uses effective config'
+  content: |
+    #### Scenario: Changing workspace graph.package alters the effective fingerprint
+
+    - **GIVEN** two effective configs identical except `workspaces.app.graph.package` (`undefined` vs `false` vs `{ ecosystem: 'npm', name: '@acme/app' }`)
+    - **WHEN** the discovery fingerprint is computed
+    - **THEN** each configuration produces a distinct fingerprint
+
+- op: modified
+  description: 'Update Identity collision is reported scenario to require distinct manifests in the same ecosystem'
+  selector:
+    type: section
+    matches: 'Scenario: Identity collision is reported'
+  content: |
+    - **GIVEN** two workspaces whose distinct manifests in the same ecosystem declare the same normalized package identity
+    - **WHEN** the package registry is built
+    - **THEN** a non-fatal diagnostic in `IndexResult.diagnostics` names the ecosystem, package identity, and conflicting workspaces
+    - **AND** both manifest records remain in the registry
+
+- op: added
+  description: 'Add verification scenarios for ecosystem isolation, multi-workspace manifests, proximity disambiguation, ambiguous-package, and graph.package overrides'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Cross-workspace package resolution'
+  content: |
+    #### Scenario: Cross-ecosystem same package name resolves without collision
+
+    - **GIVEN** an `'npm'` workspace declaring `utils`, a `'pypi'` workspace declaring `utils`, and a TypeScript consumer workspace importing from `utils`
+    - **WHEN** `IndexCodeGraph` indexes the project
+    - **THEN** no package collision diagnostic is emitted
+    - **AND** the TypeScript import resolves its `IMPORTS` and `CALLS` edges against the `'npm'` workspace
+
+    #### Scenario: Nested workspaces sharing one manifest do not collide
+
+    - **GIVEN** nested workspaces (`root`, `app`, `static`) whose `codeRoot`s walk up to the same canonical manifest
+    - **WHEN** `IndexCodeGraph` indexes the project
+    - **THEN** no package collision diagnostic is emitted
+    - **AND** imports targeting that package resolve to indexed files in whichever claiming workspace owns them
+
+    #### Scenario: Real collision disambiguates by importer workspace or nearest ancestor codeRoot
+
+    - **GIVEN** two distinct `'npm'` manifests claiming `shared` in workspaces `ws-a` and `ws-b`
+    - **WHEN** a file inside `ws-a` (or a nested child workspace of `ws-a`) imports from `shared`
+    - **THEN** the import resolves to `ws-a`'s manifest without reporting `ambiguous-package`
+
+    #### Scenario: Unresolvable real collision reports ambiguous-package in importDiagnostics
+
+    - **GIVEN** two distinct `'npm'` manifests claiming `shared` in workspaces `ws-a` and `ws-b`, and an unrelated workspace `ws-c` importing from `shared`
+    - **WHEN** `IndexCodeGraph` indexes the project
+    - **THEN** no `IMPORTS` relation or binding target is persisted for the `ws-c` import
+    - **AND** `IndexResult.importDiagnostics.byReason['ambiguous-package']` is `1` and `externalPackageImports` is `0`
+
+    #### Scenario: Workspace graph.package false opts out of manifest claims
+
+    - **GIVEN** workspace `static` has a manifest claiming `shared` and configures `graph.package: false`, while workspace `lib` claims `shared`
+    - **WHEN** `IndexCodeGraph` indexes the project
+    - **THEN** no collision diagnostic is emitted and `shared` resolves uniquely to `lib`
+    - **AND** files inside `static` can still import from `shared`
+
+    #### Scenario: Workspace graph.package object overrides manifest discovery for that ecosystem
+
+    - **GIVEN** workspace `app` declares `graph.package: { ecosystem: 'npm', name: '@acme/override' }` and also has a `package.json` naming `legacy-name`
+    - **WHEN** `IndexCodeGraph` indexes the project
+    - **THEN** `app` is registered under `('npm', '@acme/override')` rooted at `app`'s `codeRoot` instead of `legacy-name`
+
+    #### Scenario: Partial run honors graph.package overrides and opt-outs on unselected configured workspaces
+
+    - **GIVEN** workspace `static` declares `graph.package: false` and workspace `lib` declares `graph.package: { ecosystem: 'npm', name: 'shared' }`
+    - **AND** a partial indexing run selects only workspace `consumer` while passing all workspaces in `configuredWorkspaces`
+    - **WHEN** `IndexCodeGraph` runs
+    - **THEN** `static`'s opt-out and `lib`'s override are applied identically to a full run with zero spurious collisions

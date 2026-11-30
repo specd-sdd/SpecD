@@ -114,6 +114,9 @@ export {
   type ResolvedImports,
 } from './domain/value-objects/language-adapter.js'
 export {
+  type BuiltInPackageEcosystem,
+  type PackageEcosystem,
+  type PackageIdentityClaim,
   type PackageWorkspace,
   type PackagePreparationContext,
   type PackageEntryRequest,
@@ -187,6 +190,7 @@ export {
   type IndexOptions,
   type IndexProgressCallback,
   type ProjectGraphConfig,
+  type WorkspacePackageConfig,
   type WorkspaceIndexTarget,
   type DiscoveredSpec,
 } from './domain/value-objects/index-options.js'

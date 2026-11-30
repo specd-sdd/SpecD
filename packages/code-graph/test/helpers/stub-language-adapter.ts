@@ -70,7 +70,13 @@ function readManifest(codeRoot: string): Zig2Manifest | undefined {
  */
 export class StubLanguageAdapter implements LanguageAdapter {
   private readonly packageResolutionFacet: PackageResolutionFacet = {
-    identity: (codeRoot) => readManifest(codeRoot)?.name,
+    ecosystem: 'zig2',
+    identity: (codeRoot) => {
+      const manifest = readManifest(codeRoot)
+      return manifest === undefined
+        ? undefined
+        : { name: manifest.name, packageRoot: codeRoot, manifestPath: join(codeRoot, 'zig2.pkg') }
+    },
     prepare: (context) => {
       const prepared = new Map<string, { readonly workspace: string; readonly entry: string }>()
       for (const workspace of context.workspaces) {

@@ -17,44 +17,24 @@
   ],
   "implementation": [
     {
-      "file": "code-graph:src/application/use-cases/discover-files.ts",
-      "symbols": ["createDiscoveryEvaluator", "discoverFiles", "DiscoverFilesOptions"]
+      "file": "code-graph:src/application/use-cases/_shared/compute-graph-fingerprint.ts",
+      "symbols": ["computeGraphFingerprint", "computeWorkspaceFingerprint"]
     },
     {
-      "file": "code-graph:src/application/services/file-size-gate.ts",
-      "symbols": ["createFileSizeGate"]
-    },
-    {
-      "file": "code-graph:src/domain/services/classify-file-category.ts",
-      "symbols": ["explainFileCategory", "classifyFileCategory"]
+      "file": "code-graph:src/application/services/package-import-resolver.ts",
+      "symbols": ["PackageManifestRecord", "PackageRegistry", "PackageImportResolver"]
     },
     {
       "file": "code-graph:src/application/use-cases/index-code-graph.ts",
       "symbols": ["IndexCodeGraph"]
     },
     {
-      "file": "code-graph:src/domain/value-objects/index-result.ts",
-      "symbols": ["IndexResult", "WorkspaceOverlap", "WORKSPACE_OVERLAP_LIST_LIMIT"]
+      "file": "code-graph:src/application/ports/workspace-accessibility-source.ts",
+      "symbols": ["WorkspaceAccessibilitySource"]
     },
     {
-      "file": "code-graph:src/application/use-cases/_shared/compute-graph-fingerprint.ts",
-      "symbols": ["PATH_SEMANTICS_MARKER", "computeGraphFingerprint", "computeWorkspaceFingerprint"]
-    },
-    {
-      "file": "code-graph:src/application/use-cases/get-graph-health.ts",
-      "symbols": ["GetGraphHealth"]
-    },
-    {
-      "file": "code-graph:src/application/services/graph-input-visibility.ts",
-      "symbols": ["buildGraphInputVisibilitySnapshot"]
-    },
-    {
-      "file": "code-graph:src/application/services/decode-textual-content.ts",
-      "symbols": ["decodeTextualContent"]
-    },
-    {
-      "file": "code-graph:src/domain/value-objects/index-options.ts",
-      "symbols": ["ProjectGraphConfig"]
+      "file": "code-graph:src/infrastructure/fs/node-workspace-accessibility-source.ts",
+      "symbols": ["NodeWorkspaceAccessibilitySource"]
     }
   ],
   "optimizations": {

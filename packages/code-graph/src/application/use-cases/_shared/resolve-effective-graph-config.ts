@@ -5,7 +5,10 @@ import {
   DEFAULT_GRAPH_TEST_PATHS,
 } from '@specd/core'
 import { computePathBase } from '../../../domain/services/project-path-rules.js'
-import { type ProjectGraphConfig } from '../../../domain/value-objects/index-options.js'
+import {
+  type ProjectGraphConfig,
+  type WorkspacePackageConfig,
+} from '../../../domain/value-objects/index-options.js'
 import { DEFAULT_EXCLUDE_PATHS } from '../discover-files.js'
 
 /**
@@ -39,6 +42,8 @@ export interface EffectiveWorkspaceGraphConfig {
   readonly projectLargeFilePaths: readonly string[]
   /** Workspace-level exemption patterns, evaluated relative to the project root. */
   readonly workspaceLargeFilePaths: readonly string[]
+  /** Optional package identity override or opt-out for this workspace. */
+  readonly package?: WorkspacePackageConfig
 }
 
 /** Effective graph discovery settings consumed by index and stats flows. */
@@ -144,6 +149,7 @@ export function resolveEffectiveGraphConfig(
             maxFileBytes,
             projectLargeFilePaths: rootLargeFilePaths,
             workspaceLargeFilePaths,
+            ...(workspaceGraph?.package !== undefined ? { package: workspaceGraph.package } : {}),
           },
         ] satisfies [string, EffectiveWorkspaceGraphConfig]
       }),

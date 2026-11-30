@@ -12,7 +12,7 @@
   "implementation": [
     {
       "file": "code-graph:src/infrastructure/tree-sitter/typescript-language-adapter.ts",
-      "symbols": ["resolveRelativeImportPath"]
+      "symbols": ["TypeScriptLanguageAdapter"]
     }
   ],
   "optimizations": {

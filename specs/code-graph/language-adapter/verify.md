@@ -236,6 +236,19 @@
 - **THEN** it receives and prepares workspace B as well
 - **AND** a package published by B is not treated as external
 
+#### Scenario: Facet declares ecosystem and returns canonical manifest claim
+
+- **GIVEN** a built-in language adapter providing `packageResolution` and a workspace whose manifest is in its code root or an ancestor within `repoRoot`
+- **WHEN** `packageResolution.ecosystem` is inspected and `packageResolution.identity(codeRoot, repoRoot)` is called
+- **THEN** `ecosystem` is the facet's declared ecosystem (`'npm'`, `'pypi'`, `'composer'`, or `'go'`)
+- **AND** `identity` returns `{ name, packageRoot, manifestPath }` with canonical paths
+
+#### Scenario: matchSpecifier receives only identities of its own ecosystem
+
+- **GIVEN** workspace A declares an `'npm'` package `shared` and workspace B declares a `'pypi'` package `shared`
+- **WHEN** `packageEntryFiles` runs for an import in a TypeScript file
+- **THEN** `matchSpecifier` receives only `'npm'` package identities and never receives `'pypi'` identities
+
 ### Requirement: Relative import resolution facet
 
 #### Scenario: Relative specifier yields candidates without choosing
@@ -305,6 +318,12 @@
 - **WHEN** the indexer links re-exports
 - **THEN** nothing is linked for that adapter and no error is raised
 
+#### Scenario: Re-export linking resolves through ecosystem-scoped helper
+
+- **GIVEN** a barrel file re-exporting from a cross-workspace package whose name also exists in another ecosystem
+- **WHEN** `reExportLinking.link(context)` runs
+- **THEN** it resolves the re-export via `context.resolvePackageEntries(importerWorkspace, specifier)` within its own ecosystem without reading a flat `packageToWorkspace` map
+
 ### Requirement: Package import resolution context
 
 #### Scenario: Named export resolves through the entry surface
@@ -373,6 +392,13 @@
 - **THEN** the result carries the reason `package-unknown`
 - **AND** the indexer increments `externalPackageImports`
 - **AND** the import is excluded from `total`, `byReason`, and `samples`
+
+#### Scenario: Unresolvable same-ecosystem collision returns ambiguous-package
+
+- **GIVEN** two distinct manifests in the same ecosystem claiming the same normalized package name, neither owned by nor an ancestor of the importing workspace
+- **WHEN** `packageEntryFiles` or `resolvePackageExport` runs for that package specifier
+- **THEN** the result is unresolved with reason `ambiguous-package`
+- **AND** the diagnostic is counted and sampled in `importDiagnostics` rather than `externalPackageImports`
 
 ### Requirement: Full-file analysis contract
 
@@ -829,6 +855,13 @@
 - **WHEN** it is registered
 - **THEN** registration fails with `INVALID_LANGUAGE_ADAPTER` naming `resolutionManifests`
 
+#### Scenario: Adapter with invalid packageResolution ecosystem or normalizeIdentity is rejected
+
+- **GIVEN** an adapter whose `packageResolution` omits `ecosystem`, uses an empty/whitespace `ecosystem`, or provides a non-function `normalizeIdentity`
+- **WHEN** `AdapterRegistry.register(adapter)` is called
+- **THEN** registration throws `SpecdError` with code `INVALID_LANGUAGE_ADAPTER`
+- **AND** the registry state remains unchanged
+
 ### Requirement: Package identity extraction
 
 #### Scenario: TypeScript adapter reads package.json
@@ -916,10 +949,10 @@
 
 #### Scenario: Two workspaces claiming one name resolve to neither
 
-- **GIVEN** workspaces A and B whose manifests declare the same package name
-- **WHEN** the package map is built
-- **THEN** an error naming both workspaces is reported
-- **AND** the name resolves to no workspace
+- **GIVEN** workspaces A and B whose distinct manifests in the same ecosystem declare the same normalized package name
+- **WHEN** the package registry is built
+- **THEN** a non-fatal diagnostic naming the ecosystem, package name, and conflicting workspaces is reported
+- **AND** both manifest claims are retained in the registry so imports can be disambiguated by importer workspace or ancestor proximity, or reported as `ambiguous-package`
 
 #### Scenario: One workspace claiming a name through several adapters is not a conflict
 
@@ -939,6 +972,20 @@
 - **GIVEN** an adapter that returns package identity P for workspace A and then throws in `identity` or `prepare` for workspace B
 - **WHEN** the package map is finalized
 - **THEN** P is removed from the package map if no other enabled adapter claimed P for workspace A
+
+#### Scenario: Nested workspaces sharing one canonical manifest form one package
+
+- **GIVEN** workspaces `root`, `app`, and `app-web` whose `codeRoot`s resolve to the same canonical `manifestPath`
+- **WHEN** the package registry is built
+- **THEN** no collision diagnostic is reported
+- **AND** one package record spans all three claiming workspaces
+
+#### Scenario: Same package name across different ecosystems does not collide
+
+- **GIVEN** an `'npm'` workspace claiming `utils` and a `'pypi'` workspace claiming `utils`
+- **WHEN** the package registry is built
+- **THEN** no collision diagnostic is reported
+- **AND** both packages remain resolvable within their respective ecosystems
 
 ### Requirement: Import specifier resolution
 

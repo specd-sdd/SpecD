@@ -49,7 +49,6 @@ export interface AdapterAnalyzeContext {
 export interface ImportResolutionContext {
   readonly session: IndexSession
   readonly qualifiedNames: ReadonlyMap<string, string>
-  readonly packageToWorkspace: ReadonlyMap<string, string>
   /** Every workspace of the run, with its code root. */
   readonly workspaces: readonly PackageWorkspace[]
   readonly codeRoot?: string

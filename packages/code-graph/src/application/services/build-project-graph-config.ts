@@ -63,6 +63,7 @@ export function buildProjectGraphConfig(
           ...(workspace.graph?.largeFilePaths !== undefined
             ? { largeFilePaths: [...workspace.graph.largeFilePaths] }
             : {}),
+          ...(workspace.graph?.package !== undefined ? { package: workspace.graph.package } : {}),
           respectGitignore: workspace.graph?.respectGitignore ?? true,
         },
       ]),

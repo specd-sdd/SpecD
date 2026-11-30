@@ -3,6 +3,7 @@ import {
   type ImportDiagnostic,
   type PackageEntry,
   type PackageEntryRequest,
+  type PackageIdentityClaim,
   type PackagePreparationContext,
   type PackageResolutionFacet,
   type RelativeImportResolutionFacet,
@@ -642,6 +643,7 @@ function inspectComposerManifest(
  */
 export class PhpLanguageAdapter implements LanguageAdapter {
   private readonly packageResolutionFacet: PackageResolutionFacet = {
+    ecosystem: 'composer',
     identity: (codeRoot, repoRoot, report) => this.getPackageIdentity(codeRoot, repoRoot, report),
     prepare: (context) => this.preparePackages(context),
     matchSpecifier: (specifier, knownPackages, session) =>
@@ -1132,10 +1134,20 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           }
         }
         // A workspace without a Composer `name` has no package identity, but its own PSR-4 map
-        // still proves the file. Only an indexed file is ever a dependency.
+        // still proves the file when package resolution did not report an unresolvable collision.
         const ownOut = { excludedForNonTest: false }
-        const ownFile =
+        const ownManifest =
           codeRoot === undefined
+            ? undefined
+            : session
+                .getAdapterState<PhpResolutionSessionState>('php-resolution-metadata')
+                ?.manifestByCodeRoot?.get(codeRoot)
+        const allowOwnFallback =
+          entries.status === 'unresolved' &&
+          entries.reason !== 'ambiguous-package' &&
+          ownManifest?.name === undefined
+        const ownFile =
+          !allowOwnFallback || codeRoot === undefined
             ? undefined
             : this.resolveQualifiedNameFromSession(
                 imp.specifier,
@@ -2346,7 +2358,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     codeRoot: string,
     repoRoot?: string,
     report?: (message: string) => void,
-  ): string | undefined {
+  ): PackageIdentityClaim | undefined {
     const result = findPackageManifest<ParsedComposerManifest>(
       codeRoot,
       'composer.json',
@@ -2356,7 +2368,17 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     for (const skipped of result.skipped) {
       report?.(`Package manifest skipped (no identity): ${skipped}`)
     }
-    return result.match?.value.name
+    if (result.match !== undefined && result.match.value.name === undefined) {
+      report?.(`Package manifest skipped (no identity): ${result.match.manifestPath}`)
+      return undefined
+    }
+    return result.match?.value.name === undefined
+      ? undefined
+      : {
+          name: result.match.value.name,
+          packageRoot: result.match.packageRoot,
+          manifestPath: result.match.manifestPath,
+        }
   }
 
   /**
@@ -2377,11 +2399,19 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         workspace.repoRoot,
         context.session,
       )
-      if (data?.name !== undefined) {
+      if (workspace.packageOverride === false) {
+        continue
+      }
+      const effectivePackageName =
+        workspace.packageOverride !== undefined &&
+        workspace.packageOverride.ecosystem === 'composer'
+          ? workspace.packageOverride.name
+          : data?.name
+      if (effectivePackageName !== undefined) {
         owners.push({
           workspace: workspace.name,
           codeRoot: workspace.codeRoot,
-          packageName: data.name,
+          packageName: effectivePackageName,
         })
       }
     }
@@ -2434,21 +2464,37 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       request.session.getAdapterState<readonly PhpPackageOwner[]>(PHP_PACKAGE_OWNERS_KEY)
     const metadata =
       request.session.getAdapterState<PhpResolutionSessionState>('php-resolution-metadata')
-    const owner = owners?.find(
-      (item) => item.workspace === request.workspace && item.packageName === request.packageName,
-    )
-    if (owner === undefined || metadata === undefined) return []
-    const map = metadata.psr4ByCodeRoot.get(owner.codeRoot) ?? []
-    const manifest = metadata.manifestByCodeRoot?.get(owner.codeRoot)
+    if (owners === undefined || metadata === undefined) return []
+    const workspaceSet = new Set(request.workspaces)
+    const matchingOwners = owners
+      .filter((item) => workspaceSet.has(item.workspace))
+      .map((item) => {
+        const manifest = metadata.manifestByCodeRoot?.get(item.codeRoot)
+        const canonicalOwnerRoot = manifest?.canonicalCodeRoot ?? item.codeRoot
+        return { owner: item, canonicalOwnerRoot }
+      })
+      .sort(
+        (left, right) =>
+          right.canonicalOwnerRoot.length - left.canonicalOwnerRoot.length ||
+          left.owner.workspace.localeCompare(right.owner.workspace),
+      )
+    if (matchingOwners.length === 0) return []
+    const map = metadata.psr4ByCodeRoot.get(matchingOwners[0]!.owner.codeRoot) ?? []
     const name = request.specifier.replace(/^\\/, '')
     const entries: PackageEntry[] = []
-    const canonicalOwnerRoot = manifest?.canonicalCodeRoot ?? owner.codeRoot
+    const seen = new Set<string>()
     for (const absolute of this.resolveQualifiedNameCandidates(name, map)) {
-      const rel = toPortableGraphPath(path.relative(canonicalOwnerRoot, absolute))
-      if (rel.startsWith('..') || path.isAbsolute(rel) || isAbsoluteGraphFilesystemPath(rel))
-        continue
-      const filePath = `${owner.workspace}:${rel}`
-      entries.push({ filePath, surface: filePath })
+      for (const { owner, canonicalOwnerRoot } of matchingOwners) {
+        const rel = toPortableGraphPath(path.relative(canonicalOwnerRoot, absolute))
+        if (rel.startsWith('..') || path.isAbsolute(rel) || isAbsoluteGraphFilesystemPath(rel)) {
+          continue
+        }
+        const filePath = `${owner.workspace}:${rel}`
+        if (!seen.has(filePath)) {
+          seen.add(filePath)
+          entries.push({ filePath, surface: filePath })
+        }
+      }
     }
     return entries
   }

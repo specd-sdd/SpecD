@@ -1,4 +1,4 @@
-import { relative } from 'node:path'
+import { isAbsolute, relative } from 'node:path'
 import { parse, Lang } from '@ast-grep/napi'
 import { type SgNode } from '@ast-grep/napi'
 import {
@@ -24,7 +24,9 @@ import { SymbolKind } from '../../domain/value-objects/symbol-kind.js'
 import { RelationType } from '../../domain/value-objects/relation-type.js'
 import {
   type ImportDiagnostic,
+  type PackageIdentityClaim,
   type PackageResolutionFacet,
+  type ReExportLinkContext,
   type RelativeImportResolutionFacet,
   type SymbolReferenceSyntaxFacet,
   type ReExportLinkingFacet,
@@ -705,6 +707,9 @@ export function collectTsDirectMemberEvidence(
 /** Session state key holding workspace code roots for the current indexing run. */
 const WORKSPACE_CODE_ROOTS_KEY = 'typescript:workspace-code-roots'
 
+/** Session state key holding canonical workspace code roots for deterministic nesting order. */
+const WORKSPACE_CANONICAL_CODE_ROOTS_KEY = 'typescript:workspace-canonical-code-roots'
+
 /** Session state key holding package manifests already read in the current indexing run. */
 const PACKAGE_MANIFESTS_KEY = 'typescript:package-manifests'
 
@@ -713,6 +718,8 @@ export interface PackageEntryManifest {
   readonly name: string
   readonly main?: string
   readonly exports?: unknown
+  /** Canonical directory path of the matched `package.json`. */
+  readonly packageRoot: string
   /** `codeRoot` relative to the manifest directory, forward slashes, '' when equal. */
   readonly codeRootOffset: string
 }
@@ -786,14 +793,16 @@ function prepareWorkspaceManifest(
     manifests.set(workspace.codeRoot, null)
     return
   }
-  const codeRootOffset = relative(
-    canonical(result.match.packageRoot),
-    canonical(workspace.codeRoot),
-  ).replaceAll('\\', '/')
+  const canonicalPackageRoot = canonical(result.match.packageRoot)
+  const codeRootOffset = relative(canonicalPackageRoot, canonical(workspace.codeRoot)).replaceAll(
+    '\\',
+    '/',
+  )
   const compact: PackageEntryManifest = {
     name: result.match.value.name,
     ...(result.match.value.main !== undefined ? { main: result.match.value.main } : {}),
     ...(result.match.value.exports !== undefined ? { exports: result.match.value.exports } : {}),
+    packageRoot: canonicalPackageRoot,
     codeRootOffset,
   }
   manifests.set(workspace.codeRoot, compact)
@@ -828,6 +837,7 @@ interface TypeScriptParserState {
  */
 export class TypeScriptLanguageAdapter implements LanguageAdapter {
   private readonly packageResolutionFacet: PackageResolutionFacet = {
+    ecosystem: 'npm',
     identity: (codeRoot, repoRoot, report) => this.getPackageIdentity(codeRoot, repoRoot, report),
     prepare: (context) => {
       // Every workspace is prepared, including workspaces that were only hydrated in an
@@ -837,8 +847,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         WORKSPACE_CODE_ROOTS_KEY,
         () => new Map<string, string>(),
       )
+      const canonicalRoots = sessionScopedState(
+        context.session,
+        WORKSPACE_CANONICAL_CODE_ROOTS_KEY,
+        () => new Map<string, string>(),
+      )
       for (const workspace of context.workspaces) {
         roots.set(workspace.name, workspace.codeRoot)
+        canonicalRoots.set(workspace.name, canonical(workspace.codeRoot))
         prepareWorkspaceManifest(context.session, workspace)
       }
     },
@@ -848,7 +864,8 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       this.entryCandidatePaths(
         request.specifier,
         request.packageName,
-        request.workspace,
+        request.packageRoot,
+        request.workspaces,
         request.session,
       ).map((filePath) => ({ filePath, surface: filePath })),
   }
@@ -887,7 +904,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   private readonly reExportLinkingFacet: ReExportLinkingFacet = {
-    link: (context) => this.linkReExports(context.session, context.packageToWorkspace),
+    link: (context) => this.linkReExports(context),
   }
 
   /**
@@ -3051,26 +3068,15 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Resolves a relative import specifier to a file path.
-   * Maps JS extensions to their TS equivalents (`.js` → `.ts`, `.jsx` → `.tsx`)
-   * and appends `.ts` for extensionless specifiers.
-   * @param fromFile - The importing file path.
-   * @param specifier - The relative import specifier.
-   * @returns The resolved file path.
-   */
-  /**
    * Copies proven public bindings from a relative or package entry file onto re-exporting files.
-   * @param session - Session that already holds same-file bindings.
-   * @param packageToWorkspace - Package name to workspace name.
+   * @param context - Re-export linking context with session and ecosystem-scoped package entry resolver.
    * @returns Bindings and steps added by this linking pass.
    */
-  private linkReExports(
-    session: IndexSession,
-    packageToWorkspace: ReadonlyMap<string, string>,
-  ): {
+  private linkReExports(context: ReExportLinkContext): {
     readonly publicBindings: readonly PublicBinding[]
     readonly steps: readonly ResolutionStep[]
   } {
+    const { session, resolvePackageEntries } = context
     const logicalById = new Map(session.getLogicalSymbols().map((symbol) => [symbol.id, symbol]))
     const logicalIdByDeclaration = new Map<string, string>()
     for (const [logicalId, declarations] of session.getDeclarationsByLogicalId()) {
@@ -3114,7 +3120,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
             filePath,
             reExport.specifier,
             session,
-            packageToWorkspace,
+            resolvePackageEntries,
           )
           if (sourcePath === undefined) continue
           const sourceBindings = [...(bindingsBySurface.get(sourcePath)?.values() ?? [])].filter(
@@ -3181,18 +3187,24 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
    * @param fromFile - Re-exporting file id.
    * @param specifier - Module specifier.
    * @param session - Session used to test indexed candidates.
-   * @param packageToWorkspace - Package name to workspace name.
+   * @param resolvePackageEntries - Ecosystem-scoped package entry resolver.
    * @returns The single indexed file, or undefined.
    */
   private resolveReExportSource(
     fromFile: string,
     specifier: string,
     session: IndexSession,
-    packageToWorkspace: ReadonlyMap<string, string>,
+    resolvePackageEntries: ReExportLinkContext['resolvePackageEntries'],
   ): string | undefined {
-    const candidates = specifier.startsWith('.')
-      ? this.relativeCandidates(fromFile, specifier)
-      : this.packageEntryCandidates(specifier, packageToWorkspace, session)
+    let candidates: readonly string[]
+    if (specifier.startsWith('.')) {
+      candidates = this.relativeCandidates(fromFile, specifier)
+    } else {
+      const importerWorkspace = splitWorkspaceIdentity(fromFile)?.workspace ?? ''
+      const resolution = resolvePackageEntries(importerWorkspace, specifier)
+      candidates =
+        resolution.status === 'resolved' ? resolution.entries.map((entry) => entry.filePath) : []
+    }
     const indexed = candidates.filter(
       (candidate) =>
         session.getFileId(candidate) !== undefined && session.getFileCategory(candidate) !== 'test',
@@ -3212,65 +3224,96 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Maps a package specifier through `exports` or `main` to source candidates.
-   * @param specifier - Non-relative specifier.
-   * @param packageToWorkspace - Package name to workspace name.
-   * @param session - Session holding the manifests prepared during file analysis.
-   * @returns Source file ids to test against the session. Empty when the package is unknown.
-   */
-  private packageEntryCandidates(
-    specifier: string,
-    packageToWorkspace: ReadonlyMap<string, string>,
-    session: IndexSession,
-  ): readonly string[] {
-    const packageName = this.resolvePackageFromSpecifier(specifier, [...packageToWorkspace.keys()])
-    if (packageName === undefined) return []
-    const workspace = packageToWorkspace.get(packageName)
-    if (workspace === undefined) return []
-    return this.entryCandidatePaths(specifier, packageName, workspace, session)
-  }
-
-  /**
-   * Maps a package specifier to the indexed source files its manifest publishes.
+   * Maps a package specifier to the indexed source files its manifest publishes across all claiming workspaces.
    *
    * Reads only manifests already prepared on the session; it performs no filesystem access.
    * Runtime targets (`import`/`default` conditions, plain strings, `main`) are used first; the
    * `types` targets are used only when no runtime target maps to an indexed source file.
    * @param specifier - Full specifier as written, including any subpath.
    * @param packageName - Package identity the specifier was matched to.
-   * @param workspace - Workspace that owns the package.
+   * @param packageRoot - Canonical directory path of the resolved package manifest.
+   * @param workspaces - Claiming workspaces sharing this manifest.
    * @param session - Session holding the prepared manifests and the indexed files.
    * @returns Indexed source file ids in manifest order, without duplicates. Empty when nothing is published.
    */
   private entryCandidatePaths(
     specifier: string,
     packageName: string,
-    workspace: string,
+    packageRoot: string,
+    workspaces: readonly string[],
     session: IndexSession,
   ): readonly string[] {
-    const codeRoot = sessionScopedState(
+    const codeRoots = sessionScopedState(
       session,
       WORKSPACE_CODE_ROOTS_KEY,
       () => new Map<string, string>(),
-    ).get(workspace)
-    if (codeRoot === undefined) return []
-    const manifest = sessionScopedState(
+    )
+    const canonicalCodeRoots = sessionScopedState(
+      session,
+      WORKSPACE_CANONICAL_CODE_ROOTS_KEY,
+      () => new Map<string, string>(),
+    )
+    const manifests = sessionScopedState(
       session,
       PACKAGE_MANIFESTS_KEY,
       () => new Map<string, PackageEntryManifest | null>(),
-    ).get(codeRoot)
-    if (manifest === undefined || manifest === null) return []
+    )
+    const claimants: Array<{
+      readonly workspace: string
+      readonly canonicalRootLength: number
+      readonly codeRootOffset: string
+      readonly manifest: PackageEntryManifest
+    }> = []
+    for (const workspace of workspaces) {
+      const codeRoot = codeRoots.get(workspace)
+      if (codeRoot === undefined) continue
+      const manifest = manifests.get(codeRoot)
+      if (manifest === undefined || manifest === null) continue
+      const canonicalRoot = canonicalCodeRoots.get(workspace) ?? codeRoot
+      let codeRootOffset = manifest.codeRootOffset
+      if (packageRoot !== '') {
+        const rel = relative(packageRoot, canonicalRoot).replaceAll('\\', '/')
+        if (rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel)) {
+          codeRootOffset = rel
+        }
+      }
+      claimants.push({
+        workspace,
+        canonicalRootLength: canonicalRoot.length,
+        codeRootOffset,
+        manifest,
+      })
+    }
+    if (claimants.length === 0) return []
+    claimants.sort(
+      (left, right) =>
+        right.canonicalRootLength - left.canonicalRootLength ||
+        left.workspace.localeCompare(right.workspace),
+    )
     const subpath = specifier === packageName ? '.' : `./${specifier.slice(packageName.length + 1)}`
-    const targets = publishedTargets(manifest, subpath)
-    const indexed = (paths: readonly string[]): string[] => [
-      ...new Set(
-        paths
-          .flatMap((published) => sourceCandidates(workspace, published, manifest.codeRootOffset))
-          .filter((candidate) => session.getFileId(candidate) !== undefined),
-      ),
-    ]
-    const runtime = indexed(targets.runtime)
-    return runtime.length > 0 ? runtime : indexed(targets.types)
+    const indexed = (kind: 'runtime' | 'types'): string[] => {
+      const seen = new Set<string>()
+      const out: string[] = []
+      for (const claimant of claimants) {
+        const targets = publishedTargets(claimant.manifest, subpath)
+        const paths = kind === 'runtime' ? targets.runtime : targets.types
+        for (const published of paths) {
+          for (const candidate of sourceCandidates(
+            claimant.workspace,
+            published,
+            claimant.codeRootOffset,
+          )) {
+            if (!seen.has(candidate) && session.getFileId(candidate) !== undefined) {
+              seen.add(candidate)
+              out.push(candidate)
+            }
+          }
+        }
+      }
+      return out
+    }
+    const runtime = indexed('runtime')
+    return runtime.length > 0 ? runtime : indexed('types')
   }
 
   /**
@@ -3353,7 +3396,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
     codeRoot: string,
     repoRoot?: string,
     report?: (message: string) => void,
-  ): string | undefined {
+  ): PackageIdentityClaim | undefined {
     const result = findPackageManifest<{ readonly name: string }>(
       codeRoot,
       'package.json',
@@ -3375,7 +3418,13 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         report(`Package manifest skipped (no identity): ${skippedPath}`)
       }
     }
-    return result.match?.value.name
+    return result.match === undefined
+      ? undefined
+      : {
+          name: result.match.value.name,
+          packageRoot: result.match.packageRoot,
+          manifestPath: result.match.manifestPath,
+        }
   }
 }
 

@@ -16,7 +16,7 @@ The indexer is language-agnostic. It discovers files, asks the adapter registere
 
 An indexing run has these steps, in order:
 
-1. **Package map.** Before any file is analyzed, `packageResolution.identity` names the package that each workspace's manifest declares. Every adapter that provides package resolution is asked for every workspace; a multi-language workspace keeps one identity per language. If multiple workspaces claim the same name, the collision is recorded as an error and the name resolves to neither. The indexer builds a `package name → workspace` map from those answers.
+1. **Package registry.** Before any file is analyzed, `packageResolution.identity` returns `{ name, packageRoot, manifestPath }` from each workspace's manifest (unless overridden or opted out via `workspaces.<name>.graph.package`). Claims are isolated by `packageResolution.ecosystem` (`'npm'`, `'pypi'`, `'composer'`, `'go'`) and normalized via optional `normalizeIdentity` (such as Python PEP 503). Multiple workspaces pointing to the same canonical `manifestPath` form a single multi-workspace package without collision; distinct manifests claiming the same `(ecosystem, normalizedName)` emit a non-fatal diagnostic in `IndexResult.diagnostics` and stay in the registry so imports can be disambiguated by importer workspace or ancestor `codeRoot` proximity, or reported as `ambiguous-package` in `importDiagnostics`.
 2. **Pass 1.** For each changed file, `analyzeFile` returns every fact the adapter can prove about it. Unchanged files keep their stored facts.
 3. **Preparation.** `packageResolution.prepare` is called once per adapter with every configured workspace, including unchanged ones. It stores compact data in the run's session and may be a no-op when the package map and the indexed files are enough.
 4. **Re-export linking.** `reExportLinking.link` turns re-export routes into public bindings, so that every package entry has its final set of exports before any import is resolved.
@@ -53,7 +53,7 @@ A **facet** is a group of resolution services that an adapter provides only when
 Rules that apply to every facet:
 
 - **Presence is the declaration.** If the property exists, the adapter supports the capability behind it. Consumers check for the facet and never probe individual methods.
-- **No optional members.** Every member of a facet is required. If you cannot provide all members, do not expose the facet.
+- **Every required member must be provided.** Optional hook members are permitted only where explicitly declared by that facet (such as `packageResolution.normalizeIdentity?`). If you cannot provide all required members, do not expose the facet.
 - **Absent facet, no error.** When a facet is absent, the behaviour that depends on it does not run for your language. Nothing fails and no fallback guesses a result. Affected imports stay unresolved and the run records, outside the graph, that your adapter does not provide the facet.
 - **A facet that throws does not stop the run.** The error is recorded for the file or the adapter, and the run continues. If `identity`, `prepare`, or `link` throws, the adapter behaves as if it did not provide package resolution for the rest of the run (for every workspace) and is listed in `importDiagnostics.adaptersWithoutPackageResolution`.
 - **Facets are different from capability flags.** `capabilities()` states which semantic categories the adapter can prove (declarations, members, bindings, hierarchy, build context). `declarationPolicy()` states how it classifies declarations. Facets state which resolution services the adapter provides. They are separate declarations, and one never stands in for the other.
@@ -74,12 +74,14 @@ The package root is located by a single search shared between `identity` and `pr
 
 Candidate manifests are read and parsed once during the upward walk via `findPackageManifest`. When inspecting candidates, parsed values and terminal skip diagnostics are returned together (`{ match, skipped }`). Terminal skipped manifests (such as manifests lacking identity fields or displaced fallbacks) are always reported via the optional `report` diagnostic callback—including when no matching manifest is found across the entire walk up to `repoRoot`. When a valid manifest is selected, its already-parsed compact data is reused during preparation so manifest file contents are never re-parsed.
 
-| Member                                                         | Contract                                                                                                                                                                                                                                                                                                                    |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `identity(codeRoot, repoRoot?, report?)`                       | Returns the package identity declared in the manifest at or above `codeRoot` (bounded by `repoRoot` when given), or `undefined`. Receives optional `report?: (diagnostic: string) => void` for skipped manifests. Terminal skipped paths are always reported even when no valid manifest is found. May read the filesystem. |
-| `prepare({ session, workspaces, projectRoot })`                | Stores facts needed by `matchSpecifier` and `entrySurface` for all configured workspaces as compact, immutable data in the session. `workspaces` provides `{ name, codeRoot, repoRoot? }`. Reads candidate manifests once and reuses parsed compact manifest data. Pass 2 never calls it again.                             |
-| `matchSpecifier(specifier, knownPackages, session)`            | Returns which known package a non-relative specifier refers to, or `undefined`. Depends only on its arguments and the data `prepare` stored. No I/O. Use the session when the specifier is not named after its package.                                                                                                     |
-| `entrySurface({ specifier, packageName, workspace, session })` | Returns the ordered entries through which the package publishes the specifier. Each entry has a workspace-prefixed `filePath` and the public `surface` id under which that file's exports are stored. No I/O.                                                                                                               |
+| Member                                                                       | Contract                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ecosystem`                                                                  | Read-only ecosystem identifier declared by the facet (e.g. `'npm'`, `'pypi'`, `'composer'`, `'go'`). Consumers isolate package registries by this property rather than branching on language ids.                                                                                                                                     |
+| `normalizeIdentity?(identity)`                                               | Optional pure normalizer mapping a raw package name to its canonical comparison key within `ecosystem` (e.g. PEP 503 for `'pypi'`). Defaults to exact string identity.                                                                                                                                                                |
+| `identity(codeRoot, repoRoot?, report?)`                                     | Returns `{ name, packageRoot, manifestPath }` from the manifest at or above `codeRoot` (bounded by `repoRoot` when given), or `undefined`. Receives optional `report?: (diagnostic: string) => void` for skipped manifests. Terminal skipped paths are always reported even when no valid manifest is found. May read the filesystem. |
+| `prepare({ session, workspaces, projectRoot })`                              | Stores facts needed by `matchSpecifier` and `entrySurface` for all configured workspaces as compact, immutable data in the session. `workspaces` provides `{ name, codeRoot, repoRoot?, packageOverride? }`. Reads candidate manifests once and reuses parsed compact manifest data. Pass 2 never calls it again.                     |
+| `matchSpecifier(specifier, knownPackages, session)`                          | Returns which known package a non-relative specifier refers to, or `undefined`. `knownPackages` contains only identities registered in `ecosystem`. Depends only on its arguments and the data `prepare` stored. No I/O. Use the session when the specifier is not named after its package.                                           |
+| `entrySurface({ specifier, packageName, packageRoot, workspaces, session })` | Returns the ordered entries through which the matched manifest publishes the specifier across all claiming `workspaces` sharing `packageRoot`. Each entry has a workspace-prefixed `filePath` and the public `surface` id under which that file's exports are stored. No I/O.                                                         |
 
 Rules for `entrySurface`:
 
@@ -91,12 +93,12 @@ Rules for `entrySurface`:
 
 Built-in adapters read these manifests:
 
-| Language   | Manifest         | Identity         |
-| ---------- | ---------------- | ---------------- |
-| TypeScript | `package.json`   | `name`           |
-| Python     | `pyproject.toml` | `[project].name` |
-| Go         | `go.mod`         | `module`         |
-| PHP        | `composer.json`  | `name`           |
+| Language   | Ecosystem  | Manifest         | Identity         |
+| ---------- | ---------- | ---------------- | ---------------- |
+| TypeScript | `npm`      | `package.json`   | `name`           |
+| Python     | `pypi`     | `pyproject.toml` | `[project].name` |
+| Go         | `go`       | `go.mod`         | `module`         |
+| PHP        | `composer` | `composer.json`  | `name`           |
 
 ### `relativeImportResolution`
 
@@ -132,17 +134,16 @@ When the adapter anchoring a reference does not provide this facet, the referenc
 
 Turns re-export routes found while analyzing files into public bindings and resolution steps.
 
-| Member                                  | Contract                                                                                                                                                                                        |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `link({ session, packageToWorkspace })` | Returns the public bindings and steps to add. No I/O. Runs after Pass 1 and before any import is resolved, so it may rely only on facts available after Pass 1 and on data stored by `prepare`. |
+| Member                                     | Contract                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `link({ session, resolvePackageEntries })` | Returns the public bindings and steps to add. Uses `resolvePackageEntries(importerWorkspace, specifier)` for non-relative re-exports within the adapter's ecosystem. No I/O. Runs after Pass 1 and before any import is resolved, so it may rely only on facts available after Pass 1 and on data stored by `prepare`. |
 
 ## Resolving a package import
 
 Your `resolveImports` does not search for the imported name. It asks the indexer, which reads the public bindings of the entries that your `packageResolution` facet returned. The context passed to `resolveImports` provides:
 
-- `workspaces`: every workspace with its name and code root.
-- `packageToWorkspace`: the package map.
-- `packageEntryFiles(specifier)`: matches the specifier to a known package through your facet and returns the usable entries, or the reason there are none.
+- `workspaces`: every workspace with its name, code root, optional repository root, and optional `packageOverride` (`false` or `{ ecosystem, name }`).
+- `packageEntryFiles(specifier)`: bound to the importing adapter and importing workspace; matches the specifier to a known package within your facet's `ecosystem`, disambiguates any real collision by importer workspace or ancestor `codeRoot`, and returns the usable entries or the reason there are none.
 - `resolvePackageExport({ specifier, exportedName, spaces, fromFile, localBindingId })`: resolves `exportedName` against the entries and returns either a resolved target or a reason.
 
 `spaces` lists the symbol spaces the import could address, for example `value` and `type` for a plain named import of TypeScript, or only `type` for a type-only import.
@@ -155,13 +156,14 @@ A resolved result carries the target's logical id (`targetLogicalId`), the symbo
 
 When the result is unresolved, add a diagnostic and nothing else:
 
-| Reason             | Meaning                                                                                                         |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `facet-absent`     | Internal: the adapter has no usable `packageResolution`. Never counted; see `adaptersWithoutPackageResolution`. |
-| `package-unknown`  | No workspace declares a package that matches the specifier: an external dependency.                             |
-| `no-entry-surface` | The package publishes nothing for the specifier, or none of its entries is an indexed source.                   |
-| `not-exported`     | No entry publishes the name. A unique symbol with that name elsewhere is not used.                              |
-| `ambiguous`        | Entries publish the name with different targets.                                                                |
+| Reason              | Meaning                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `facet-absent`      | Internal: the adapter has no usable `packageResolution`. Never counted; see `adaptersWithoutPackageResolution`.                                |
+| `package-unknown`   | No workspace declares a package in this ecosystem that matches the specifier: an external dependency.                                          |
+| `ambiguous-package` | Multiple distinct manifests in the same ecosystem claim the matched package and neither importer workspace nor ancestor proximity selects one. |
+| `no-entry-surface`  | The package publishes nothing for the specifier, or none of its entries is an indexed source.                                                  |
+| `not-exported`      | No entry publishes the name. A unique symbol with that name elsewhere is not used.                                                             |
+| `ambiguous`         | Entries publish the name with different targets.                                                                                               |
 
 Unresolved imports create no relation, no binding target, and no step. The diagnostics are reported in the run result and are never stored in the graph. `importDiagnostics` holds the number of failures (`total`), the exact count per reason (`byReason`), and at most 20 sampled diagnostics per reason (`samples`). `package-unknown` is not a failure: the import names a package that no workspace declares, such as an npm dependency, so it is counted only in `externalPackageImports` and excluded from `total`, `byReason`, and `samples`. An adapter without the facet (or whose facet failed) is not a failure either: it is listed once in `adaptersWithoutPackageResolution` and never counted in `total`, `byReason`, or `samples`.
 
@@ -181,13 +183,16 @@ Adapters are registered with `AdapterRegistry.register(adapter)`, or by passing 
 
 `register` validates the adapter before it changes anything. It throws an `InvalidLanguageAdapterError` (code `INVALID_LANGUAGE_ADAPTER`) and leaves the registry unchanged when:
 
-| Rule                                                        | Example message                                                                                                         |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| A core member is missing or is not a function               | `Invalid language adapter [python]: missing required member "analyzeFile" (member "analyzeFile")`                       |
-| `languages()` returns no identifier                         | `Invalid language adapter [unknown]: languages() returned no language`                                                  |
-| An extension maps to a language the adapter did not declare | `Invalid language adapter [python]: extension ".rs" maps to undeclared language "rust"`                                 |
-| A facet is not an object                                    | `Invalid language adapter [python]: facet "packageResolution" must be an object (member "packageResolution")`           |
-| A facet lacks a member                                      | `Invalid language adapter [python]: facet "packageResolution" is missing member "entrySurface" (member "entrySurface")` |
+| Rule                                                                         | Example message                                                                                                                                |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| A core member is missing or is not a function                                | `Invalid language adapter [python]: missing required member "analyzeFile" (member "analyzeFile")`                                              |
+| `languages()` returns no identifier                                          | `Invalid language adapter [unknown]: languages() returned no language`                                                                         |
+| An extension maps to a language the adapter did not declare                  | `Invalid language adapter [python]: extension ".rs" maps to undeclared language "rust"`                                                        |
+| `resolutionManifests()` returns a non-array, blank entry, separator, or glob | `Invalid language adapter [python]: resolutionManifests() entry "dir/pyproject.toml" must be an exact basename (member "resolutionManifests")` |
+| A facet is not an object                                                     | `Invalid language adapter [python]: facet "packageResolution" must be an object (member "packageResolution")`                                  |
+| A facet lacks a required member                                              | `Invalid language adapter [python]: facet "packageResolution" is missing member "entrySurface" (member "entrySurface")`                        |
+| `packageResolution.ecosystem` is missing or not a non-empty trimmed string   | `Invalid language adapter [python]: facet "packageResolution" must declare a non-empty string "ecosystem" (member "ecosystem")`                |
+| `packageResolution.normalizeIdentity` is defined but is not a function       | `Invalid language adapter [python]: facet "packageResolution" member "normalizeIdentity" must be a function (member "normalizeIdentity")`      |
 
 The message names the languages the adapter declares, the rule that failed, and the offending member. Fix the member and register again.
 
@@ -227,26 +232,40 @@ import {
 } from '@specd/code-graph'
 
 const packageResolution: PackageResolutionFacet = {
-  identity: (codeRoot) => readManifest(codeRoot)?.name,
+  ecosystem: 'zig2',
+  identity: (codeRoot) => {
+    const manifest = readManifest(codeRoot)
+    if (manifest === undefined) return undefined
+    return {
+      name: manifest.name,
+      packageRoot: manifest.packageRoot,
+      manifestPath: manifest.manifestPath,
+    }
+  },
   prepare: ({ session, workspaces }) => {
-    const prepared = new Map<string, { workspace: string; entry: string }>()
+    const prepared = new Map<string, string>()
     for (const workspace of workspaces) {
       const manifest = readManifest(workspace.codeRoot)
       if (manifest !== undefined) {
-        prepared.set(manifest.name, { workspace: workspace.name, entry: manifest.entry })
+        prepared.set(workspace.name, manifest.entry)
       }
     }
-    session.setAdapterState('zig2:packages', prepared)
+    session.setAdapterState('zig2:entries', prepared)
   },
   matchSpecifier: (specifier, knownPackages) =>
     knownPackages.includes(specifier) ? specifier : undefined,
-  entrySurface: ({ packageName, session }) => {
-    const owner = session
-      .getAdapterState<Map<string, { workspace: string; entry: string }>>('zig2:packages')
-      ?.get(packageName)
-    if (owner === undefined) return []
-    const filePath = `${owner.workspace}:${owner.entry}`
-    return [{ filePath, surface: filePath }]
+  entrySurface: ({ workspaces, session }) => {
+    const entries = session.getAdapterState<Map<string, string>>('zig2:entries')
+    if (entries === undefined) return []
+    const out = []
+    for (const workspace of workspaces) {
+      const entry = entries.get(workspace)
+      if (entry !== undefined) {
+        const filePath = `${workspace}:${entry}`
+        out.push({ filePath, surface: filePath })
+      }
+    }
+    return out
   },
 }
 

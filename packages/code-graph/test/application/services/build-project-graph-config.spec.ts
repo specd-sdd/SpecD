@@ -130,4 +130,52 @@ describe('buildProjectGraphConfig', () => {
     expect(graphConfig.workspaces?.get('default')?.maxFileBytes).toBeUndefined()
     expect(graphConfig.workspaces?.get('default')?.largeFilePaths).toBeUndefined()
   })
+
+  it('forwards workspace graph.package false and { ecosystem, name } overrides', () => {
+    const config = makeMockConfig({
+      workspaces: [
+        {
+          name: 'static',
+          specsPath: '/project/static/specs',
+          specsAdapter: { adapter: 'fs', config: { path: '/project/static/specs' } },
+          schemasPath: null,
+          schemasAdapter: null,
+          codeRoot: '/project/static',
+          ownership: 'owned',
+          isExternal: false,
+          graph: { package: false },
+        },
+        {
+          name: 'app',
+          specsPath: '/project/app/specs',
+          specsAdapter: { adapter: 'fs', config: { path: '/project/app/specs' } },
+          schemasPath: null,
+          schemasAdapter: null,
+          codeRoot: '/project/app',
+          ownership: 'owned',
+          isExternal: false,
+          graph: { package: { ecosystem: 'npm', name: '@acme/app' } },
+        },
+        {
+          name: 'omitted',
+          specsPath: '/project/omitted/specs',
+          specsAdapter: { adapter: 'fs', config: { path: '/project/omitted/specs' } },
+          schemasPath: null,
+          schemasAdapter: null,
+          codeRoot: '/project/omitted',
+          ownership: 'owned',
+          isExternal: false,
+          graph: {},
+        },
+      ],
+    })
+
+    const graphConfig = buildProjectGraphConfig(config)
+    expect(graphConfig.workspaces?.get('static')?.package).toBe(false)
+    expect(graphConfig.workspaces?.get('app')?.package).toEqual({
+      ecosystem: 'npm',
+      name: '@acme/app',
+    })
+    expect(graphConfig.workspaces?.get('omitted')?.package).toBeUndefined()
+  })
 })

@@ -112,6 +112,20 @@ export const PrefixZodSchema = z.string().refine(
   },
 )
 
+export const WorkspaceGraphPackageZodSchema = z.union([
+  z.literal(false),
+  z
+    .object({
+      ecosystem: z.string().refine((value) => value.trim().length > 0, {
+        message: 'ecosystem must be a non-empty string',
+      }),
+      name: z.string().refine((value) => value.trim().length > 0, {
+        message: 'name must be a non-empty string',
+      }),
+    })
+    .strict(),
+])
+
 export const WorkspaceGraphZodSchema = z
   .object({
     respectGitignore: z.boolean().optional(),
@@ -121,6 +135,7 @@ export const WorkspaceGraphZodSchema = z
     ignorePaths: z.array(z.string()).optional(),
     maxFileBytes: z.number().int().nonnegative().optional(),
     largeFilePaths: z.array(z.string()).optional(),
+    package: WorkspaceGraphPackageZodSchema.optional(),
   })
   .strict()
 
@@ -270,23 +285,33 @@ export function formatZodPath(issuePath: ReadonlyArray<string | number>): string
 
 /**
  * Deep-merges two raw config objects, with overlay values taking precedence.
- * Arrays are concatenated; objects are recursively merged.
+ * Arrays are concatenated; objects are recursively merged except atomic leaf
+ * objects such as `workspaces.<name>.graph.package`, which replace wholesale.
  *
  * @param base - The base config object
  * @param overlay - The overlay config object whose values override base
+ * @param path - Current key path from the root config object
  * @returns The deep-merged config object
  */
 export function deepMergeRawConfig(
   base: Record<string, unknown>,
   overlay: Record<string, unknown>,
+  path: readonly string[] = [],
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(base)) result[key] = value
   for (const [key, value] of Object.entries(overlay)) {
     if (key === 'extends' || key === 'remove') continue
+    const isAtomicWorkspacePackage =
+      key === 'package' && path.length === 3 && path[0] === 'workspaces' && path[2] === 'graph'
     const existing = result[key]
-    if (existing !== undefined && isRecord(existing) && isRecord(value)) {
-      result[key] = deepMergeRawConfig(existing, value)
+    if (
+      !isAtomicWorkspacePackage &&
+      existing !== undefined &&
+      isRecord(existing) &&
+      isRecord(value)
+    ) {
+      result[key] = deepMergeRawConfig(existing, value, [...path, key])
     } else if (Array.isArray(existing) && Array.isArray(value)) {
       result[key] = [...(existing as unknown[]), ...(value as unknown[])]
     } else {

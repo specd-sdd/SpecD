@@ -12,7 +12,7 @@
   "implementation": [
     {
       "file": "code-graph:src/infrastructure/tree-sitter/python-language-adapter.ts",
-      "symbols": ["resolveRelativeImportPath"]
+      "symbols": ["PythonLanguageAdapter", "normalizePythonDistName"]
     }
   ],
   "optimizations": {

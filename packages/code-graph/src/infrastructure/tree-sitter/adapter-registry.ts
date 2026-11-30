@@ -197,12 +197,31 @@ export class AdapterRegistry implements AdapterRegistryPort {
           facet,
         )
       }
+      const facetRecord = value as Record<string, unknown>
       for (const member of members) {
-        if (typeof (value as Record<string, unknown>)[member] !== 'function') {
+        if (typeof facetRecord[member] !== 'function') {
           throw new InvalidLanguageAdapterError(
             languages,
             `facet "${facet}" is missing member "${member}"`,
             member,
+          )
+        }
+      }
+      if (facet === 'packageResolution') {
+        const ecosystem = facetRecord['ecosystem']
+        if (typeof ecosystem !== 'string' || ecosystem.trim() === '') {
+          throw new InvalidLanguageAdapterError(
+            languages,
+            'facet "packageResolution" must declare a non-empty string "ecosystem"',
+            'ecosystem',
+          )
+        }
+        const normalizeIdentity = facetRecord['normalizeIdentity']
+        if (normalizeIdentity !== undefined && typeof normalizeIdentity !== 'function') {
+          throw new InvalidLanguageAdapterError(
+            languages,
+            'facet "packageResolution" optional member "normalizeIdentity" must be a function when provided',
+            'normalizeIdentity',
           )
         }
       }

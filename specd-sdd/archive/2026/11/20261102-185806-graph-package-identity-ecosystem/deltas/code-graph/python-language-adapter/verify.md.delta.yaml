@@ -1,0 +1,29 @@
+- op: modified
+  description: 'Update equal normalized names scenario to reflect PEP 503 canonical collision handling'
+  selector:
+    type: section
+    matches: 'Scenario: Equal normalized names stay unresolved'
+  content: |
+    - **GIVEN** two distinct `pyproject.toml` manifests declaring `acme-auth` and `acme_auth`
+    - **WHEN** `packageResolution.normalizeIdentity` normalizes both names in the `'pypi'` ecosystem
+    - **THEN** both normalize to `acme-auth` and are grouped as a real `'pypi'` collision rather than treated as unrelated external packages
+    - **AND** an import from an unrelated third workspace stays unresolved with reason `ambiguous-package`
+
+- op: added
+  description: 'Verify pypi ecosystem isolation, multi-workspace entrySurface, and importer-aware Python re-export linking'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Imports and package resolution'
+  content: |
+    #### Scenario: Python import ignores same-named npm package
+
+    - **GIVEN** a Python workspace declaring `utils` and an npm workspace declaring `utils`, and another Python workspace containing `from utils.helpers import run`
+    - **WHEN** the Python import is resolved
+    - **THEN** it resolves against the `'pypi'` `utils` package without collision
+
+    #### Scenario: Python re-export linking uses importer-aware package helper
+
+    - **GIVEN** a Python package `utils/__init__.py` re-exporting `from utils.helpers import run` while an `'npm'` workspace also declares `utils`
+    - **WHEN** `reExportLinking.link` runs via `context.resolvePackageEntries`
+    - **THEN** the intra-package absolute re-export resolves within `'pypi'` and publishes `run`

@@ -228,6 +228,7 @@ describe('AdapterRegistry validation', () => {
     const registry = new AdapterRegistry()
     const adapter = pseudoAdapter({
       packageResolution: {
+        ecosystem: 'test',
         identity: () => undefined,
         prepare: () => undefined,
         matchSpecifier: () => undefined,
@@ -310,6 +311,7 @@ describe('AdapterRegistry validation', () => {
     const registry = new AdapterRegistry()
     const adapter = pseudoAdapter({
       packageResolution: {
+        ecosystem: 'test',
         identity: () => undefined,
         prepare: () => undefined,
         matchSpecifier: () => undefined,
@@ -321,5 +323,103 @@ describe('AdapterRegistry validation', () => {
     registry.register(adapter)
     expect(registry.getAdapter('pseudo')?.packageResolution).toBeDefined()
     expect(registry.getCapabilities('pseudo')).toBeUndefined()
+  })
+
+  it('Rejects packageResolution with missing/empty ecosystem or non-function normalizeIdentity', () => {
+    const registry = new AdapterRegistry()
+
+    const missingEco = failure(
+      registry,
+      pseudoAdapter({
+        packageResolution: {
+          ecosystem: '',
+          identity: () => undefined,
+          prepare: () => undefined,
+          matchSpecifier: () => undefined,
+          entrySurface: () => [],
+        },
+      }),
+    )
+    expect(missingEco.code).toBe('INVALID_LANGUAGE_ADAPTER')
+    expect(missingEco.message).toContain('ecosystem')
+    expect(registry.getAdapters()).toEqual([])
+
+    const blankEco = failure(
+      registry,
+      pseudoAdapter({
+        packageResolution: {
+          ecosystem: '   ',
+          identity: () => undefined,
+          prepare: () => undefined,
+          matchSpecifier: () => undefined,
+          entrySurface: () => [],
+        },
+      }),
+    )
+    expect(blankEco.code).toBe('INVALID_LANGUAGE_ADAPTER')
+    expect(blankEco.message).toContain('ecosystem')
+    expect(registry.getAdapters()).toEqual([])
+
+    const badNormalizer = failure(
+      registry,
+      pseudoAdapter({
+        packageResolution: {
+          ecosystem: 'test',
+          normalizeIdentity: 'not-a-fn' as unknown as (id: string) => string,
+          identity: () => undefined,
+          prepare: () => undefined,
+          matchSpecifier: () => undefined,
+          entrySurface: () => [],
+        },
+      }),
+    )
+    expect(badNormalizer.code).toBe('INVALID_LANGUAGE_ADAPTER')
+    expect(badNormalizer.message).toContain('normalizeIdentity')
+    expect(registry.getAdapters()).toEqual([])
+
+    const omittedEco = failure(
+      registry,
+      pseudoAdapter({
+        packageResolution: {
+          ecosystem: undefined as unknown as string,
+          identity: () => undefined,
+          prepare: () => undefined,
+          matchSpecifier: () => undefined,
+          entrySurface: () => [],
+        },
+      }),
+    )
+    expect(omittedEco.code).toBe('INVALID_LANGUAGE_ADAPTER')
+    expect(omittedEco.message).toContain('ecosystem')
+    expect(registry.getAdapters()).toEqual([])
+
+    const nonStringEco = failure(
+      registry,
+      pseudoAdapter({
+        packageResolution: {
+          ecosystem: 123 as unknown as string,
+          identity: () => undefined,
+          prepare: () => undefined,
+          matchSpecifier: () => undefined,
+          entrySurface: () => [],
+        },
+      }),
+    )
+    expect(nonStringEco.code).toBe('INVALID_LANGUAGE_ADAPTER')
+    expect(nonStringEco.message).toContain('ecosystem')
+    expect(registry.getAdapters()).toEqual([])
+
+    const validNormalizer = pseudoAdapter({
+      packageResolution: {
+        ecosystem: 'test',
+        normalizeIdentity: (id: string) => id.toLowerCase(),
+        identity: () => undefined,
+        prepare: () => undefined,
+        matchSpecifier: () => undefined,
+        entrySurface: () => [],
+      },
+    })
+    registry.register(validNormalizer)
+    expect(registry.getAdapter('pseudo')?.packageResolution?.normalizeIdentity?.('Foo')).toBe('foo')
   })
 })

@@ -155,10 +155,10 @@
 
 #### Scenario: Equal normalized names stay unresolved
 
-- **GIVEN** known packages `acme-auth` and `acme_auth` and the import `import acme_auth.models`
-- **WHEN** the specifier is matched
-- **THEN** the result is `undefined`
-- **AND** the registration order does not choose a package
+- **GIVEN** two distinct `pyproject.toml` manifests declaring `acme-auth` and `acme_auth`
+- **WHEN** `packageResolution.normalizeIdentity` normalizes both names in the `'pypi'` ecosystem
+- **THEN** both normalize to `acme-auth` and are grouped as a real `'pypi'` collision rather than treated as unrelated external packages
+- **AND** an import from an unrelated third workspace stays unresolved with reason `ambiguous-package`
 
 #### Scenario: Submodule import without an init file
 
@@ -193,6 +193,18 @@
 - **GIVEN** `__init__.py` contains `import acme_auth.models`
 - **WHEN** `from acme_auth import models` style names are resolved
 - **THEN** the import stays unresolved or becomes a submodule dependency, never a re-export binding
+
+#### Scenario: Python import ignores same-named npm package
+
+- **GIVEN** a Python workspace declaring `utils` and an npm workspace declaring `utils`, and another Python workspace containing `from utils.helpers import run`
+- **WHEN** the Python import is resolved
+- **THEN** it resolves against the `'pypi'` `utils` package without collision
+
+#### Scenario: Python re-export linking uses importer-aware package helper
+
+- **GIVEN** a Python package `utils/__init__.py` re-exporting `from utils.helpers import run` while an `'npm'` workspace also declares `utils`
+- **WHEN** `reExportLinking.link` runs via `context.resolvePackageEntries`
+- **THEN** the intra-package absolute re-export resolves within `'pypi'` and publishes `run`
 
 ### Requirement: Resolution manifests
 

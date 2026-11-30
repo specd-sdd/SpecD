@@ -1,7 +1,7 @@
 import { readFileSync, statSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { GraphDerivationMismatchError } from '../../domain/errors/graph-derivation-mismatch-error.js'
 import { replacesWholeGraph } from '../../domain/services/replaces-whole-graph.js'
-import { join, relative } from 'node:path'
+import { join, parse, relative, resolve } from 'node:path'
 import { setImmediate } from 'node:timers'
 import { performance } from 'node:perf_hooks'
 import {
@@ -56,9 +56,14 @@ import {
 import {
   type ImportDiagnostic,
   type ImportUnresolvedReason,
+  type PackageEcosystem,
+  type PackageIdentityClaim,
   type PackageWorkspace,
 } from '../../domain/value-objects/language-adapter-facets.js'
-import { PackageImportResolver } from '../services/package-import-resolver.js'
+import {
+  PackageImportResolver,
+  type PackageManifestRecord,
+} from '../services/package-import-resolver.js'
 import { mapWithConcurrency } from '../../domain/services/map-with-concurrency.js'
 import {
   type IndexCoverage,
@@ -1007,36 +1012,160 @@ export class IndexCodeGraph {
 
       const packageWorkspaces: readonly PackageWorkspace[] = accessible.map((ws) => {
         const root = repoRootByCodeRoot.get(ws.codeRoot)
+        const pkgOverride = options.graphConfig.workspaces?.get(ws.name)?.package
         return {
           name: ws.name,
           codeRoot: ws.codeRoot,
           ...(root !== undefined ? { repoRoot: root } : {}),
+          ...(pkgOverride !== undefined ? { packageOverride: pkgOverride } : {}),
         }
       })
 
-      const packageToWorkspace = new Map<string, string>()
-      const claims = new Map<string, Set<string>>()
-      const claimsByAdapter = new Map<string, Set<LanguageAdapter>>()
+      const canonicalPath = (p: string): string => {
+        const abs = resolve(p)
+        const target =
+          typeof this.workspaceAccessibility.resolveCanonicalPath === 'function'
+            ? this.workspaceAccessibility.resolveCanonicalPath(abs)
+            : abs
+        const parsed = parse(target)
+        return target === parsed.root ? target : target.replace(/[/\\]+$/, '')
+      }
+
+      const workspaceCodeRoots = new Map<string, string>(
+        accessible.map((ws) => [ws.name, canonicalPath(ws.codeRoot)]),
+      )
+
+      /** Mutable accumulator for a single canonical manifest record during indexing. */
+      interface MutableManifestEntry {
+        readonly ecosystem: PackageEcosystem
+        readonly name: string
+        readonly normalizedName: string
+        readonly packageRoot: string
+        readonly manifestPath: string
+        readonly workspaces: Set<string>
+        readonly adapters: Set<LanguageAdapter>
+        fromConfig: boolean
+      }
+
+      const mutableRegistry = new Map<
+        PackageEcosystem,
+        Map<string, Map<string, MutableManifestEntry>>
+      >()
+      const registry = new Map<PackageEcosystem, Map<string, PackageManifestRecord[]>>()
       const disabledPackageResolution = new Set<LanguageAdapter>()
-      const purgeDisabledAdapterClaims = (failedAdapter: LanguageAdapter): void => {
-        disabledPackageResolution.add(failedAdapter)
-        for (const [id, claimingAdapters] of claimsByAdapter) {
-          const hasActive = [...claimingAdapters].some(
-            (claiming) => !disabledPackageResolution.has(claiming),
-          )
-          if (!hasActive) {
-            packageToWorkspace.delete(id)
+
+      const syncRegistry = (): void => {
+        registry.clear()
+        for (const [ecosystem, byName] of mutableRegistry) {
+          const ecoMap = new Map<string, PackageManifestRecord[]>()
+          for (const [normalizedName, byManifest] of byName) {
+            const activeRecords: PackageManifestRecord[] = []
+            for (const entry of byManifest.values()) {
+              const hasActiveAdapter = [...entry.adapters].some(
+                (claiming) => !disabledPackageResolution.has(claiming),
+              )
+              if (!entry.fromConfig && !hasActiveAdapter) continue
+              activeRecords.push({
+                ecosystem: entry.ecosystem,
+                name: entry.name,
+                normalizedName: entry.normalizedName,
+                packageRoot: entry.packageRoot,
+                manifestPath: entry.manifestPath,
+                workspaces: [...entry.workspaces].sort(),
+              })
+            }
+            if (activeRecords.length > 0) {
+              activeRecords.sort((a, b) => a.manifestPath.localeCompare(b.manifestPath))
+              ecoMap.set(normalizedName, activeRecords)
+            }
+          }
+          if (ecoMap.size > 0) {
+            registry.set(ecosystem, ecoMap)
           }
         }
       }
+
+      const purgeDisabledAdapterClaims = (failedAdapter: LanguageAdapter): void => {
+        disabledPackageResolution.add(failedAdapter)
+        syncRegistry()
+      }
+
+      const registerClaim = (params: {
+        ecosystem: PackageEcosystem
+        name: string
+        normalizedName: string
+        packageRoot: string
+        manifestPath: string
+        workspace: string
+        adapter?: LanguageAdapter
+        fromConfig?: boolean
+      }): void => {
+        let byName = mutableRegistry.get(params.ecosystem)
+        if (byName === undefined) {
+          byName = new Map()
+          mutableRegistry.set(params.ecosystem, byName)
+        }
+        let byManifest = byName.get(params.normalizedName)
+        if (byManifest === undefined) {
+          byManifest = new Map()
+          byName.set(params.normalizedName, byManifest)
+        }
+        let entry = byManifest.get(params.manifestPath)
+        if (entry === undefined) {
+          entry = {
+            ecosystem: params.ecosystem,
+            name: params.name,
+            normalizedName: params.normalizedName,
+            packageRoot: params.packageRoot,
+            manifestPath: params.manifestPath,
+            workspaces: new Set([params.workspace]),
+            adapters: new Set(),
+            fromConfig: params.fromConfig === true,
+          }
+          byManifest.set(params.manifestPath, entry)
+        } else {
+          entry.workspaces.add(params.workspace)
+          if (params.fromConfig === true) entry.fromConfig = true
+        }
+        if (params.adapter !== undefined) {
+          entry.adapters.add(params.adapter)
+        }
+      }
+
       for (const ws of accessible) {
+        const wsGraphPackage = options.graphConfig.workspaces?.get(ws.name)?.package
+        if (wsGraphPackage === false) continue
+
+        if (wsGraphPackage !== undefined) {
+          const matchingFacet = adapters.find(
+            (adapter) => adapter.packageResolution?.ecosystem === wsGraphPackage.ecosystem,
+          )?.packageResolution
+          const normalizedName = matchingFacet?.normalizeIdentity
+            ? matchingFacet.normalizeIdentity(wsGraphPackage.name)
+            : wsGraphPackage.name
+          const canonicalRoot = workspaceCodeRoots.get(ws.name) ?? canonicalPath(ws.codeRoot)
+          registerClaim({
+            ecosystem: wsGraphPackage.ecosystem,
+            name: wsGraphPackage.name,
+            normalizedName,
+            packageRoot: canonicalRoot,
+            manifestPath: `config:${ws.name}:${wsGraphPackage.ecosystem}`,
+            workspace: ws.name,
+            fromConfig: true,
+          })
+        }
+
         const wsRepoRoot = repoRootByCodeRoot.get(ws.codeRoot)
         for (const adapter of adapters) {
-          if (adapter.packageResolution === undefined) continue
+          const facet = adapter.packageResolution
+          if (facet === undefined) continue
           if (disabledPackageResolution.has(adapter)) continue
-          let identity: string | undefined
+          if (wsGraphPackage !== undefined && wsGraphPackage.ecosystem === facet.ecosystem) {
+            continue
+          }
+          let claim: PackageIdentityClaim | undefined
           try {
-            identity = adapter.packageResolution.identity(ws.codeRoot, wsRepoRoot, (message) => {
+            claim = facet.identity(ws.codeRoot, wsRepoRoot, (message) => {
               diagnostics.push({ filePath: `${ws.name}:<manifest>`, message })
             })
           } catch (err) {
@@ -1047,32 +1176,44 @@ export class IndexCodeGraph {
             purgeDisabledAdapterClaims(adapter)
             continue
           }
-          if (identity === undefined) continue
-          const adapterSet = claimsByAdapter.get(identity) ?? new Set<LanguageAdapter>()
-          adapterSet.add(adapter)
-          claimsByAdapter.set(identity, adapterSet)
+          if (claim === undefined) continue
+          const normalizedName = facet.normalizeIdentity
+            ? facet.normalizeIdentity(claim.name)
+            : claim.name
+          registerClaim({
+            ecosystem: facet.ecosystem,
+            name: claim.name,
+            normalizedName,
+            packageRoot: canonicalPath(claim.packageRoot),
+            manifestPath: canonicalPath(claim.manifestPath),
+            workspace: ws.name,
+            adapter,
+          })
+        }
+      }
 
-          const existingClaims = claims.get(identity)
-          if (existingClaims !== undefined) {
-            if (!existingClaims.has(ws.name)) {
-              existingClaims.add(ws.name)
-              packageToWorkspace.delete(identity)
-              const sorted = [...existingClaims].sort().join(', ')
-              diagnostics.push({
-                filePath: `${ws.name}:<manifest>`,
-                message: `Package identity collision: "${identity}" is claimed by workspaces ${sorted}`,
-              })
-            }
-          } else {
-            claims.set(identity, new Set([ws.name]))
-            packageToWorkspace.set(identity, ws.name)
+      syncRegistry()
+
+      const emitPackageCollisionDiagnostics = (): void => {
+        for (const [ecosystem, byName] of registry) {
+          for (const [, records] of byName) {
+            if (records.length <= 1) continue
+            const conflictingWorkspaces = [
+              ...new Set(records.flatMap((record) => record.workspaces)),
+            ].sort()
+            const displayName = records[0]?.name ?? ''
+            diagnostics.push({
+              filePath: `${conflictingWorkspaces[0] ?? '<unknown>'}:<manifest>`,
+              message: `Package identity collision in ecosystem "${ecosystem}": "${displayName}" is claimed by distinct manifests across workspaces ${conflictingWorkspaces.join(', ')}`,
+            })
           }
         }
       }
 
       const packageImportResolver = new PackageImportResolver({
         session,
-        packageToWorkspace,
+        registry,
+        workspaceCodeRoots,
         disabledPackageResolution,
       })
       const importDiagnosticCounts = new Map<ImportUnresolvedReason, number>()
@@ -1430,9 +1571,7 @@ export class IndexCodeGraph {
         try {
           const linked = adapter.reExportLinking.link({
             session,
-            packageToWorkspace: disabledPackageResolution.has(adapter)
-              ? new Map()
-              : packageToWorkspace,
+            resolvePackageEntries: packageImportResolver.forReExportLinking(adapter),
           })
           session.addReferenceFacts(linked)
           reexportCount += linked.publicBindings.length + linked.steps.length
@@ -1445,6 +1584,7 @@ export class IndexCodeGraph {
           if (adapter.packageResolution !== undefined) purgeDisabledAdapterClaims(adapter)
         }
       }
+      emitPackageCollisionDiagnostics()
       phaseMetrics.reexports.durationMs += performance.now() - reexportStart
       phaseMetrics.reexports.count = reexportCount
 
@@ -1487,13 +1627,12 @@ export class IndexCodeGraph {
             const analysis = session.getAnalysis(prefixedPath)
             if (!analysis) continue
 
-            const packageHelpers = packageImportResolver.forAdapter(adapter)
+            const packageHelpers = packageImportResolver.forAdapter(adapter, wsName)
             const resolvedImports = adapter.resolveImports(analysis, {
               session,
               qualifiedNames: session.getQualifiedNames({
                 includeTests: fileCategories.get(prefixedPath) === 'test',
               }),
-              packageToWorkspace,
               workspaces: packageWorkspaces,
               packageEntryFiles: packageHelpers.packageEntryFiles,
               resolvePackageExport: packageHelpers.resolvePackageExport,

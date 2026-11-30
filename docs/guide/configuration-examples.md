@@ -182,6 +182,9 @@ workspaces:
       maxFileBytes: 524288 # Workspace override: 512 KiB limit for packages/core
       largeFilePaths:
         - 'src/generated/ast-tokens.ts' # Relative to packages/core codeRoot
+      package:
+        ecosystem: npm
+        name: '@specd/core' # Optional package identity override (or `package: false` to opt out)
 
   cli:
     specs:
@@ -551,6 +554,10 @@ workspaces:
       # Gitignore-syntax patterns relative to the project root exempt from size limit:
       largeFilePaths:
         - 'src/generated/ast-tokens.ts'
+      # Optional package identity override (or `package: false` to opt out):
+      package:
+        ecosystem: npm
+        name: '@specd/core'
 
   external-service:
     specs:

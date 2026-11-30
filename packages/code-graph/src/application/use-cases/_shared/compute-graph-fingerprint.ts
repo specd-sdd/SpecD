@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { type ProjectWorkspace } from '@specd/core'
-import { type ProjectGraphConfig } from '../../../domain/value-objects/index-options.js'
+import {
+  type ProjectGraphConfig,
+  type WorkspacePackageConfig,
+} from '../../../domain/value-objects/index-options.js'
 import { type LanguageAdapter } from '../../../domain/value-objects/language-adapter.js'
 import {
   emptyResolutionManifestSource,
@@ -55,6 +58,7 @@ interface NormalizedWorkspaceFingerprint {
     readonly project: readonly string[]
     readonly workspace: readonly string[]
   }
+  readonly package: WorkspacePackageConfig | null
   readonly resolutionInputs: readonly ResolutionInputFingerprint[]
 }
 
@@ -105,6 +109,7 @@ function normalizeWorkspaceFingerprintInput(
         project: wsGraph?.projectLargeFilePaths ? [...wsGraph.projectLargeFilePaths] : [],
         workspace: wsGraph?.workspaceLargeFilePaths ? [...wsGraph.workspaceLargeFilePaths] : [],
       },
+      package: wsGraph?.package ?? null,
       resolutionInputs: discoverResolutionInputs(
         projectRoot,
         ws.codeRoot,
@@ -194,6 +199,7 @@ export function computeWorkspaceFingerprint(
       project: wsGraph?.projectLargeFilePaths ? [...wsGraph.projectLargeFilePaths] : [],
       workspace: wsGraph?.workspaceLargeFilePaths ? [...wsGraph.workspaceLargeFilePaths] : [],
     },
+    package: wsGraph?.package ?? null,
     resolutionInputs: discoverResolutionInputs(
       projectRoot,
       workspace.codeRoot,

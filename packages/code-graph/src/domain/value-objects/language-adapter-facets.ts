@@ -17,6 +17,8 @@ export interface PackageWorkspace {
   readonly codeRoot: string
   /** Root of the repository that contains `codeRoot`; absent when no VCS is detected. */
   readonly repoRoot?: string
+  /** Optional per-workspace package identity override or opt-out from `specd.yaml`. */
+  readonly packageOverride?: false | { readonly ecosystem: string; readonly name: string }
 }
 
 /**
@@ -32,6 +34,28 @@ export interface PackagePreparationContext {
 }
 
 /**
+ * Built-in package ecosystem identifiers declared by language adapters.
+ */
+export type BuiltInPackageEcosystem = 'npm' | 'pypi' | 'composer' | 'go'
+
+/**
+ * Package ecosystem identifier declared by a {@link PackageResolutionFacet}.
+ */
+export type PackageEcosystem = BuiltInPackageEcosystem | (string & {})
+
+/**
+ * Manifest-backed package identity claim returned by {@link PackageResolutionFacet.identity}.
+ */
+export interface PackageIdentityClaim {
+  /** Package name as declared in the manifest. */
+  readonly name: string
+  /** Canonical directory path of the matched manifest (the package root). */
+  readonly packageRoot: string
+  /** Canonical absolute path of the matched manifest file. */
+  readonly manifestPath: string
+}
+
+/**
  * Input of {@link PackageResolutionFacet.entrySurface}.
  */
 export interface PackageEntryRequest {
@@ -39,8 +63,10 @@ export interface PackageEntryRequest {
   readonly specifier: string
   /** Package identity returned by `matchSpecifier`. */
   readonly packageName: string
-  /** Name of the workspace that owns the package. */
-  readonly workspace: string
+  /** Canonical directory path of the resolved package manifest. */
+  readonly packageRoot: string
+  /** Sorted workspace names sharing this manifest. */
+  readonly workspaces: readonly string[]
   /** Run-scoped session holding the data stored by `prepare`. */
   readonly session: IndexSession
 }
@@ -62,19 +88,30 @@ export interface PackageEntry {
  * facet is the declaration that the adapter supports package resolution.
  */
 export interface PackageResolutionFacet {
+  /** Ecosystem identifier declared by this facet (e.g. `'npm'`, `'pypi'`, `'composer'`, `'go'`). */
+  readonly ecosystem: PackageEcosystem
+
   /**
-   * Derives the package identity for a workspace. May perform I/O.
+   * Optional pure normalization mapping a raw package identity to its canonical comparison key
+   * within `ecosystem` (for example Python PEP 503). Defaults to exact string identity.
+   * @param identity - Raw package name.
+   * @returns Normalized comparison key.
+   */
+  normalizeIdentity?(identity: string): string
+
+  /**
+   * Derives the package identity claim for a workspace. May perform I/O.
    * Searches at and above `codeRoot`, bounded by `repoRoot`; when `repoRoot` is absent only `codeRoot` is inspected.
    * @param codeRoot - Absolute path of the workspace code root.
    * @param repoRoot - Optional repository root that bounds the manifest search.
    * @param report - Optional callback receiving one diagnostic message per skipped manifest.
-   * @returns The package identity, or `undefined` when no manifest is found.
+   * @returns The manifest-backed package identity claim, or `undefined` when no manifest is found.
    */
   identity(
     codeRoot: string,
     repoRoot?: string,
     report?: (message: string) => void,
-  ): string | undefined
+  ): PackageIdentityClaim | undefined
 
   /**
    * Reads manifest facts for all workspaces once per run and stores compact immutable
@@ -175,8 +212,14 @@ export interface SymbolReferenceSyntaxFacet {
 export interface ReExportLinkContext {
   /** Session containing declarations, bindings, and prepared manifest facts. */
   readonly session: IndexSession
-  /** Package name to workspace name. */
-  readonly packageToWorkspace: ReadonlyMap<string, string>
+  /**
+   * Resolves a non-relative re-export specifier for an importing workspace within the
+   * adapter's ecosystem, honoring manifest grouping and collision disambiguation.
+   */
+  readonly resolvePackageEntries: (
+    importerWorkspace: string,
+    specifier: string,
+  ) => PackageEntryResolution
 }
 
 /**
@@ -208,6 +251,7 @@ export interface ReExportLinkingFacet {
 export type ImportUnresolvedReason =
   | 'facet-absent'
   | 'package-unknown'
+  | 'ambiguous-package'
   | 'no-entry-surface'
   | 'not-exported'
   | 'ambiguous'
@@ -233,7 +277,8 @@ export type PackageEntryResolution =
   | {
       readonly status: 'resolved'
       readonly packageName: string
-      readonly workspace: string
+      readonly packageRoot: string
+      readonly workspaces: readonly string[]
       readonly entries: readonly PackageEntry[]
     }
   | { readonly status: 'unresolved'; readonly reason: ImportUnresolvedReason }

@@ -241,6 +241,19 @@
 - **WHEN** the project is indexed
 - **THEN** its package-specifier imports stay unresolved and the run completes without error
 
+#### Scenario: Cross-workspace import resolves across nested workspaces sharing one manifest
+
+- **GIVEN** nested workspaces sharing one root manifest where the exported file belongs to a child workspace
+- **WHEN** Pass 2 resolves a package-specifier import from another workspace
+- **THEN** the entry file is attributed to the child workspace that owns it and the `IMPORTS` relation and binding target resolve
+
+#### Scenario: Real same-ecosystem collision reports ambiguous-package instead of external
+
+- **GIVEN** two unrelated workspaces with distinct manifests in the same ecosystem claiming the same package name and a third workspace importing that package
+- **WHEN** Pass 2 resolves the import
+- **THEN** no relation or binding target is persisted
+- **AND** the unresolved reason is `ambiguous-package` rather than `package-unknown`
+
 ### Requirement: WorkspaceIndexTarget
 
 #### Scenario: Single-workspace indexing isolation
@@ -256,6 +269,12 @@
 - **WHEN** `buildProjectGraphConfig()` builds the graph configuration
 - **THEN** the workspace entry of `ProjectGraphConfig.workspaces` has `excludePaths` `[".specd/*", "!.specd/metadata/"]`
 - **AND** `respectGitignore` `false`
+
+#### Scenario: Workspace package override is forwarded in ProjectGraphConfig
+
+- **GIVEN** `specd.yaml` configures `workspaces.app.graph.package` as `false` or `{ ecosystem, name }`
+- **WHEN** `ProjectGraphConfig` is built for indexing
+- **THEN** `graphConfig.workspaces.get('app')?.package` carries that exact value
 
 ### Requirement: Per-workspace IndexResult breakdown
 
@@ -345,3 +364,9 @@
 - **GIVEN** a workspace whose `go.mod` module path, `pyproject.toml` project name, or `composer.json` PSR-4 map changes
 - **WHEN** the next run computes the derivation fingerprint
 - **THEN** the fingerprint differs and a rebuild is required
+
+#### Scenario: Changing workspace graph.package changes the graph fingerprint
+
+- **GIVEN** an indexed workspace whose `graph.package` configuration is changed from omitted to `false` or `{ ecosystem, name }`
+- **WHEN** the effective graph fingerprint is recomputed
+- **THEN** the fingerprint differs from the previous run and requires reindexing

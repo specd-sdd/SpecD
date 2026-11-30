@@ -738,4 +738,29 @@ describe('Fingerprint path semantics', () => {
       ),
     ).toBe(true)
   })
+
+  it('Given workspaces.app.graph.package undefined vs false vs { ecosystem, name }, then both graph and workspace fingerprints are distinct', () => {
+    const workspace = fpWorkspace('/repo/app')
+    const configs: ProjectGraphConfig[] = [
+      {},
+      { workspaces: new Map([['app', { package: false as const }]]) },
+      { workspaces: new Map([['app', { package: { ecosystem: 'npm', name: '@acme/app' } }]]) },
+    ]
+    const graphFps = configs.map((graphConfig) =>
+      computeGraphFingerprint({
+        codeGraphVersion: '1.0.0',
+        projectRoot: '/repo',
+        workspaces: [workspace],
+        graphConfig,
+        adapters: [],
+        repoRoot: '/repo',
+      }),
+    )
+    const wsFps = configs.map((graphConfig) =>
+      computeWorkspaceFingerprint('1.0.0', '/repo', workspace, [workspace], graphConfig),
+    )
+
+    expect(new Set(graphFps).size).toBe(3)
+    expect(new Set(wsFps).size).toBe(3)
+  })
 })

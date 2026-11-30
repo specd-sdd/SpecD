@@ -35,7 +35,10 @@ import {
   type RelativeImportResolutionFacet,
   type SymbolReferenceSyntaxFacet,
 } from '../../../src/domain/value-objects/language-adapter-facets.js'
-import { createImportResolutionContext } from '../../helpers/import-resolution-context.js'
+import {
+  createImportResolutionContext,
+  createReExportLinkContext,
+} from '../../helpers/import-resolution-context.js'
 
 interface TestAdapter {
   languages(): string[]
@@ -668,7 +671,7 @@ HandlerFn: TypeAlias = Callable[[Event], Result]
     it('reads name from pyproject.toml', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'py-pkg-'))
       writeFileSync(join(tempDir, 'pyproject.toml'), '[project]\nname = "acme-auth"\n')
-      expect(adapter.packageResolution.identity(tempDir)).toBe('acme-auth')
+      expect(adapter.packageResolution.identity(tempDir)?.name).toBe('acme-auth')
     })
 
     it('returns undefined when no pyproject.toml', () => {
@@ -682,13 +685,13 @@ HandlerFn: TypeAlias = Callable[[Event], Result]
         join(tempDir, 'pyproject.toml'),
         '[tool.poetry]\nname = "poetry-name"\n\n[project]\nname = "project-name"\n',
       )
-      expect(adapter.packageResolution.identity(tempDir)).toBe('project-name')
+      expect(adapter.packageResolution.identity(tempDir)?.name).toBe('project-name')
     })
 
     it('given a single-quoted project name, when identity is read, then that name is returned', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'py-pkg-'))
       writeFileSync(join(tempDir, 'pyproject.toml'), "[project]\nname = 'quoted-name'\n")
-      expect(adapter.packageResolution.identity(tempDir)).toBe('quoted-name')
+      expect(adapter.packageResolution.identity(tempDir)?.name).toBe('quoted-name')
     })
 
     it('given a nearer file without project name, when a parent has one, then the parent name is returned', () => {
@@ -697,7 +700,7 @@ HandlerFn: TypeAlias = Callable[[Event], Result]
       const nested = join(tempDir, 'pkg')
       mkdirSync(nested)
       writeFileSync(join(nested, 'pyproject.toml'), '[tool.poetry]\nname = "poetry-name"\n')
-      expect(adapter.packageResolution.identity(nested, tempDir)).toBe('project-name')
+      expect(adapter.packageResolution.identity(nested, tempDir)?.name).toBe('project-name')
     })
     it('given a poetry-only manifest and no parent project name, when identity is read, then the result is undefined', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'py-pkg-'))
@@ -710,7 +713,7 @@ HandlerFn: TypeAlias = Callable[[Event], Result]
       writeFileSync(join(tempDir, 'pyproject.toml'), '[project]\nname = "acme-auth"\n')
       const subDir = join(tempDir, 'src')
       mkdirSync(subDir)
-      expect(adapter.packageResolution.identity(subDir, tempDir)).toBe('acme-auth')
+      expect(adapter.packageResolution.identity(subDir, tempDir)?.name).toBe('acme-auth')
     })
   })
 })
@@ -1527,7 +1530,7 @@ describe('Python imported base expression ranges', () => {
       const report = (msg: string) => skippedMessages.push(msg)
 
       const identity = baseAdapter.packageResolution.identity(subDir, tempDir, report)
-      expect(identity).toBe('parent-pkg')
+      expect(identity?.name).toBe('parent-pkg')
       expect(skippedMessages).toHaveLength(1)
       expect(skippedMessages[0]).toContain('Package manifest skipped (no identity):')
     })
@@ -1825,7 +1828,7 @@ class Formatter(Protocol):
       packageToWorkspace: ReadonlyMap<string, string> = new Map(),
     ): string[] {
       return baseAdapter.reExportLinking
-        .link({ session, packageToWorkspace })
+        .link(createReExportLinkContext(session, baseAdapter, packageToWorkspace))
         .publicBindings.map((binding) => `${binding.surface} ${binding.exportedName}`)
     }
 
@@ -1836,7 +1839,9 @@ class Formatter(Protocol):
       const userId = models.referenceFacts?.publicBindings.find(
         (binding) => binding.exportedName === 'User',
       )?.targetId
-      const linked = baseAdapter.reExportLinking.link({ session, packageToWorkspace: new Map() })
+      const linked = baseAdapter.reExportLinking.link(
+        createReExportLinkContext(session, baseAdapter, new Map()),
+      )
 
       expect(published(session)).toContain('ws:src/acme_auth User')
       expect(
@@ -1851,10 +1856,9 @@ class Formatter(Protocol):
       const userId = models.referenceFacts?.publicBindings.find(
         (binding) => binding.exportedName === 'User',
       )?.targetId
-      const linked = baseAdapter.reExportLinking.link({
-        session,
-        packageToWorkspace: new Map([['acme_auth', 'ws']]),
-      })
+      const linked = baseAdapter.reExportLinking.link(
+        createReExportLinkContext(session, baseAdapter, new Map([['acme_auth', 'ws']])),
+      )
 
       expect(published(session, new Map([['acme_auth', 'ws']]))).toContain('ws:src/acme_auth User')
       expect(
@@ -1888,7 +1892,9 @@ class Formatter(Protocol):
       const userId = source.referenceFacts?.publicBindings.find(
         (binding) => binding.exportedName === 'User',
       )?.targetId
-      const linked = baseAdapter.reExportLinking.link({ session, packageToWorkspace: new Map() })
+      const linked = baseAdapter.reExportLinking.link(
+        createReExportLinkContext(session, baseAdapter, new Map()),
+      )
       const outer = linked.publicBindings.find(
         (binding) => binding.surface === 'ws:src/acme_auth' && binding.exportedName === 'User',
       )
@@ -1926,7 +1932,9 @@ class Formatter(Protocol):
         'ws:src/acme_auth/__init__.py',
         'from .models import User, Admin\nclass Local:\n    pass\n__all__ = ["User"]\n',
       )
-      const linked = baseAdapter.reExportLinking.link({ session, packageToWorkspace: new Map() })
+      const linked = baseAdapter.reExportLinking.link(
+        createReExportLinkContext(session, baseAdapter, new Map()),
+      )
 
       expect(linked.publicBindings.map((binding) => binding.exportedName)).toEqual(['User'])
       expect(entry.referenceFacts?.publicBindings.map((binding) => binding.exportedName)).toContain(
@@ -1983,7 +1991,9 @@ class Formatter(Protocol):
         'from acme_auth import User\nfrom acme_auth import Hidden\n',
       )
       session.addReferenceFacts(
-        baseAdapter.reExportLinking.link({ session, packageToWorkspace: new Map() }),
+        baseAdapter.reExportLinking.link(
+          createReExportLinkContext(session, baseAdapter, new Map()),
+        ),
       )
       const resolved = baseAdapter.resolveImports(
         consumer,
@@ -2188,10 +2198,9 @@ class Formatter(Protocol):
       register(session, 'ws:src/acme_auth/__init__.py', 'import acme_auth.models\n')
       const consumer = register(session, 'ws:src/app/main.py', 'from acme_auth import models\n')
       session.addReferenceFacts(
-        baseAdapter.reExportLinking.link({
-          session,
-          packageToWorkspace: new Map([['acme_auth', 'ws']]),
-        }),
+        baseAdapter.reExportLinking.link(
+          createReExportLinkContext(session, baseAdapter, new Map([['acme_auth', 'ws']])),
+        ),
       )
       const resolved = baseAdapter.resolveImports(
         consumer,
@@ -2231,10 +2240,9 @@ class Formatter(Protocol):
       const userId = models.referenceFacts?.publicBindings.find(
         (binding) => binding.exportedName === 'User',
       )?.targetId
-      const linked = baseAdapter.reExportLinking.link({
-        session,
-        packageToWorkspace: new Map([['acme_auth', 'ws']]),
-      })
+      const linked = baseAdapter.reExportLinking.link(
+        createReExportLinkContext(session, baseAdapter, new Map([['acme_auth', 'ws']])),
+      )
 
       expect(linked.publicBindings.map((binding) => binding.exportedName)).toEqual(['User'])
       expect(linked.publicBindings[0]?.targetId).toBe(userId)
@@ -2268,7 +2276,9 @@ class Formatter(Protocol):
       register(session, 'ws:src/acme_auth/__init__.py', 'from .models import User\n')
       const consumer = register(session, 'ws:src/app/main.py', 'from acme_auth import User\n')
       session.addReferenceFacts(
-        baseAdapter.reExportLinking.link({ session, packageToWorkspace: new Map() }),
+        baseAdapter.reExportLinking.link(
+          createReExportLinkContext(session, baseAdapter, new Map()),
+        ),
       )
       const stripped: FileAnalysis = {
         ...consumer,

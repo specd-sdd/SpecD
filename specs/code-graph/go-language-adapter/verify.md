@@ -238,6 +238,18 @@
 - **WHEN** facts are extracted
 - **THEN** a `construct` fact has qualifier `models` and name `Box`
 
+#### Scenario: Go module spanning nested workspaces resolves package files to their owning workspace
+
+- **GIVEN** a root `go.mod` declaring `example.com/mono` shared by a root workspace and a nested workspace `pkg-auth` at `auth/`
+- **WHEN** `entrySurface` runs for `example.com/mono/auth` with `packageRoot` and both claiming workspaces
+- **THEN** the returned entries are the indexed non-test `.go` files prefixed with `pkg-auth:`
+
+#### Scenario: Go import reports ambiguous-package on unresolvable collision
+
+- **GIVEN** two distinct `go.mod` manifests declaring the same module path and a third workspace importing it
+- **WHEN** `resolveImports` runs
+- **THEN** no file dependency is emitted and a diagnostic with reason `ambiguous-package` is returned
+
 ### Requirement: Resolution manifests
 
 #### Scenario: Go declares only go.mod

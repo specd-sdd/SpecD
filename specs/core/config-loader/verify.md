@@ -399,6 +399,28 @@
 - **WHEN** the loader validates it
 - **THEN** the unknown key is rejected
 
+### Requirement: Workspace graph package override field
+
+#### Scenario: Valid false and object forms are accepted
+
+- **GIVEN** `specd.yaml` declares `workspaces.static.graph.package: false` and `workspaces.app.graph.package: { ecosystem: 'npm', name: '@acme/app' }`
+- **WHEN** `ConfigLoader` loads the configuration
+- **THEN** `workspaces.static.graph.package` is `false`
+- **AND** `workspaces.app.graph.package` is `{ ecosystem: 'npm', name: '@acme/app' }`
+- **AND** a workspace omitting `graph.package` has no `package` key on `graph`
+
+#### Scenario: Invalid workspace graph package values are rejected
+
+- **GIVEN** `specd.yaml` declares `workspaces.app.graph.package: true`, or `{ ecosystem: '', name: 'x' }`, or `{ ecosystem: 'npm', name: '  ' }`, or `{ ecosystem: 'npm', name: 'x', extra: 1 }`
+- **WHEN** `ConfigLoader` loads the configuration
+- **THEN** it throws `ConfigValidationError` naming the offending key and location
+
+#### Scenario: Project-level graph.package is rejected
+
+- **GIVEN** `specd.yaml` declares `graph.package: false` at the project root level
+- **WHEN** `ConfigLoader` loads the configuration
+- **THEN** it throws `ConfigValidationError` rejecting the unknown key
+
 ### Requirement: contextIncludeSpecs and contextExcludeSpecs pattern validation
 
 #### Scenario: Valid bare wildcard

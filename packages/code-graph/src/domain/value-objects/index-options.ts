@@ -11,6 +11,18 @@ import { type IndexEventReceiver } from './index-event.js'
 export type IndexProgressCallback = (percent: number, phase: string) => void
 
 /**
+ * Per-workspace package identity override or opt-out for code graph indexing.
+ */
+export type WorkspacePackageConfig =
+  | false
+  | {
+      /** Ecosystem identifier (e.g. `'npm'`, `'pypi'`, `'composer'`, `'go'`). */
+      readonly ecosystem: string
+      /** Package name claimed by this workspace in `ecosystem`. */
+      readonly name: string
+    }
+
+/**
  * Project-level graph configuration derived from specd.yaml.
  */
 export interface ProjectGraphConfig {
@@ -104,6 +116,11 @@ export interface ProjectGraphConfig {
        * Added to the project-level largeFilePaths set.
        */
       readonly largeFilePaths?: readonly string[]
+
+      /**
+       * Optional package identity override or opt-out for this workspace.
+       */
+      readonly package?: WorkspacePackageConfig
     }
   >
 }

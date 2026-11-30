@@ -130,17 +130,17 @@ This is exactly how specd's own project uses it: the `default` workspace has `pr
 
 The full set of fields available on any workspace:
 
-| Field                 | Required           | Default (`default` ws) | Default (non-`default` ws)                                               | Description                                                                                                          |
-| --------------------- | ------------------ | ---------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `specs`               | always             | —                      | —                                                                        | Storage adapter and path where spec files live                                                                       |
-| `specs.metadataPath`  | no                 | `{specdPath}/metadata` | `{specdPath}/metadata` (internal) / nearest `.specd/metadata` (external) | Custom path for workspace spec metadata (`metadata.json`)                                                            |
-| `codeRoot`            | non-`default` only | project root           | (must be declared)                                                       | Directory where implementation code lives                                                                            |
-| `schemas`             | no                 | `.specd/schemas`       | (none)                                                                   | Storage adapter and path for named local schemas                                                                     |
-| `ownership`           | no                 | `owned`                | `readOnly`                                                               | The project's relationship to these specs (`owned`, `shared`, `readOnly`)                                            |
-| `prefix`              | no                 | (none)                 | (none)                                                                   | Prepend leading path segment to capability path in spec IDs (display only)                                           |
-| `contextIncludeSpecs` | no                 | `[]` (None)            | `[]` (None)                                                              | Include patterns applied when this workspace is active                                                               |
-| `contextExcludeSpecs` | no                 | `[]`                   | `[]`                                                                     | Exclude patterns applied when this workspace is active                                                               |
-| `graph`               | no                 | (defaults)             | (defaults)                                                               | Code graph discovery settings (`respectGitignore`, `excludePaths`, `allowedPaths`, `maxFileBytes`, `largeFilePaths`) |
+| Field                 | Required           | Default (`default` ws) | Default (non-`default` ws)                                               | Description                                                                                                                                          |
+| --------------------- | ------------------ | ---------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `specs`               | always             | —                      | —                                                                        | Storage adapter and path where spec files live                                                                                                       |
+| `specs.metadataPath`  | no                 | `{specdPath}/metadata` | `{specdPath}/metadata` (internal) / nearest `.specd/metadata` (external) | Custom path for workspace spec metadata (`metadata.json`)                                                                                            |
+| `codeRoot`            | non-`default` only | project root           | (must be declared)                                                       | Directory where implementation code lives                                                                                                            |
+| `schemas`             | no                 | `.specd/schemas`       | (none)                                                                   | Storage adapter and path for named local schemas                                                                                                     |
+| `ownership`           | no                 | `owned`                | `readOnly`                                                               | The project's relationship to these specs (`owned`, `shared`, `readOnly`)                                                                            |
+| `prefix`              | no                 | (none)                 | (none)                                                                   | Prepend leading path segment to capability path in spec IDs (display only)                                                                           |
+| `contextIncludeSpecs` | no                 | `[]` (None)            | `[]` (None)                                                              | Include patterns applied when this workspace is active                                                                                               |
+| `contextExcludeSpecs` | no                 | `[]`                   | `[]`                                                                     | Exclude patterns applied when this workspace is active                                                                                               |
+| `graph`               | no                 | (defaults)             | (defaults)                                                               | Code graph discovery and package identity settings (`respectGitignore`, `excludePaths`, `allowedPaths`, `maxFileBytes`, `largeFilePaths`, `package`) |
 
 All relative paths resolve from the directory containing `specd.yaml`.
 
@@ -299,6 +299,9 @@ Workspaces can customize code graph discovery and indexing limits relative to th
   A workspace `!` negation can never re-include a path the global list excluded. Use `specd graph why <path>` to check the result.
 
 - **`largeFilePaths`**: A list of gitignore-syntax pattern strings evaluated **relative to the project root**, like every other `graph` path and pattern. Oversized files matching these patterns are indexed despite exceeding `maxFileBytes`. An exemption only bypasses the size limit; matching files must still satisfy `allowedPaths`, `excludePaths`, gitignore rules, and binary content detection. Workspace exemptions are additive over project-level exemptions.
+- **`package`**: Optional escape hatch controlling package identity discovery for this workspace during code graph indexing:
+  - `package: false` opts the workspace out of claiming any manifest-discovered package identity (useful for static-asset or non-package nested workspaces sharing a parent manifest). Files inside the workspace can still import other packages.
+  - `package: { ecosystem: '<ecosystem>', name: '<name>' }` overrides manifest discovery for that ecosystem in this workspace, claiming `<name>` rooted at the workspace's `codeRoot` (other ecosystems in the same workspace still use manifest discovery). Changing `graph.package` updates the graph fingerprint and triggers re-indexing.
 
 ```yaml
 workspaces:
@@ -308,6 +311,13 @@ workspaces:
       maxFileBytes: 524288 # Replaces project limit with 512 KiB for packages/core
       largeFilePaths:
         - 'src/generated/ast-tokens.ts' # Relative to packages/core codeRoot
+      package:
+        ecosystem: npm
+        name: '@specd/core'
+  static-assets:
+    codeRoot: app/webroot
+    graph:
+      package: false # Opt out of manifest package identity claims
 ```
 
 ---

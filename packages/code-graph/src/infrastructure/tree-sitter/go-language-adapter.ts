@@ -1,4 +1,4 @@
-import { relative } from 'node:path'
+import { isAbsolute, relative } from 'node:path'
 import { parse } from '@ast-grep/napi'
 import { type SgNode } from '@ast-grep/napi'
 import {
@@ -16,6 +16,7 @@ import { RelationType } from '../../domain/value-objects/relation-type.js'
 import {
   type ImportDiagnostic,
   type PackageEntry,
+  type PackageIdentityClaim,
   type PackageResolutionFacet,
   type SymbolReferenceSyntaxFacet,
 } from '../../domain/value-objects/language-adapter-facets.js'
@@ -638,13 +639,17 @@ function goPackageSurface(filePath: string): string {
  */
 export class GoLanguageAdapter implements LanguageAdapter {
   private readonly packageResolutionFacet: PackageResolutionFacet = {
+    ecosystem: 'go',
     identity: (codeRoot, repoRoot, report) => this.getPackageIdentity(codeRoot, repoRoot, report),
     prepare: (context) => {
       // Builds the per-run directory index of indexed Go files once, after every workspace has
       // been analyzed or hydrated, so entry lookups never depend on resolution order.
       goPackageFiles(context.session, '', '')
       const offsets = new Map<string, string | undefined>()
+      const canonicalRoots = new Map<string, string>()
       for (const workspace of context.workspaces) {
+        const canonicalRoot = canonical(workspace.codeRoot)
+        canonicalRoots.set(workspace.name, canonicalRoot)
         const result = findPackageManifest<string>(
           workspace.codeRoot,
           'go.mod',
@@ -657,13 +662,11 @@ export class GoLanguageAdapter implements LanguageAdapter {
         const offset =
           result.match === undefined
             ? undefined
-            : relative(
-                canonical(result.match.packageRoot),
-                canonical(workspace.codeRoot),
-              ).replaceAll('\\', '/')
+            : relative(canonical(result.match.packageRoot), canonicalRoot).replaceAll('\\', '/')
         offsets.set(workspace.name, offset)
       }
       context.session.setAdapterState(GO_MODULE_OFFSETS_KEY, offsets)
+      context.session.setAdapterState('go:canonical-code-roots', canonicalRoots)
     },
     matchSpecifier: (specifier, knownPackages) =>
       this.resolvePackageFromSpecifier(specifier, [...knownPackages]),
@@ -674,25 +677,44 @@ export class GoLanguageAdapter implements LanguageAdapter {
           : request.specifier.slice(request.packageName.length + 1)
       const offsets =
         request.session.getAdapterState<Map<string, string | undefined>>(GO_MODULE_OFFSETS_KEY)
-      if (offsets === undefined) return []
-      const offset = offsets.get(request.workspace)
-      if (offset === undefined) return []
-      let codeRootRelativeDir: string
-      if (offset === '') {
-        codeRootRelativeDir = moduleRelativeDir
-      } else if (moduleRelativeDir === offset) {
-        codeRootRelativeDir = ''
-      } else if (moduleRelativeDir.startsWith(offset + '/')) {
-        codeRootRelativeDir = moduleRelativeDir.slice(offset.length + 1)
-      } else {
-        return []
+      const canonicalRoots =
+        request.session.getAdapterState<Map<string, string>>('go:canonical-code-roots')
+      if (offsets === undefined && canonicalRoots === undefined) return []
+      const entries: Array<{ readonly filePath: string; readonly surface: string }> = []
+      const seen = new Set<string>()
+      for (const workspace of request.workspaces) {
+        let offset: string | undefined
+        const canonicalRoot = canonicalRoots?.get(workspace)
+        if (request.packageRoot !== '' && canonicalRoot !== undefined) {
+          const rel = relative(request.packageRoot, canonicalRoot).replaceAll('\\', '/')
+          if (rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel)) {
+            offset = rel
+          }
+        }
+        if (offset === undefined) {
+          offset = offsets?.get(workspace)
+        }
+        if (offset === undefined) continue
+        let codeRootRelativeDir: string
+        if (offset === '') {
+          codeRootRelativeDir = moduleRelativeDir
+        } else if (moduleRelativeDir === offset) {
+          codeRootRelativeDir = ''
+        } else if (moduleRelativeDir.startsWith(offset + '/')) {
+          codeRootRelativeDir = moduleRelativeDir.slice(offset.length + 1)
+        } else {
+          continue
+        }
+        for (const filePath of goPackageFiles(request.session, workspace, codeRootRelativeDir)) {
+          if (seen.has(filePath)) continue
+          seen.add(filePath)
+          entries.push({
+            filePath,
+            surface: goPackageSurface(filePath),
+          })
+        }
       }
-      return goPackageFiles(request.session, request.workspace, codeRootRelativeDir).map(
-        (filePath) => ({
-          filePath,
-          surface: goPackageSurface(filePath),
-        }),
-      )
+      return entries
     },
   }
 
@@ -2337,7 +2359,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
     codeRoot: string,
     repoRoot?: string,
     report?: (message: string) => void,
-  ): string | undefined {
+  ): PackageIdentityClaim | undefined {
     const result = findPackageManifest<string>(
       codeRoot,
       'go.mod',
@@ -2350,6 +2372,12 @@ export class GoLanguageAdapter implements LanguageAdapter {
     for (const skipped of result.skipped) {
       report?.(`Package manifest skipped (no identity): ${skipped}`)
     }
-    return result.match?.value
+    return result.match === undefined
+      ? undefined
+      : {
+          name: result.match.value,
+          packageRoot: result.match.packageRoot,
+          manifestPath: result.match.manifestPath,
+        }
   }
 }

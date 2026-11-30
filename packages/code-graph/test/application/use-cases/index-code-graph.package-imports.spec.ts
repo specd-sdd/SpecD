@@ -383,6 +383,7 @@ describe('IndexCodeGraph package imports', () => {
       capabilities: () => base.capabilities(),
       declarationPolicy: () => base.declarationPolicy(),
       packageResolution: {
+        ecosystem: 'npm',
         identity: (...args) => {
           calls.push('identity')
           return base.packageResolution.identity(...args)
@@ -454,6 +455,7 @@ describe('IndexCodeGraph package imports', () => {
       capabilities: () => base.capabilities(),
       declarationPolicy: () => base.declarationPolicy(),
       packageResolution: {
+        ecosystem: 'npm',
         identity: (...args) => base.packageResolution.identity(...args),
         prepare: () => {
           throw new Error('boom')
@@ -493,7 +495,13 @@ describe('IndexCodeGraph package imports', () => {
       capabilities: () => base.capabilities(),
       declarationPolicy: () => base.declarationPolicy(),
       packageResolution: {
-        identity,
+        ecosystem: base.packageResolution.ecosystem,
+        identity: (codeRoot) => {
+          const name = identity(codeRoot)
+          return name === undefined
+            ? undefined
+            : { name, packageRoot: codeRoot, manifestPath: join(codeRoot, 'package.json') }
+        },
         prepare: (...args) => base.packageResolution.prepare(...args),
         matchSpecifier: (...args) => base.packageResolution.matchSpecifier(...args),
         entrySurface: (request) => base.packageResolution.entrySurface(request),
@@ -660,6 +668,7 @@ describe('IndexCodeGraph package imports', () => {
     const spy: LanguageAdapter = {
       ...withIdentity(() => undefined),
       packageResolution: {
+        ecosystem: 'npm',
         identity: (...args) => base.packageResolution.identity(...args),
         prepare: (context) => {
           seen.push(context.workspaces.map((workspace) => workspace.name))

@@ -8,6 +8,7 @@ export {
   type SpecdGraphConfig,
   type SpecdWorkspaceConfig,
   type SpecdWorkspaceGraphConfig,
+  type SpecdWorkspaceGraphPackageConfig,
   type SpecdStorageConfig,
   type SpecdContextEntry,
   isSpecdConfig,

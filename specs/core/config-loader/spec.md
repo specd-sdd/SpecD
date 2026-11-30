@@ -145,6 +145,17 @@ The loader SHALL accept `maxFileBytes` and `largeFilePaths` in the project-level
 
 The loader MUST reject a `maxFileBytes` that is not a non-negative integer with a `ConfigValidationError` that names the offending key and its location. The layer merge rules apply unchanged: `maxFileBytes` from a later layer wins and `largeFilePaths` entries append.
 
+### Requirement: Workspace graph package override field
+
+The loader SHALL accept the optional `package` field inside each workspace's `graph` block in `specd.yaml` (and local config layers) and SHALL expose it on `SpecdWorkspaceGraphConfig.package` exactly as declared, without applying a default when omitted.
+
+Valid forms for `workspaces.<name>.graph.package` are:
+
+- the boolean literal `false`; or
+- a strict object `{ ecosystem: string, name: string }` where both `ecosystem` and `name` are non-empty, trimmed-non-blank strings and no extra keys are present.
+
+The loader MUST reject `package: true`, empty or whitespace-only `ecosystem` or `name`, missing required keys, extra keys, or any other type with a `ConfigValidationError` naming the offending key and location. `package` MUST NOT be accepted in the project-level `graph` section (strict object validation rejects it there). When both base and local config layers declare `workspaces.<name>.graph.package`, the later layer replaces the earlier value.
+
 ### Requirement: contextIncludeSpecs and contextExcludeSpecs pattern validation
 
 The loader MUST validate all `contextIncludeSpecs` and `contextExcludeSpecs` patterns at both project level and workspace level, using `parseSpecPattern` from `core:spec-id-format`, the same parser later used to match specs. Valid pattern forms are:

@@ -86,7 +86,8 @@ describe('Package resolution facets', () => {
       return adapter.packageResolution.entrySurface({
         specifier,
         packageName: '@acme/pkg',
-        workspace: 'pkg',
+        packageRoot: root,
+        workspaces: ['pkg'],
         session,
       })
     }
@@ -202,7 +203,8 @@ describe('Package resolution facets', () => {
       const result = adapter.packageResolution.entrySurface({
         specifier: '@acme/pkg',
         packageName: '@acme/pkg',
-        workspace: 'pkg',
+        packageRoot: root,
+        workspaces: ['pkg'],
         session,
       })
 
@@ -216,7 +218,8 @@ describe('Package resolution facets', () => {
         adapter.packageResolution.entrySurface({
           specifier: '@acme/pkg',
           packageName: '@acme/pkg',
-          workspace: 'pkg',
+          packageRoot: root,
+          workspaces: ['pkg'],
           session,
         }),
       ).toEqual([])
@@ -239,7 +242,13 @@ describe('Package resolution facets', () => {
 
       const entry = (workspace: string, name: string): string[] =>
         adapter.packageResolution
-          .entrySurface({ specifier: name, packageName: name, workspace, session })
+          .entrySurface({
+            specifier: name,
+            packageName: name,
+            packageRoot: join(root, workspace),
+            workspaces: [workspace],
+            session,
+          })
           .map((item) => item.filePath)
       expect(entry('a', '@acme/a')).toEqual(['a:src/index.ts'])
       expect(entry('b', '@acme/b')).toEqual(['b:src/index.ts'])
@@ -253,7 +262,8 @@ describe('Package resolution facets', () => {
         .entrySurface({
           specifier,
           packageName: 'acme-auth',
-          workspace: 'auth',
+          packageRoot: root,
+          workspaces: ['auth'],
           session: sessionWith(files, 'python'),
         })
         .map((entry) => entry.filePath)
@@ -299,7 +309,13 @@ describe('Package resolution facets', () => {
       )
       const surfaces = (specifier: string): string[] =>
         adapter.packageResolution
-          .entrySurface({ specifier, packageName: 'acme-auth', workspace: 'auth', session })
+          .entrySurface({
+            specifier,
+            packageName: 'acme-auth',
+            packageRoot: root,
+            workspaces: ['auth'],
+            session,
+          })
           .map((entry) => entry.surface)
 
       expect(surfaces('acme_auth.models')).toEqual(['auth:src/acme_auth/models'])
@@ -344,7 +360,8 @@ describe('Package resolution facets', () => {
         .entrySurface({
           specifier,
           packageName: 'github.com/acme/auth',
-          workspace: 'auth',
+          packageRoot: root,
+          workspaces: ['auth'],
           session,
         })
         .map((entry) => entry.filePath)
@@ -444,7 +461,8 @@ describe('Package resolution facets', () => {
       const result = adapter.packageResolution.entrySurface({
         specifier: 'Acme\\Billing\\Invoice',
         packageName: 'acme/billing',
-        workspace: 'billing',
+        packageRoot: join(root, 'billing'),
+        workspaces: ['billing'],
         session,
       })
 
@@ -457,7 +475,8 @@ describe('Package resolution facets', () => {
       const result = adapter.packageResolution.entrySurface({
         specifier: 'Acme\\Billing\\Invoice',
         packageName: 'acme/shared',
-        workspace: 'shared',
+        packageRoot: join(root, 'shared'),
+        workspaces: ['shared'],
         session,
       })
 
@@ -508,12 +527,13 @@ describe('Package resolution facets', () => {
       try {
         write(root, { 'pyproject.toml': '[project]\nname = "acme-auth"\n' })
         const python = new PythonLanguageAdapter()
-        expect(python.packageResolution.identity(root, root)).toBe('acme-auth')
+        expect(python.packageResolution.identity(root, root)?.name).toBe('acme-auth')
         rmSync(join(root, 'pyproject.toml'))
         const found = python.packageResolution.entrySurface({
           specifier: 'acme_auth.models',
           packageName: 'acme-auth',
-          workspace: 'auth',
+          packageRoot: root,
+          workspaces: ['auth'],
           session: sessionWith(['auth:src/acme_auth/models.py'], 'python'),
         })
         expect(found.map((entry) => entry.filePath)).toEqual(['auth:src/acme_auth/models.py'])

@@ -607,7 +607,7 @@ type HandlerFn func(event Event) Result`
     it('reads module from go.mod', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'go-pkg-'))
       writeFileSync(join(tempDir, 'go.mod'), 'module github.com/acme/auth\n\ngo 1.21\n')
-      expect(adapter.packageResolution.identity(tempDir)).toBe('github.com/acme/auth')
+      expect(adapter.packageResolution.identity(tempDir)?.name).toBe('github.com/acme/auth')
     })
 
     it('returns undefined when no go.mod', () => {
@@ -642,7 +642,7 @@ type HandlerFn func(event Event) Result`
       writeFileSync(join(tempDir, 'go.mod'), 'module github.com/acme/auth\n\ngo 1.21\n')
       const subDir = join(tempDir, 'cmd', 'server')
       mkdirSync(subDir, { recursive: true })
-      expect(adapter.packageResolution.identity(subDir, tempDir)).toBe('github.com/acme/auth')
+      expect(adapter.packageResolution.identity(subDir, tempDir)?.name).toBe('github.com/acme/auth')
     })
   })
 
@@ -1298,10 +1298,10 @@ describe('Go embedded interfaces, blank imports and shadowing', () => {
     it('Scenario: Quoted module path is unquoted', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'go-mod-quotes-'))
       writeFileSync(join(tempDir, 'go.mod'), 'module "example.com/mod"\n\ngo 1.21\n')
-      expect(baseAdapter.packageResolution.identity(tempDir)).toBe('example.com/mod')
+      expect(baseAdapter.packageResolution.identity(tempDir)?.name).toBe('example.com/mod')
 
       writeFileSync(join(tempDir, 'go.mod'), 'module `example.com/mod`\n\ngo 1.21\n')
-      expect(baseAdapter.packageResolution.identity(tempDir)).toBe('example.com/mod')
+      expect(baseAdapter.packageResolution.identity(tempDir)?.name).toBe('example.com/mod')
     })
 
     it('Scenario: go.mod above the code root', () => {
@@ -1334,7 +1334,8 @@ describe('Go embedded interfaces, blank imports and shadowing', () => {
 
       const surface = baseAdapter.packageResolution.entrySurface({
         session,
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         packageName: 'example.com/mod',
         specifier: 'example.com/mod/internal/util',
       })
@@ -1371,7 +1372,8 @@ describe('Go embedded interfaces, blank imports and shadowing', () => {
       // Path outside internal (e.g. cmd/tool)
       const outsideSurface = baseAdapter.packageResolution.entrySurface({
         session,
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         packageName: 'example.com/mod',
         specifier: 'example.com/mod/cmd/tool',
       })
@@ -1380,7 +1382,8 @@ describe('Go embedded interfaces, blank imports and shadowing', () => {
       // Path equal to the module root itself (which is above codeRoot)
       const rootSurface = baseAdapter.packageResolution.entrySurface({
         session,
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         packageName: 'example.com/mod',
         specifier: 'example.com/mod',
       })
@@ -1422,7 +1425,8 @@ describe('Go embedded interfaces, blank imports and shadowing', () => {
 
       const entries = baseAdapter.packageResolution.entrySurface({
         session,
-        workspace: 'ws1',
+        packageRoot: '',
+        workspaces: ['ws1'],
         packageName: 'example.com/ws1',
         specifier: 'example.com/ws1/pkg',
       })
@@ -2373,7 +2377,8 @@ func HelperFunction() {
             packageEntryFiles: () => ({
               status: 'resolved',
               packageName: 'github.com/acme/auth',
-              workspace: 'auth',
+              packageRoot: '/auth',
+              workspaces: ['auth'],
               entries: [{ filePath: 'auth:user.go', surface: 'auth:' }],
             }),
             resolvePackageExport: () => ({ status: 'unresolved', reason }),

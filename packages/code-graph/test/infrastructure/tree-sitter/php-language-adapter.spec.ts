@@ -678,7 +678,7 @@ class ArticlesController {
     it('reads name from composer.json', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'php-pkg-'))
       writeFileSync(join(tempDir, 'composer.json'), JSON.stringify({ name: 'acme/auth' }))
-      expect(adapter.packageResolution.identity(tempDir)).toBe('acme/auth')
+      expect(adapter.packageResolution.identity(tempDir)?.name).toBe('acme/auth')
     })
 
     it('returns undefined when no composer.json', () => {
@@ -691,7 +691,7 @@ class ArticlesController {
       writeFileSync(join(tempDir, 'composer.json'), JSON.stringify({ name: 'acme/auth' }))
       const subDir = join(tempDir, 'src')
       mkdirSync(subDir)
-      expect(adapter.packageResolution.identity(subDir, tempDir)).toBe('acme/auth')
+      expect(adapter.packageResolution.identity(subDir, tempDir)?.name).toBe('acme/auth')
     })
   })
 
@@ -2500,7 +2500,8 @@ describe('PHP framework loader families', () => {
 
       const surface = baseAdapter.packageResolution.entrySurface({
         session,
-        workspace: 'pkg',
+        packageRoot: '',
+        workspaces: ['pkg'],
         packageName: 'fixture/pkg',
         specifier: 'App\\Http\\Kernel',
       })
@@ -2728,9 +2729,71 @@ describe('PHP framework loader families', () => {
       const report = (msg: string) => skippedMessages.push(msg)
 
       const identity = baseAdapter.packageResolution.identity(subDir, tempDir, report)
-      expect(identity).toBe('parent/pkg')
+      expect(identity?.name).toBe('parent/pkg')
       expect(skippedMessages).toHaveLength(1)
       expect(skippedMessages[0]).toContain('Package manifest skipped (no identity):')
+    })
+
+    it('Scenario: standalone nameless composer.json without a named ancestor reports a skipped diagnostic', () => {
+      tempDir = mkdtempSync(join(tmpdir(), 'php-standalone-nameless-'))
+      writeFileSync(
+        join(tempDir, 'composer.json'),
+        JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'src/' } } }),
+      )
+
+      const skippedMessages: string[] = []
+      const identity = baseAdapter.packageResolution.identity(tempDir, tempDir, (msg) =>
+        skippedMessages.push(msg),
+      )
+
+      expect(identity).toBeUndefined()
+      expect(skippedMessages).toHaveLength(1)
+      expect(skippedMessages[0]).toContain('Package manifest skipped (no identity):')
+    })
+
+    it('Scenario: Composer root manifest spanning nested workspaces resolves PSR-4 file to owning child workspace', () => {
+      tempDir = mkdtempSync(join(tmpdir(), 'php-nested-surface-'))
+      const appDir = join(tempDir, 'app')
+      const appWebDir = join(appDir, 'webroot')
+      mkdirSync(join(appDir, 'src', 'Service'), { recursive: true })
+      mkdirSync(appWebDir, { recursive: true })
+      writeFileSync(
+        join(tempDir, 'composer.json'),
+        JSON.stringify({
+          name: 'acme/mono',
+          autoload: { 'psr-4': { 'App\\': 'app/src/' } },
+        }),
+      )
+
+      const session = new InMemoryIndexSession()
+      session.registerFile({
+        filePath: 'app:src/Service/Mailer.php',
+        projectRelativePath: 'app/src/Service/Mailer.php',
+        language: 'php',
+        contentHash: 'h',
+        workspace: 'app',
+        category: 'source',
+      })
+
+      baseAdapter.packageResolution.prepare({
+        session,
+        workspaces: [
+          { name: 'root', codeRoot: tempDir, repoRoot: tempDir },
+          { name: 'app', codeRoot: appDir, repoRoot: tempDir },
+          { name: 'app-web', codeRoot: appWebDir, repoRoot: tempDir },
+        ],
+        projectRoot: tempDir,
+      })
+
+      const entries = baseAdapter.packageResolution.entrySurface({
+        specifier: 'App\\Service\\Mailer',
+        packageName: 'acme/mono',
+        packageRoot: tempDir,
+        workspaces: ['app', 'app-web', 'root'],
+        session,
+      })
+
+      expect(entries[0]?.filePath).toBe('app:src/Service/Mailer.php')
     })
 
     it('Scenario: Prepare prefers named composer.json over nearest nameless composer.json', () => {
@@ -2786,7 +2849,8 @@ describe('PHP framework loader families', () => {
       try {
         const surface = baseAdapter.packageResolution.entrySurface({
           session,
-          workspace: 'pkg',
+          packageRoot: '',
+          workspaces: ['pkg'],
           packageName: 'fixture/pkg',
           specifier: 'App\\Models\\User',
         })

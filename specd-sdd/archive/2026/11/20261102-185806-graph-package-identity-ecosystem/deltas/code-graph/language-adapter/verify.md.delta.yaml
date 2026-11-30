@@ -1,0 +1,92 @@
+- op: added
+  description: 'Verify ecosystem declaration, structured PackageIdentityClaim, and multi-workspace PackageEntryRequest on PackageResolutionFacet'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Package resolution facet'
+  content: |
+    #### Scenario: Facet declares ecosystem and returns canonical manifest claim
+
+    - **GIVEN** a built-in language adapter providing `packageResolution` and a workspace whose manifest is in its code root or an ancestor within `repoRoot`
+    - **WHEN** `packageResolution.ecosystem` is inspected and `packageResolution.identity(codeRoot, repoRoot)` is called
+    - **THEN** `ecosystem` is the facet's declared ecosystem (`'npm'`, `'pypi'`, `'composer'`, or `'go'`)
+    - **AND** `identity` returns `{ name, packageRoot, manifestPath }` with canonical paths
+
+    #### Scenario: matchSpecifier receives only identities of its own ecosystem
+
+    - **GIVEN** workspace A declares an `'npm'` package `shared` and workspace B declares a `'pypi'` package `shared`
+    - **WHEN** `packageEntryFiles` runs for an import in a TypeScript file
+    - **THEN** `matchSpecifier` receives only `'npm'` package identities and never receives `'pypi'` identities
+
+- op: added
+  description: 'Verify ReExportLinkContext uses importer-aware resolvePackageEntries helper'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Re-export linking facet'
+  content: |
+    #### Scenario: Re-export linking resolves through ecosystem-scoped helper
+
+    - **GIVEN** a barrel file re-exporting from a cross-workspace package whose name also exists in another ecosystem
+    - **WHEN** `reExportLinking.link(context)` runs
+    - **THEN** it resolves the re-export via `context.resolvePackageEntries(importerWorkspace, specifier)` within its own ecosystem without reading a flat `packageToWorkspace` map
+
+- op: added
+  description: 'Verify ambiguous-package reason in Package import resolution context'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Package import resolution context'
+  content: |
+    #### Scenario: Unresolvable same-ecosystem collision returns ambiguous-package
+
+    - **GIVEN** two distinct manifests in the same ecosystem claiming the same normalized package name, neither owned by nor an ancestor of the importing workspace
+    - **WHEN** `packageEntryFiles` or `resolvePackageExport` runs for that package specifier
+    - **THEN** the result is unresolved with reason `ambiguous-package`
+    - **AND** the diagnostic is counted and sampled in `importDiagnostics` rather than `externalPackageImports`
+
+- op: modified
+  description: 'Update collision scenario to reflect ecosystem isolation, manifest grouping, and non-destructive collision retention'
+  selector:
+    type: section
+    matches: 'Scenario: Two workspaces claiming one name resolve to neither'
+  content: |
+    - **GIVEN** workspaces A and B whose distinct manifests in the same ecosystem declare the same normalized package name
+    - **WHEN** the package registry is built
+    - **THEN** a non-fatal diagnostic naming the ecosystem, package name, and conflicting workspaces is reported
+    - **AND** both manifest claims are retained in the registry so imports can be disambiguated by importer workspace or ancestor proximity, or reported as `ambiguous-package`
+
+- op: added
+  description: 'Verify shared manifest across nested workspaces and cross-ecosystem same names do not collide'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Package identity extraction'
+  content: |
+    #### Scenario: Nested workspaces sharing one canonical manifest form one package
+
+    - **GIVEN** workspaces `root`, `app`, and `app-web` whose `codeRoot`s resolve to the same canonical `manifestPath`
+    - **WHEN** the package registry is built
+    - **THEN** no collision diagnostic is reported
+    - **AND** one package record spans all three claiming workspaces
+
+    #### Scenario: Same package name across different ecosystems does not collide
+
+    - **GIVEN** an `'npm'` workspace claiming `utils` and a `'pypi'` workspace claiming `utils`
+    - **WHEN** the package registry is built
+    - **THEN** no collision diagnostic is reported
+    - **AND** both packages remain resolvable within their respective ecosystems
+
+- op: added
+  description: 'Verify AdapterRegistry validates packageResolution.ecosystem and optional normalizeIdentity'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Adapter registry'
+  content: |
+    #### Scenario: Adapter with invalid packageResolution ecosystem or normalizeIdentity is rejected
+
+    - **GIVEN** an adapter whose `packageResolution` omits `ecosystem`, uses an empty/whitespace `ecosystem`, or provides a non-function `normalizeIdentity`
+    - **WHEN** `AdapterRegistry.register(adapter)` is called
+    - **THEN** registration throws `SpecdError` with code `INVALID_LANGUAGE_ADAPTER`
+    - **AND** the registry state remains unchanged

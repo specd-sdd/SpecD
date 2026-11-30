@@ -38,7 +38,10 @@ import {
   type StructuralWorkObserver,
   type StructuralWorkKind,
 } from '../../../src/infrastructure/tree-sitter/reference-fact-helpers.js'
-import { createImportResolutionContext } from '../../helpers/import-resolution-context.js'
+import {
+  createImportResolutionContext,
+  createReExportLinkContext,
+} from '../../helpers/import-resolution-context.js'
 import {
   type PackageResolutionFacet,
   type ReExportLinkingFacet,
@@ -1105,7 +1108,7 @@ const rows = [${records}, { recordId: 1000, run: () => true }];`
     it('reads name from package.json', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'ts-pkg-'))
       writeFileSync(join(tempDir, 'package.json'), JSON.stringify({ name: '@specd/core' }))
-      expect(adapter.packageResolution.identity(tempDir)).toBe('@specd/core')
+      expect(adapter.packageResolution.identity(tempDir)?.name).toBe('@specd/core')
     })
 
     it('returns undefined when no package.json', () => {
@@ -1118,7 +1121,7 @@ const rows = [${records}, { recordId: 1000, run: () => true }];`
       writeFileSync(join(tempDir, 'package.json'), JSON.stringify({ name: '@acme/lib' }))
       const subDir = join(tempDir, 'src')
       mkdirSync(subDir)
-      expect(adapter.packageResolution.identity(subDir, tempDir)).toBe('@acme/lib')
+      expect(adapter.packageResolution.identity(subDir, tempDir)?.name).toBe('@acme/lib')
     })
 
     it('does not walk above repoRoot boundary', () => {
@@ -1207,10 +1210,13 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
       },
     ])
 
-    const linked = baseAdapter.reExportLinking.link({
-      session: session,
-      packageToWorkspace: new Map([['@specd/code-graph', 'code-graph']]),
-    })
+    const linked = baseAdapter.reExportLinking.link(
+      createReExportLinkContext(
+        session,
+        baseAdapter,
+        new Map([['@specd/code-graph', 'code-graph']]),
+      ),
+    )
 
     expect(
       linked.publicBindings.some(
@@ -1246,10 +1252,13 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
       },
     ])
 
-    const linked = baseAdapter.reExportLinking.link({
-      session,
-      packageToWorkspace: new Map([['@specd/code-graph', 'code-graph']]),
-    })
+    const linked = baseAdapter.reExportLinking.link(
+      createReExportLinkContext(
+        session,
+        baseAdapter,
+        new Map([['@specd/code-graph', 'code-graph']]),
+      ),
+    )
 
     expect(
       linked.publicBindings.some(
@@ -1287,10 +1296,13 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
         content: "export { runIsolatedGraphIndex } from '@specd/code-graph'\n",
       },
     ])
-    const linked = baseAdapter.reExportLinking.link({
-      session: session,
-      packageToWorkspace: new Map([['@specd/code-graph', 'code-graph']]),
-    })
+    const linked = baseAdapter.reExportLinking.link(
+      createReExportLinkContext(
+        session,
+        baseAdapter,
+        new Map([['@specd/code-graph', 'code-graph']]),
+      ),
+    )
     const binding = linked.publicBindings.find(
       (item) =>
         item.surface === 'sdk:src/index.ts' && item.exportedName === 'runIsolatedGraphIndex',
@@ -1332,10 +1344,13 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
         content: "export { internalOnly } from '@specd/code-graph/internal'\n",
       },
     ])
-    const linked = baseAdapter.reExportLinking.link({
-      session: session,
-      packageToWorkspace: new Map([['@specd/code-graph', 'code-graph']]),
-    })
+    const linked = baseAdapter.reExportLinking.link(
+      createReExportLinkContext(
+        session,
+        baseAdapter,
+        new Map([['@specd/code-graph', 'code-graph']]),
+      ),
+    )
     const published = session
       .getPublicBindings()
       .find(
@@ -1365,10 +1380,9 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
         content: "export { run } from './public.js'\n",
       },
     ])
-    const linked = baseAdapter.reExportLinking.link({
-      session: session,
-      packageToWorkspace: new Map(),
-    })
+    const linked = baseAdapter.reExportLinking.link(
+      createReExportLinkContext(session, baseAdapter, new Map()),
+    )
     const published = session
       .getPublicBindings()
       .find((item) => item.surface === 'code-graph:src/public.ts')
@@ -1408,10 +1422,13 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
       },
     ])
     expect(
-      baseAdapter.reExportLinking.link({
-        session: twoCandidates,
-        packageToWorkspace: new Map([['@specd/code-graph', 'code-graph']]),
-      }).publicBindings,
+      baseAdapter.reExportLinking.link(
+        createReExportLinkContext(
+          twoCandidates,
+          baseAdapter,
+          new Map([['@specd/code-graph', 'code-graph']]),
+        ),
+      ).publicBindings,
     ).toEqual([])
 
     const missing = analyzedSession([
@@ -1428,10 +1445,13 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
       },
     ])
     expect(
-      baseAdapter.reExportLinking.link({
-        session: missing,
-        packageToWorkspace: new Map([['@specd/code-graph', 'code-graph']]),
-      }).publicBindings,
+      baseAdapter.reExportLinking.link(
+        createReExportLinkContext(
+          missing,
+          baseAdapter,
+          new Map([['@specd/code-graph', 'code-graph']]),
+        ),
+      ).publicBindings,
     ).toEqual([])
 
     const unknown = analyzedSession([
@@ -1442,7 +1462,7 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
       },
     ])
     expect(
-      baseAdapter.reExportLinking.link({ session: unknown, packageToWorkspace: new Map() })
+      baseAdapter.reExportLinking.link(createReExportLinkContext(unknown, baseAdapter, new Map()))
         .publicBindings,
     ).toEqual([])
   })
@@ -1460,10 +1480,9 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
         content: "export { Alpha as Beta } from './ignored.js'\n",
       },
     ])
-    const alias = baseAdapter.reExportLinking.link({
-      session: session,
-      packageToWorkspace: new Map(),
-    })
+    const alias = baseAdapter.reExportLinking.link(
+      createReExportLinkContext(session, baseAdapter, new Map()),
+    )
     expect(alias.publicBindings).toEqual([])
 
     const relative = analyzedSession([
@@ -1483,10 +1502,9 @@ describe('TypeScriptLanguageAdapter member references and re-exports', () => {
         content: "export * from './public.js'\n",
       },
     ])
-    const linked = baseAdapter.reExportLinking.link({
-      session: relative,
-      packageToWorkspace: new Map(),
-    })
+    const linked = baseAdapter.reExportLinking.link(
+      createReExportLinkContext(relative, baseAdapter, new Map()),
+    )
     const alpha = relative
       .getPublicBindings()
       .find((item) => item.surface === 'code-graph:src/public.ts' && item.exportedName === 'Alpha')
@@ -2488,7 +2506,8 @@ describe('TypeScript type-only imports', () => {
         packageEntryFiles: () => ({
           status: 'resolved',
           packageName: '@fixture/target',
-          workspace: 'target',
+          packageRoot: '/target',
+          workspaces: ['target'],
           entries: [{ filePath: 'target:src/entry.ts', surface: 'target:src/entry.ts' }],
         }),
       },
@@ -2542,7 +2561,7 @@ describe('TypeScript package resolution hardening', () => {
 
       const adapter = new TypeScriptLanguageAdapter()
       const identity = adapter.packageResolution.identity(srcDir, pkgDir)
-      expect(identity).toBe('@fixture/sub')
+      expect(identity?.name).toBe('@fixture/sub')
 
       const session = new InMemoryIndexSession()
       session.registerFile({
@@ -2561,7 +2580,8 @@ describe('TypeScript package resolution hardening', () => {
       const surface = adapter.packageResolution.entrySurface({
         specifier: '@fixture/sub',
         packageName: '@fixture/sub',
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         session,
       })
       expect(surface.map((e) => e.filePath)).toContain('ws:index.ts')
@@ -2604,7 +2624,8 @@ describe('TypeScript package resolution hardening', () => {
       const surface = adapter.packageResolution.entrySurface({
         specifier: '@fixture/outside',
         packageName: '@fixture/outside',
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         session,
       })
       expect(surface).toHaveLength(0)
@@ -2627,7 +2648,7 @@ describe('TypeScript package resolution hardening', () => {
         reports.push(msg),
       )
 
-      expect(identity).toBe('@fixture/higher')
+      expect(identity?.name).toBe('@fixture/higher')
       expect(reports).toHaveLength(1)
       expect(reports[0]).toContain('Package manifest skipped (no identity)')
       expect(reports[0]).toContain(join(subDir, 'package.json'))
@@ -2667,7 +2688,13 @@ describe('TypeScript package resolution hardening', () => {
       expect(manifests).toBeDefined()
       const entry = manifests!.get(pkgDir)
       expect(entry).toBeDefined()
-      expect(Object.keys(entry!).sort()).toEqual(['codeRootOffset', 'exports', 'main', 'name'])
+      expect(Object.keys(entry!).sort()).toEqual([
+        'codeRootOffset',
+        'exports',
+        'main',
+        'name',
+        'packageRoot',
+      ])
     } finally {
       rmSync(pkgDir, { recursive: true, force: true })
     }
@@ -2702,7 +2729,8 @@ describe('TypeScript package resolution hardening', () => {
       const surface = adapter.packageResolution.entrySurface({
         specifier: '@fixture/dts',
         packageName: '@fixture/dts',
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         session,
       })
       expect(surface.map((e) => e.filePath)).toEqual(['ws:src/index.ts'])
@@ -2740,7 +2768,8 @@ describe('TypeScript package resolution hardening', () => {
       const surface = adapter.packageResolution.entrySurface({
         specifier: '@fixture/otherbuild',
         packageName: '@fixture/otherbuild',
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         session,
       })
       expect(surface.map((e) => e.filePath)).not.toContain('ws:src/index.ts')
@@ -2785,13 +2814,15 @@ describe('TypeScript package resolution hardening', () => {
       const surface1 = adapter.packageResolution.entrySurface({
         specifier: '@fixture/readonce',
         packageName: '@fixture/readonce',
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         session,
       })
       const surface2 = adapter.packageResolution.entrySurface({
         specifier: '@fixture/readonce',
         packageName: '@fixture/readonce',
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         session,
       })
 
@@ -2807,7 +2838,8 @@ describe('TypeScript package resolution hardening', () => {
       const surface3 = adapter.packageResolution.entrySurface({
         specifier: '@fixture/readonce',
         packageName: '@fixture/readonce',
-        workspace: 'ws',
+        packageRoot: '',
+        workspaces: ['ws'],
         session,
       })
       expect(surface3.map((e) => e.filePath)).toEqual(['ws:src/index.ts'])

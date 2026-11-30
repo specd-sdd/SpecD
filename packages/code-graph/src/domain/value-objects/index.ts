@@ -24,6 +24,7 @@ export {
   type IndexOptions,
   type IndexProgressCallback,
   type ProjectGraphConfig,
+  type WorkspacePackageConfig,
 } from './index-options.js'
 export {
   type IndexResult,
@@ -69,6 +70,9 @@ export {
   type ResolvedImports,
 } from './language-adapter.js'
 export {
+  type BuiltInPackageEcosystem,
+  type PackageEcosystem,
+  type PackageIdentityClaim,
   type PackageWorkspace,
   type PackagePreparationContext,
   type PackageEntryRequest,

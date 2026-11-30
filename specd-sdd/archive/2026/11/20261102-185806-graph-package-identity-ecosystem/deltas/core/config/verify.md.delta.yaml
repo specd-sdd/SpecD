@@ -1,0 +1,26 @@
+- op: added
+  description: 'Add verification scenarios for workspaces.<name>.graph.package override and opt-out'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Workspace-level graph configuration'
+  content: |
+    #### Scenario: Workspace graph package opt-out
+
+    - **GIVEN** a workspace in `specd.yaml` declaring `graph.package: false`
+    - **WHEN** the configuration is loaded
+    - **THEN** `workspaces.<name>.graph.package` is exposed as `false`
+    - **AND** the workspace claims no manifest-discovered package identity during indexing while remaining able to import other packages
+
+    #### Scenario: Workspace graph package explicit override
+
+    - **GIVEN** a workspace in `specd.yaml` declaring `graph.package: { ecosystem: 'npm', name: '@acme/pkg' }`
+    - **WHEN** the configuration is loaded
+    - **THEN** `workspaces.<name>.graph.package` is exposed as `{ ecosystem: 'npm', name: '@acme/pkg' }`
+    - **AND** `name` is preserved verbatim without project-relative path normalization
+
+    #### Scenario: Local config layer replaces workspace graph package
+
+    - **GIVEN** `specd.yaml` declares `workspaces.app.graph.package: { ecosystem: 'npm', name: 'pkg-a' }` and `specd.local.yaml` declares `workspaces.app.graph.package: false`
+    - **WHEN** the layered configuration is resolved
+    - **THEN** `workspaces.app.graph.package` is `false`

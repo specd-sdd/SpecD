@@ -220,6 +220,18 @@
 - **WHEN** `entrySurface` or `resolveToPath` runs in Pass 2
 - **THEN** no filesystem calls (including `realpathSync`) are performed
 
+#### Scenario: Composer root manifest spanning nested workspaces resolves PSR-4 file to owning child workspace
+
+- **GIVEN** nested workspaces `root`, `app`, and `app-web` sharing one root `composer.json` whose PSR-4 prefix `App\\` maps to `app/src/`
+- **WHEN** `entrySurface` runs for `App\\Service\\Mailer` with `packageRoot` and all claiming workspaces
+- **THEN** the candidate class file is projected onto the most specific claiming workspace (`app:src/Service/Mailer.php`) without collision
+
+#### Scenario: PHP use import reports ambiguous-package on unresolvable collision
+
+- **GIVEN** two distinct `composer.json` manifests claiming the same package name and PSR-4 prefix, and a third workspace importing a class under that prefix
+- **WHEN** `resolveImports` runs
+- **THEN** no file dependency is emitted and a diagnostic with reason `ambiguous-package` is returned
+
 ### Requirement: Resolution manifests
 
 #### Scenario: PHP declares only composer.json

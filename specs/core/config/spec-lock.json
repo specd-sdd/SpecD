@@ -6,8 +6,18 @@
   "dependsOn": ["core:vcs-adapter-port", "default:_global/architecture", "core:spec-id-format"],
   "implementation": [
     {
+      "file": "core:src/application/specd-config.ts",
+      "symbols": ["SpecdWorkspaceGraphPackageConfig", "SpecdWorkspaceGraphConfig"]
+    },
+    {
       "file": "core:src/application/ports/config-schema.ts",
-      "symbols": ["SpecdYamlZodSchema"]
+      "symbols": ["WorkspaceGraphPackageZodSchema", "WorkspaceGraphZodSchema"]
+    },
+    {
+      "file": "core:src/application/index.ts"
+    },
+    {
+      "file": "core:src/public.ts"
     }
   ],
   "optimizations": {

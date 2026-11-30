@@ -476,6 +476,7 @@ export class FsConfigLoader extends ConfigLoader {
                 ...(ws.graph.largeFilePaths !== undefined
                   ? { largeFilePaths: ws.graph.largeFilePaths }
                   : {}),
+                ...(ws.graph.package !== undefined ? { package: ws.graph.package } : {}),
               },
             }
           : {}),

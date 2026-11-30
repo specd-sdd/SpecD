@@ -18,6 +18,7 @@ import { SymbolKind } from '../../domain/value-objects/symbol-kind.js'
 import { RelationType } from '../../domain/value-objects/relation-type.js'
 import {
   type ImportDiagnostic,
+  type PackageIdentityClaim,
   type PackageResolutionFacet,
   type ReExportLinkContext,
   type ReExportLinkingFacet,
@@ -577,8 +578,10 @@ interface PythonParserState {
  */
 export class PythonLanguageAdapter implements LanguageAdapter {
   private readonly packageResolutionFacet: PackageResolutionFacet = {
+    ecosystem: 'pypi',
+    normalizeIdentity: (identity) => normalizePythonDistName(identity),
     identity: (codeRoot, repoRoot, report) => this.getPackageIdentity(codeRoot, repoRoot, report),
-    // Python package facts come from the package map and the indexed file set, so there is
+    // Python package facts come from the package registry and the indexed file set, so there is
     // nothing to read per workspace.
     prepare: () => undefined,
     matchSpecifier: (specifier, knownPackages) =>
@@ -588,16 +591,17 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       if (topLevel === undefined || topLevel === '') return []
       const modulePath = rest.join('/')
       const candidates: string[] = []
-      // The package directory sits at the code root or under `src/`.
-      for (const root of [
-        `${request.workspace}:src/${topLevel}`,
-        `${request.workspace}:${topLevel}`,
-      ]) {
-        candidates.push(...pythonModuleCandidates(root, modulePath))
+      // The package directory sits at a claiming workspace's code root or under `src/`.
+      for (const workspace of request.workspaces) {
+        for (const root of [`${workspace}:src/${topLevel}`, `${workspace}:${topLevel}`]) {
+          candidates.push(...pythonModuleCandidates(root, modulePath))
+        }
       }
-      const indexed = candidates.filter(
-        (candidate) => request.session.getFileId(candidate) !== undefined,
-      )
+      const indexed = [
+        ...new Set(
+          candidates.filter((candidate) => request.session.getFileId(candidate) !== undefined),
+        ),
+      ]
       return (
         indexed
           // A stub next to its source describes the same module; the source is the entry.
@@ -1183,7 +1187,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
             session,
             file.filePath,
             route,
-            context.packageToWorkspace,
+            context.resolvePackageEntries,
           )
           if (source === undefined) continue
           const surfaceS = source.replace(/(?:\/__init__)?\.pyi?$/, '')
@@ -1229,14 +1233,14 @@ export class PythonLanguageAdapter implements LanguageAdapter {
    * @param session - Session used to keep indexed candidates.
    * @param entryPath - Package entry that wrote the route.
    * @param route - Route to resolve.
-   * @param packageToWorkspace - Package identity to owning workspace.
+   * @param resolvePackageEntries - Ecosystem-scoped package entry resolver.
    * @returns The source file, or undefined when the route is not a unique in-package file.
    */
   private resolvePythonRoute(
     session: IndexSession,
     entryPath: string,
     route: PythonReExportInfo,
-    packageToWorkspace: ReadonlyMap<string, string>,
+    resolvePackageEntries: ReExportLinkContext['resolvePackageEntries'],
   ): string | undefined {
     let candidates: string[]
     if (route.level > 0) {
@@ -1249,23 +1253,13 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     } else {
       const first = route.module.split('.')[0]
       if (first === undefined || first.length === 0) return undefined
-      const packageName = this.packageResolution.matchSpecifier(
-        route.module,
-        [...packageToWorkspace.keys()],
-        session,
-      )
-      if (packageName === undefined) return undefined
-      const workspace = packageToWorkspace.get(packageName)
       const packageDir = pythonTopLevelPackageDir(entryPath, first)
-      if (workspace === undefined || packageDir === undefined) return undefined
+      if (packageDir === undefined) return undefined
+      const importerWorkspace = splitWorkspaceIdentity(entryPath)?.workspace ?? ''
+      const resolution = resolvePackageEntries(importerWorkspace, route.module)
+      if (resolution.status !== 'resolved') return undefined
       const prefix = `${packageDir}/`
-      candidates = this.packageResolution
-        .entrySurface({
-          specifier: route.module,
-          packageName,
-          workspace,
-          session,
-        })
+      candidates = resolution.entries
         .map((entry) => entry.filePath)
         .filter((filePath) => filePath === packageDir || filePath.startsWith(prefix))
     }
@@ -2545,7 +2539,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     codeRoot: string,
     repoRoot?: string,
     report?: (message: string) => void,
-  ): string | undefined {
+  ): PackageIdentityClaim | undefined {
     const result = findPackageManifest<string>(
       codeRoot,
       'pyproject.toml',
@@ -2558,7 +2552,13 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     for (const skipped of result.skipped) {
       report?.(`Package manifest skipped (no identity): ${skipped}`)
     }
-    return result.match?.value
+    return result.match === undefined
+      ? undefined
+      : {
+          name: result.match.value,
+          packageRoot: result.match.packageRoot,
+          manifestPath: result.match.manifestPath,
+        }
   }
 }
 

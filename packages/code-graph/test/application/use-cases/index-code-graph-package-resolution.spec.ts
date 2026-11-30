@@ -13,6 +13,10 @@ import { type WorkspaceAccessibilitySource } from '../../../src/application/port
 import { NodeWorkspaceAccessibilitySource } from '../../../src/infrastructure/fs/node-workspace-accessibility-source.js'
 import { AdapterRegistry } from '../../../src/infrastructure/tree-sitter/adapter-registry.js'
 import { TypeScriptLanguageAdapter } from '../../../src/infrastructure/tree-sitter/typescript-language-adapter.js'
+import { PythonLanguageAdapter } from '../../../src/infrastructure/tree-sitter/python-language-adapter.js'
+import { GoLanguageAdapter } from '../../../src/infrastructure/tree-sitter/go-language-adapter.js'
+import { PhpLanguageAdapter } from '../../../src/infrastructure/tree-sitter/php-language-adapter.js'
+import { computeGraphFingerprint } from '../../../src/application/use-cases/_shared/compute-graph-fingerprint.js'
 import { type LanguageAdapter } from '../../../src/domain/value-objects/language-adapter.js'
 import {
   type IndexOptions,
@@ -171,9 +175,12 @@ describe('IndexCodeGraph package resolution', () => {
         languages: () => ['secondary'],
         extensions: () => ({ '.secondary': 'secondary' }),
         packageResolution: {
+          ecosystem: 'npm',
           identity: (codeRoot) => {
             recorded.push({ adapter: 'second', codeRoot })
-            return codeRoot === graphDir ? '@fixture/secondary-graph' : '@fixture/secondary-app'
+            const name =
+              codeRoot === graphDir ? '@fixture/secondary-graph' : '@fixture/secondary-app'
+            return { name, packageRoot: codeRoot, manifestPath: join(codeRoot, 'secondary.json') }
           },
           prepare: () => {},
           matchSpecifier: () => undefined,
@@ -224,7 +231,9 @@ describe('IndexCodeGraph package resolution', () => {
       expect(collisionError?.message).toContain('app')
       expect(collisionError?.message).toContain('graph')
 
-      // Since collision deletes identity, import of @fixture/graph in app cannot resolve to either
+      // Real collision is retained for proximity disambiguation: app is one of the claimants,
+      // so importing @fixture/graph from app resolves to app's own manifest (which exports no
+      // graphSymbol, so binding stays unresolved without converting to external).
       const facts = await store.getAllReferenceFacts()
       const resolvedStep = facts.steps.find((s) => s.kind === 'import:package')
       expect(resolvedStep).toBeUndefined()
@@ -242,7 +251,15 @@ describe('IndexCodeGraph package resolution', () => {
         languages: () => ['duplicate-lang'],
         extensions: () => ({ '.dup': 'duplicate-lang' }),
         packageResolution: {
-          identity: (codeRoot) => (codeRoot === graphDir ? '@fixture/graph' : undefined),
+          ecosystem: 'duplicate',
+          identity: (codeRoot) =>
+            codeRoot === graphDir
+              ? {
+                  name: '@fixture/graph',
+                  packageRoot: codeRoot,
+                  manifestPath: join(codeRoot, 'dup.json'),
+                }
+              : undefined,
           prepare: () => {},
           matchSpecifier: () => undefined,
           entrySurface: () => [],
@@ -282,9 +299,14 @@ describe('IndexCodeGraph package resolution', () => {
         languages: () => ['test-lang'],
         extensions: () => ({ '.test': 'test-lang' }),
         packageResolution: {
+          ecosystem: 'test-eco',
           identity: (codeRoot, repoRoot) => {
             passedRoots.set(codeRoot, repoRoot)
-            return codeRoot === graphDir ? '@fixture/graph' : '@fixture/app'
+            return {
+              name: codeRoot === graphDir ? '@fixture/graph' : '@fixture/app',
+              packageRoot: codeRoot,
+              manifestPath: join(codeRoot, 'test.json'),
+            }
           },
           prepare: () => {},
           matchSpecifier: () => undefined,
@@ -309,6 +331,7 @@ describe('IndexCodeGraph package resolution', () => {
         languages: () => ['test-lang'],
         extensions: () => ({ '.test': 'test-lang' }),
         packageResolution: {
+          ecosystem: 'npm',
           identity: (codeRoot, repoRoot) => {
             passedRoots.set(codeRoot, repoRoot)
             return undefined
@@ -418,6 +441,7 @@ describe('IndexCodeGraph package resolution', () => {
       const opts = makeOptions()
       const fakeAccessibility: WorkspaceAccessibilitySource = {
         isAccessibleDirectory: vi.fn(async (dir: string) => dir === graphDir),
+        resolveCanonicalPath: (p: string) => p,
       }
 
       const { indexer } = await makeIndexer(
@@ -450,6 +474,7 @@ describe('IndexCodeGraph package resolution', () => {
           }
           return true
         },
+        resolveCanonicalPath: (p: string) => p,
       }
 
       const { indexer } = await makeIndexer(
@@ -477,6 +502,7 @@ describe('IndexCodeGraph package resolution', () => {
       const base = new TypeScriptLanguageAdapter()
       const faultyAdapter = mockAdapter({
         packageResolution: {
+          ecosystem: 'npm',
           identity: () => {
             throw new Error('identity-exploded')
           },
@@ -504,6 +530,7 @@ describe('IndexCodeGraph package resolution', () => {
       const base = new TypeScriptLanguageAdapter()
       const faultyAdapter = mockAdapter({
         packageResolution: {
+          ecosystem: 'npm',
           identity: (...args) => base.packageResolution.identity(...args),
           prepare: () => {
             throw new Error('prepare-exploded')
@@ -529,6 +556,7 @@ describe('IndexCodeGraph package resolution', () => {
       const base = new TypeScriptLanguageAdapter()
       const faultyAdapter = mockAdapter({
         packageResolution: {
+          ecosystem: 'npm',
           identity: (codeRoot, ...args) => {
             // Workspace 'graph' is processed first and returns '@fixture/graph'
             if (codeRoot.includes('graph')) {
@@ -652,6 +680,783 @@ describe('IndexCodeGraph package resolution', () => {
       const facts = await store.getAllReferenceFacts()
       const resolvedStep = facts.steps.find((s) => s.kind === 'import:package')
       expect(resolvedStep).toBeDefined()
+    })
+  })
+
+  describe('Ecosystem isolation, manifest grouping, ambiguous-package, and graph.package overrides', () => {
+    it('Given npm and pypi workspaces claiming the same name utils, when indexed, then no collision occurs and npm import resolves', async () => {
+      const jsDir = join(tempDir, 'js-utils')
+      const pyDir = join(tempDir, 'py-utils')
+      const consumerDir = join(tempDir, 'consumer')
+      writeFiles(jsDir, {
+        'package.json': JSON.stringify({ name: 'utils', main: './src/index.ts' }),
+        'src/index.ts': 'export function helper(): number { return 42 }\n',
+      })
+      writeFiles(pyDir, {
+        'pyproject.toml': '[project]\nname = "utils"\n',
+        'utils/__init__.py': 'def py_helper():\n    return 1\n',
+      })
+      writeFiles(consumerDir, {
+        'package.json': JSON.stringify({ name: 'consumer' }),
+        'src/app.ts': "import { helper } from 'utils'\nexport const value = helper()\n",
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const { store, indexer } = await makeIndexer([
+        new TypeScriptLanguageAdapter(),
+        new PythonLanguageAdapter(),
+      ])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('js-utils', jsDir), ws('py-utils', pyDir), ws('consumer', consumerDir)],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      expect(result.importDiagnostics.total).toBe(0)
+      const facts = await store.getAllReferenceFacts()
+      const helperBinding = facts.localBindings.find(
+        (b) => b.filePath === 'consumer:src/app.ts' && b.localName === 'helper',
+      )
+      expect(helperBinding?.targetId).toBeDefined()
+    })
+
+    it('Given nested workspaces sharing one root package.json, when indexed, then no collision occurs and entry resolves to owning child workspace', async () => {
+      const monoRoot = join(tempDir, 'mono')
+      const childDir = join(monoRoot, 'app')
+      const consumerDir = join(tempDir, 'consumer')
+      writeFiles(monoRoot, {
+        'package.json': JSON.stringify({
+          name: '@acme/mono',
+          exports: { '.': './app/src/index.ts' },
+        }),
+        'app/src/index.ts': 'export function greet(): string { return "hi" }\n',
+      })
+      writeFiles(consumerDir, {
+        'package.json': JSON.stringify({ name: 'consumer' }),
+        'src/main.ts': "import { greet } from '@acme/mono'\nexport const x = greet()\n",
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const repoRoots: RepositoryRootSource = { resolve: async () => tempDir }
+      const { store, indexer } = await makeIndexer([new TypeScriptLanguageAdapter()], repoRoots)
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [
+          ws('mono-root', monoRoot),
+          ws('mono-app', childDir),
+          ws('consumer', consumerDir),
+        ],
+        graphConfig: {
+          includePaths: [],
+          workspaces: new Map([['mono-root', { excludePaths: ['mono/app/**'] }]]),
+        },
+      })
+
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      const facts = await store.getAllReferenceFacts()
+      const binding = facts.localBindings.find(
+        (b) => b.filePath === 'consumer:src/main.ts' && b.localName === 'greet',
+      )
+      expect(binding?.targetId).toBeDefined()
+    })
+
+    it('Given two distinct npm manifests claiming shared and an unrelated importer, when indexed, then ambiguous-package is reported in importDiagnostics', async () => {
+      const wsADir = join(tempDir, 'ws-a')
+      const wsBDir = join(tempDir, 'ws-b')
+      const wsCDir = join(tempDir, 'ws-c')
+      writeFiles(wsADir, {
+        'package.json': JSON.stringify({ name: 'shared', main: './src/index.ts' }),
+        'src/index.ts': 'export const a = 1\n',
+      })
+      writeFiles(wsBDir, {
+        'package.json': JSON.stringify({ name: 'shared', main: './src/index.ts' }),
+        'src/index.ts': 'export const a = 2\n',
+      })
+      writeFiles(wsCDir, {
+        'package.json': JSON.stringify({ name: 'consumer' }),
+        'src/use.ts': "import { a } from 'shared'\nexport const b = a\n",
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const { indexer } = await makeIndexer([new TypeScriptLanguageAdapter()])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('ws-a', wsADir), ws('ws-b', wsBDir), ws('ws-c', wsCDir)],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+
+      expect(result.diagnostics.some((d) => d.message.includes('Package identity collision'))).toBe(
+        true,
+      )
+      expect(result.importDiagnostics.byReason['ambiguous-package']).toBe(1)
+      expect(result.importDiagnostics.externalPackageImports).toBe(0)
+    })
+
+    it('Given graph.package false and { ecosystem, name } overrides, when indexed, then opt-out eliminates collision and override claims new identity', async () => {
+      const staticDir = join(tempDir, 'static')
+      const libDir = join(tempDir, 'lib')
+      const appDir2 = join(tempDir, 'app2')
+      writeFiles(staticDir, {
+        'package.json': JSON.stringify({ name: 'shared', main: './src/index.ts' }),
+        'src/use.ts': "import { fn } from 'shared'\nexport const x = fn()\n",
+      })
+      writeFiles(libDir, {
+        'package.json': JSON.stringify({ name: 'legacy-lib', main: './src/index.ts' }),
+        'src/index.ts': 'export function fn(): number { return 1 }\n',
+      })
+      writeFiles(appDir2, {
+        'package.json': JSON.stringify({ name: 'app2' }),
+        'src/main.ts': "import { fn } from 'shared'\nexport const y = fn()\n",
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const workspaces = [ws('static', staticDir), ws('lib', libDir), ws('app2', appDir2)]
+      const graphConfig = {
+        includePaths: [],
+        workspaces: new Map([
+          ['static', { package: false as const }],
+          ['lib', { package: { ecosystem: 'npm', name: 'shared' } }],
+        ]),
+      }
+      const { store, indexer } = await makeIndexer([new TypeScriptLanguageAdapter()])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces,
+        graphConfig,
+      })
+
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      const facts = await store.getAllReferenceFacts()
+      expect(
+        facts.localBindings.find((b) => b.filePath === 'static:src/use.ts' && b.localName === 'fn')
+          ?.targetId,
+      ).toBeDefined()
+      expect(
+        facts.localBindings.find((b) => b.filePath === 'app2:src/main.ts' && b.localName === 'fn')
+          ?.targetId,
+      ).toBeDefined()
+
+      // Fingerprint changes when graph.package changes
+      const fp1 = computeGraphFingerprint({
+        codeGraphVersion: '0.3.0',
+        projectRoot: tempDir,
+        workspaces,
+        graphConfig: { includePaths: [], workspaces: new Map() },
+        adapters: [],
+        repoRoot: tempDir,
+      })
+      const fp2 = computeGraphFingerprint({
+        codeGraphVersion: '0.3.0',
+        projectRoot: tempDir,
+        workspaces,
+        graphConfig,
+        adapters: [],
+        repoRoot: tempDir,
+      })
+      expect(fp1).not.toBe(fp2)
+    })
+
+    it('Given a partial run with graph.package overrides/opt-outs on unselected workspaces, when indexed, then unselected overrides are honored', async () => {
+      const staticDir = join(tempDir, 'partial-static')
+      const libDir = join(tempDir, 'partial-lib')
+      const consumerDir = join(tempDir, 'partial-consumer')
+      writeFiles(staticDir, {
+        'package.json': JSON.stringify({ name: 'shared', main: './src/index.ts' }),
+        'src/index.ts': 'export const fn = () => 0\n',
+      })
+      writeFiles(libDir, {
+        'package.json': JSON.stringify({ name: 'legacy-lib', main: './src/index.ts' }),
+        'src/index.ts': 'export function fn(): number { return 1 }\n',
+      })
+      writeFiles(consumerDir, {
+        'package.json': JSON.stringify({ name: 'consumer' }),
+        'src/main.ts': "import { fn } from 'shared'\nexport const y = fn()\n",
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const allWorkspaces = [
+        ws('static', staticDir),
+        ws('lib', libDir),
+        ws('consumer', consumerDir),
+      ]
+      const graphConfig = {
+        includePaths: [],
+        workspaces: new Map([
+          ['static', { package: false as const }],
+          ['lib', { package: { ecosystem: 'npm', name: 'shared' } }],
+        ]),
+      }
+      const { store, indexer } = await makeIndexer([new TypeScriptLanguageAdapter()])
+      // Full run first to hydrate lib symbols in the store
+      await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: allWorkspaces,
+        graphConfig,
+      })
+      // Partial run selecting only consumer while passing all configuredWorkspaces
+      const partialResult = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('consumer', consumerDir)],
+        configuredWorkspaces: allWorkspaces,
+        graphConfig,
+        force: true,
+      })
+
+      expect(partialResult.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      expect(partialResult.importDiagnostics.byReason['ambiguous-package']).toBeUndefined()
+      const facts = await store.getAllReferenceFacts()
+      expect(
+        facts.localBindings.find(
+          (b) => b.filePath === 'consumer:src/main.ts' && b.localName === 'fn',
+        )?.targetId,
+      ).toBeDefined()
+    })
+
+    it('Given npm and pypi workspaces sharing name utils, when TS barrel re-exports and Python imports/re-exports, then each stays ecosystem-isolated', async () => {
+      const npmUtilsDir = join(tempDir, 'eco-npm-utils')
+      const tsBarrelDir = join(tempDir, 'eco-ts-barrel')
+      const pyUtilsDir = join(tempDir, 'eco-py-utils')
+      const pyConsumerDir = join(tempDir, 'eco-py-consumer')
+      writeFiles(npmUtilsDir, {
+        'package.json': JSON.stringify({ name: 'utils', main: './src/index.ts' }),
+        'src/index.ts': 'export function helper(): number { return 1 }\n',
+      })
+      writeFiles(tsBarrelDir, {
+        'package.json': JSON.stringify({ name: 'barrel', main: './src/index.ts' }),
+        'src/index.ts': "export { helper } from 'utils'\n",
+      })
+      writeFiles(pyUtilsDir, {
+        'pyproject.toml': '[project]\nname = "utils"\n',
+        'utils/__init__.py': 'from utils.helpers import run\n',
+        'utils/helpers.py': 'def run():\n    return 1\n',
+      })
+      writeFiles(pyConsumerDir, {
+        'pyproject.toml': '[project]\nname = "py-consumer"\n',
+        'app.py': 'from utils.helpers import run\nfrom utils import run as run_reexported\n',
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const { store, indexer } = await makeIndexer([
+        new TypeScriptLanguageAdapter(),
+        new PythonLanguageAdapter(),
+      ])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [
+          ws('npm-utils', npmUtilsDir),
+          ws('ts-barrel', tsBarrelDir),
+          ws('py-utils', pyUtilsDir),
+          ws('py-consumer', pyConsumerDir),
+        ],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      const facts = await store.getAllReferenceFacts()
+      // TS barrel published `helper` from npm `utils`
+      expect(
+        facts.publicBindings.find(
+          (b) => b.surface === 'ts-barrel:src/index.ts' && b.exportedName === 'helper',
+        )?.targetId,
+      ).toBeDefined()
+      // Python intra-package re-export published `run` on `py-utils:utils`
+      expect(
+        facts.publicBindings.find((b) => b.surface === 'py-utils:utils' && b.exportedName === 'run')
+          ?.targetId,
+      ).toBeDefined()
+      // Python consumer resolved both direct and re-exported imports against pypi `utils`
+      expect(
+        facts.localBindings.find(
+          (b) => b.filePath === 'py-consumer:app.py' && b.localName === 'run',
+        )?.targetId,
+      ).toBeDefined()
+      expect(
+        facts.localBindings.find(
+          (b) => b.filePath === 'py-consumer:app.py' && b.localName === 'run_reexported',
+        )?.targetId,
+      ).toBeDefined()
+    })
+
+    it('Given two distinct pyproject.toml declaring acme-auth and acme_auth, when unrelated workspace imports acme_auth, then PEP 503 collision reports ambiguous-package', async () => {
+      const aDir = join(tempDir, 'pep-a')
+      const bDir = join(tempDir, 'pep-b')
+      const cDir = join(tempDir, 'pep-c')
+      writeFiles(aDir, {
+        'pyproject.toml': '[project]\nname = "acme-auth"\n',
+        'acme_auth/__init__.py': 'def login():\n    return True\n',
+      })
+      writeFiles(bDir, {
+        'pyproject.toml': '[project]\nname = "acme_auth"\n',
+        'acme_auth/__init__.py': 'def login():\n    return False\n',
+      })
+      writeFiles(cDir, {
+        'pyproject.toml': '[project]\nname = "consumer"\n',
+        'main.py': 'from acme_auth import login\n',
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const { indexer } = await makeIndexer([new PythonLanguageAdapter()])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('pep-a', aDir), ws('pep-b', bDir), ws('pep-c', cDir)],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+
+      expect(result.diagnostics.some((d) => d.message.includes('ecosystem "pypi"'))).toBe(true)
+      expect(result.importDiagnostics.byReason['ambiguous-package']).toBe(1)
+      expect(result.importDiagnostics.externalPackageImports).toBe(0)
+    })
+
+    it('Given nested Go workspaces sharing root go.mod, Go collision, and Go graph.package override without go.mod, when indexed, then nested and override resolve and collision reports ambiguous-package', async () => {
+      const monoDir = join(tempDir, 'go-mono')
+      const authDir = join(monoDir, 'auth')
+      const appDir2 = join(tempDir, 'go-app')
+      const overrideDir = join(tempDir, 'go-override')
+      writeFiles(monoDir, {
+        'go.mod': 'module example.com/mono\n\ngo 1.21\n',
+      })
+      writeFiles(authDir, {
+        'auth.go': 'package auth\n\nfunc Check() bool { return true }\n',
+      })
+      writeFiles(overrideDir, {
+        'util.go': 'package util\n\nfunc Ping() bool { return true }\n',
+      })
+      writeFiles(appDir2, {
+        'go.mod': 'module example.com/app\n\ngo 1.21\n',
+        'main.go':
+          'package main\n\nimport (\n  "example.com/mono/auth"\n  "example.com/custom"\n)\n\nfunc main() { _ = auth.Check(); _ = custom.Ping() }\n',
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const repoRoots: RepositoryRootSource = { resolve: async () => tempDir }
+      const { store, indexer } = await makeIndexer([new GoLanguageAdapter()], repoRoots)
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [
+          ws('go-root', monoDir),
+          ws('pkg-auth', authDir),
+          ws('go-override', overrideDir),
+          ws('go-app', appDir2),
+        ],
+        graphConfig: {
+          includePaths: [],
+          workspaces: new Map([
+            ['go-root', { excludePaths: ['go-mono/auth/**'] }],
+            ['go-override', { package: { ecosystem: 'go', name: 'example.com/custom' } }],
+          ]),
+        },
+      })
+
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      const imports = await store.getImportees('go-app:main.go')
+      expect(imports.some((r) => r.target === 'pkg-auth:auth.go')).toBe(true)
+      expect(imports.some((r) => r.target === 'go-override:util.go')).toBe(true)
+
+      // Collision case
+      const c1 = join(tempDir, 'go-col-1')
+      const c2 = join(tempDir, 'go-col-2')
+      const c3 = join(tempDir, 'go-col-3')
+      writeFiles(c1, {
+        'go.mod': 'module example.com/dup\n',
+        'a.go': 'package dup\nfunc A() {}\n',
+      })
+      writeFiles(c2, {
+        'go.mod': 'module example.com/dup\n',
+        'b.go': 'package dup\nfunc B() {}\n',
+      })
+      writeFiles(c3, {
+        'go.mod': 'module example.com/c3\n',
+        'main.go': 'package main\nimport "example.com/dup"\nfunc main() { dup.A() }\n',
+      })
+      const colRun = await makeIndexer([new GoLanguageAdapter()])
+      const colResult = await colRun.indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('c1', c1), ws('c2', c2), ws('c3', c3)],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+      expect(colResult.importDiagnostics.byReason['ambiguous-package']).toBe(1)
+      expect(colResult.importDiagnostics.externalPackageImports).toBe(0)
+    })
+
+    it('Given nested PHP workspaces sharing root composer.json, PHP override, and PHP collision, when indexed, then nested and override resolve and collision reports ambiguous-package', async () => {
+      const monoDir = join(tempDir, 'php-mono')
+      const appDir2 = join(monoDir, 'app')
+      const appWebDir = join(appDir2, 'webroot')
+      const overrideDir = join(tempDir, 'php-override')
+      const consumerDir = join(tempDir, 'php-consumer')
+      writeFiles(monoDir, {
+        'composer.json': JSON.stringify({
+          name: 'acme/mono',
+          autoload: { 'psr-4': { 'App\\': 'app/src/' } },
+        }),
+      })
+      writeFiles(appDir2, {
+        // No class declaration so resolveImports bypasses exact qualifiedNames and exercises entrySurface
+        'src/Service/Mailer.php': '<?php\n// PSR-4 target owned by php-app\n',
+      })
+      writeFiles(appWebDir, {
+        'index.php': '<?php\n// webroot entry\n',
+      })
+      writeFiles(overrideDir, {
+        'composer.json': JSON.stringify({
+          name: 'acme/legacy-name',
+          autoload: { 'psr-4': { 'Override\\': 'src/' } },
+        }),
+        'src/Helper.php': '<?php\n// PSR-4 target owned by php-override\n',
+      })
+      writeFiles(consumerDir, {
+        'composer.json': JSON.stringify({ name: 'acme/consumer' }),
+        'index.php': '<?php\nuse App\\Service\\Mailer;\nuse Override\\Helper;\n',
+      })
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const repoRoots: RepositoryRootSource = { resolve: async () => tempDir }
+      const { store, indexer } = await makeIndexer([new PhpLanguageAdapter()], repoRoots)
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [
+          ws('php-root', monoDir),
+          ws('php-app', appDir2),
+          ws('php-app-web', appWebDir),
+          ws('php-override', overrideDir),
+          ws('php-consumer', consumerDir),
+        ],
+        graphConfig: {
+          includePaths: [],
+          workspaces: new Map([
+            ['php-root', { excludePaths: ['php-mono/app/**'] }],
+            ['php-app', { excludePaths: ['php-mono/app/webroot/**'] }],
+            ['php-override', { package: { ecosystem: 'composer', name: 'acme/override' } }],
+          ]),
+        },
+      })
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      const imports = await store.getImportees('php-consumer:index.php')
+      expect(imports.some((r) => r.target === 'php-app:src/Service/Mailer.php')).toBe(true)
+      expect(imports.some((r) => r.target === 'php-override:src/Helper.php')).toBe(true)
+
+      // Collision case with distinct composer.json manifests and missing class so packageEntryFiles runs
+      const p1 = join(tempDir, 'php-col-1')
+      const p2 = join(tempDir, 'php-col-2')
+      const p3 = join(tempDir, 'php-col-3')
+      writeFiles(p1, {
+        'composer.json': JSON.stringify({
+          name: 'acme/dup',
+          autoload: { 'psr-4': { 'Dup\\': 'src/' } },
+        }),
+        'src/A.php': '<?php\nnamespace Dup;\nclass A {}\n',
+      })
+      writeFiles(p2, {
+        'composer.json': JSON.stringify({
+          name: 'acme/dup',
+          autoload: { 'psr-4': { 'Dup\\': 'src/' } },
+        }),
+        'src/B.php': '<?php\nnamespace Dup;\nclass B {}\n',
+      })
+      writeFiles(p3, {
+        'composer.json': JSON.stringify({ name: 'acme/p3' }),
+        'use.php': '<?php\nuse Dup\\MissingClass;\n',
+      })
+      const colRun = await makeIndexer([new PhpLanguageAdapter()])
+      const colResult = await colRun.indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('p1', p1), ws('p2', p2), ws('p3', p3)],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+      expect(colResult.importDiagnostics.byReason['ambiguous-package']).toBe(1)
+      expect(colResult.importDiagnostics.externalPackageImports).toBe(0)
+    })
+
+    it('keeps other ecosystems discovered when graph.package overrides one ecosystem on a polyglot workspace', async () => {
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const polyDir = join(tempDir, 'poly-lib')
+      const consumerDir = join(tempDir, 'poly-consumer')
+      writeFiles(polyDir, {
+        'package.json': JSON.stringify({ name: '@acme/orig-js', main: './src/index.ts' }),
+        'src/index.ts': 'export function jsHelper(): number { return 1 }\n',
+        'pyproject.toml': '[project]\nname = "py-lib"\n',
+        'py_lib/__init__.py': 'def py_helper():\n    return 2\n',
+      })
+      writeFiles(consumerDir, {
+        'package.json': JSON.stringify({ name: '@acme/poly-consumer' }),
+        'src/use.ts': "import { jsHelper } from '@acme/override-js'\nexport const n = jsHelper()\n",
+        'use.py': 'from py_lib import py_helper\nval = py_helper()\n',
+      })
+
+      const { indexer, store } = await makeIndexer([
+        new TypeScriptLanguageAdapter(),
+        new PythonLanguageAdapter(),
+      ])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('poly', polyDir), ws('consumer', consumerDir)],
+        graphConfig: {
+          includePaths: [],
+          workspaces: new Map([
+            ['poly', { package: { ecosystem: 'npm', name: '@acme/override-js' } }],
+          ]),
+        },
+      })
+
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
+      const tsImports = await store.getImportees('consumer:src/use.ts')
+      expect(tsImports.some((r) => r.target === 'poly:src/index.ts')).toBe(true)
+      const pyImports = await store.getImportees('consumer:use.py')
+      expect(pyImports.some((r) => r.target === 'poly:py_lib/__init__.py')).toBe(true)
+    })
+
+    it('forwards non-fatal identity report diagnostics without disabling the adapter', async () => {
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const wsDir = join(tempDir, 'report-ws')
+      writeFiles(wsDir, { 'src/a.rep': 'hello' })
+
+      const reportingAdapter: LanguageAdapter = {
+        languages: () => ['rep'],
+        extensions: () => ({ '.rep': 'rep' }),
+        resolutionManifests: () => ['rep.json'],
+        analyzeFile: () => ({
+          language: 'rep',
+          symbols: [],
+          imports: [],
+          bindingFacts: [],
+          callFacts: [],
+        }),
+        resolveImports: () => ({
+          importMap: new Map(),
+          fileImports: [],
+          steps: [],
+          diagnostics: [],
+        }),
+        buildRelations: () => [],
+        packageResolution: {
+          ecosystem: 'rep-eco',
+          identity: (codeRoot, _repoRoot, report) => {
+            report?.(`Package manifest skipped (no identity): ${join(codeRoot, 'rep.json')}`)
+            return {
+              name: 'rep-pkg',
+              packageRoot: codeRoot,
+              manifestPath: join(codeRoot, 'rep.json'),
+            }
+          },
+          prepare: () => undefined,
+          matchSpecifier: () => undefined,
+          entrySurface: () => [],
+        },
+      }
+
+      const { indexer } = await makeIndexer([reportingAdapter])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('rep-ws', wsDir)],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+
+      expect(
+        result.diagnostics.some((d) =>
+          d.message.includes('Package manifest skipped (no identity)'),
+        ),
+      ).toBe(true)
+      expect(result.importDiagnostics.adaptersWithoutPackageResolution).not.toContain('rep')
+    })
+
+    it('disambiguates a real collision end-to-end by nearest ancestor codeRoot', async () => {
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const rootA = join(tempDir, 'prox-a')
+      const childA = join(rootA, 'child')
+      const rootB = join(tempDir, 'prox-b')
+      writeFiles(rootA, {
+        'package.json': JSON.stringify({ name: '@acme/shared', main: './src/index.ts' }),
+        'src/index.ts': 'export function greet(): string { return "a" }\n',
+      })
+      writeFiles(childA, {
+        'package.json': JSON.stringify({ name: '@acme/child-a' }),
+        'src/use.ts': "import { greet } from '@acme/shared'\nexport const g = greet()\n",
+      })
+      writeFiles(rootB, {
+        'package.json': JSON.stringify({ name: '@acme/shared', main: './src/index.ts' }),
+        'src/index.ts': 'export function greet(): string { return "b" }\n',
+      })
+
+      const { indexer, store } = await makeIndexer([new TypeScriptLanguageAdapter()])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('prox-a', rootA), ws('prox-a-child', childA), ws('prox-b', rootB)],
+        graphConfig: {
+          includePaths: [],
+          workspaces: new Map([['prox-a', { excludePaths: ['prox-a/child/**'] }]]),
+        },
+      })
+
+      expect(result.diagnostics.some((d) => d.message.includes('collision'))).toBe(true)
+      expect(result.importDiagnostics.byReason['ambiguous-package']).toBeUndefined()
+      const imports = await store.getImportees('prox-a-child:src/use.ts')
+      expect(imports.some((r) => r.target === 'prox-a:src/index.ts')).toBe(true)
+    })
+
+    it('purges sole claims and avoids stale collision diagnostics when reExportLinking.link throws', async () => {
+      const ws = (name: string, codeRoot: string): ProjectWorkspace => ({
+        name,
+        prefix: null,
+        codeRoot,
+        specRepo: makeMockSpecRepository(),
+        ownership: 'owned',
+        isExternal: false,
+      })
+      const wsA = join(tempDir, 'link-a')
+      const wsB = join(tempDir, 'link-b')
+      writeFiles(wsA, { 'a.la': 'x' })
+      writeFiles(wsB, { 'b.lb': 'y' })
+
+      const makeStub = (
+        lang: string,
+        ext: string,
+        targetDir: string,
+        throwOnLink: boolean,
+      ): LanguageAdapter => ({
+        languages: () => [lang],
+        extensions: () => ({ [ext]: lang }),
+        resolutionManifests: () => [`${lang}.json`],
+        analyzeFile: () => ({
+          language: lang,
+          symbols: [],
+          imports: [],
+          bindingFacts: [],
+          callFacts: [],
+        }),
+        resolveImports: () => ({
+          importMap: new Map(),
+          fileImports: [],
+          steps: [],
+          diagnostics: [],
+        }),
+        buildRelations: () => [],
+        packageResolution: {
+          ecosystem: 'link-eco',
+          identity: (codeRoot) =>
+            codeRoot === targetDir
+              ? {
+                  name: 'shared-pkg',
+                  packageRoot: codeRoot,
+                  manifestPath: join(codeRoot, `${lang}.json`),
+                }
+              : undefined,
+          prepare: () => undefined,
+          matchSpecifier: () => undefined,
+          entrySurface: () => [],
+        },
+        reExportLinking: {
+          link: () => {
+            if (throwOnLink) throw new Error('boom during link')
+            return { publicBindings: [], steps: [] }
+          },
+        },
+      })
+
+      const { indexer } = await makeIndexer([
+        makeStub('la', '.la', wsA, false),
+        makeStub('lb', '.lb', wsB, true),
+      ])
+      const result = await indexer.execute({
+        projectRoot: tempDir,
+        vcsRoot: tempDir,
+        workspaces: [ws('link-a', wsA), ws('link-b', wsB)],
+        graphConfig: { includePaths: [], workspaces: new Map() },
+      })
+
+      expect(result.diagnostics.some((d) => d.message.includes('boom during link'))).toBe(true)
+      expect(result.importDiagnostics.adaptersWithoutPackageResolution).toContain('lb')
+      expect(result.diagnostics.filter((d) => d.message.includes('collision'))).toEqual([])
     })
   })
 })

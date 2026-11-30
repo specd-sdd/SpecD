@@ -210,7 +210,7 @@ A pattern that does not parse at match time (possible only for a pattern passed 
 
 ### Requirement: Workspace-level graph configuration
 
-Each workspace entry in `specd.yaml` MAY declare an optional `graph` block controlling how the code graph indexer discovers files for that workspace. All paths and patterns in this block are project-root-relative, as defined by Requirement: Project-relative graph path semantics:
+Each workspace entry in `specd.yaml` MAY declare an optional `graph` block controlling how the code graph indexer discovers files and resolves package identity for that workspace. All paths and patterns in this block are project-root-relative, as defined by Requirement: Project-relative graph path semantics:
 
 ```yaml
 workspaces:
@@ -227,11 +227,15 @@ workspaces:
         - '**/*.spec.ts'
       ignorePaths: # optional; project-relative, gitignore-syntax, classifies matching files as 'ignored'
         - 'fixtures/**'
+      package: false # optional; false opts out of manifest claims, or { ecosystem, name } overrides
   core:
     codeRoot: packages/core
     graph:
       excludePaths:
         - packages/core/dist/
+      package:
+        ecosystem: npm
+        name: '@specd/core'
 ```
 
 **`graph.allowedPaths`** (string array, glob-syntax) — optional patterns relative to the project root. If specified, only files owned by this workspace whose project-relative path matches these patterns SHALL be indexed for this workspace.
@@ -269,6 +273,13 @@ When `graph.excludePaths` **is** specified, it **replaces** the built-in default
 **`graph.maxFileBytes`** (non-negative integer) — optional per-workspace override of the project-level per-file size limit, as defined by Requirement: Graph file size limit.
 
 **`graph.largeFilePaths`** (string array, gitignore-syntax, project-relative) — optional patterns of files exempt from the size limit. They are added to the project-level `graph.largeFilePaths`.
+
+**`graph.package`** (`false` or `{ ecosystem: string, name: string }`) — optional per-workspace escape hatch controlling package identity discovery during code graph indexing:
+
+- When omitted, the indexer discovers package identities from manifests via registered adapters' `packageResolution` facets.
+- When `false`, the workspace SHALL NOT claim any package identity from manifests (for example, a nested static-asset workspace sharing a parent manifest). This opt-out MUST NOT prevent files inside the workspace from importing other packages.
+- When `{ ecosystem, name }`, both `ecosystem` and `name` MUST be non-empty strings. The declaration overrides manifest discovery for that `ecosystem` in this workspace, claiming `name` rooted at the workspace's `codeRoot`. Manifest discovery for other ecosystems in the same workspace remains unaffected. Because `name` is a package identifier rather than a filesystem path, project-relative path normalization does not apply to it.
+- In layered config resolution (`specd.yaml` + `specd.local.yaml`), a later layer's `graph.package` value replaces an earlier layer's value for that workspace.
 
 ### Requirement: Project-relative graph path semantics
 
