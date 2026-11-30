@@ -12,7 +12,20 @@
   "implementation": [
     {
       "file": "code-graph:src/infrastructure/tree-sitter/python-language-adapter.ts",
-      "symbols": ["PythonLanguageAdapter", "normalizePythonDistName"]
+      "symbols": [
+        "PythonLanguageAdapter",
+        "resolvePythonAssignedBindingName",
+        "extractBindingFactsFromData",
+        "collectPythonTypeReferenceNames",
+        "normalizePythonTypeName"
+      ]
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/python-language-adapter.spec.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
     }
   ],
   "optimizations": {

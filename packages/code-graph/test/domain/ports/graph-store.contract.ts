@@ -1315,6 +1315,418 @@ export function graphStoreContractTests(
         expect(await store.getCoveringSpecsForSymbols([])).toEqual([])
       })
 
+      describe('symbol contracts', () => {
+        it('round-trips file description and seven symbol contract fields losslessly', async () => {
+          const file = createFileNode({
+            path: 'core:src/contracts.ts',
+            projectRelativePath: 'src/contracts.ts',
+            language: 'typescript',
+            contentHash: 'sha256:contracts',
+            workspace: 'core',
+            description: 'File-level description for contracts.',
+          })
+          const symbol = createSymbolNode({
+            name: 'load',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 3,
+            column: 0,
+            declarationText: 'async function load(id: string): Promise<Change>',
+            returnTypeText: 'Promise<Change>',
+            returnTypeSupplement: 'Change',
+            throwsText: 'NotFoundError, ValidationError',
+            throwsSupplement: 'NotFoundError, ValidationError',
+            returnPrincipalLogicalId: 'logical:Change',
+            returnPrincipalRequiresUnwrap: true,
+          })
+
+          await store.upsertFile(file, [symbol], [])
+
+          expect(await store.getFile(file.path)).toEqual(file)
+          expect(await store.getSymbol(symbol.id)).toEqual(symbol)
+
+          await store.bulkLoad({ files: [file], symbols: [symbol], specs: [], relations: [] })
+          expect(await store.getFile(file.path)).toEqual(file)
+          expect(await store.getSymbol(symbol.id)).toEqual(symbol)
+        })
+
+        it('orders findSymbols({ filePath }) by line ASC, column ASC, id ASC', async () => {
+          const file = createFileNode({
+            path: 'core:src/ordered.ts',
+            projectRelativePath: 'src/ordered.ts',
+            language: 'typescript',
+            contentHash: 'sha256:ordered',
+            workspace: 'core',
+          })
+          const laterLine = createSymbolNode({
+            name: 'later',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 10,
+            column: 0,
+          })
+          const sameLineLaterColumn = createSymbolNode({
+            name: 'second',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 2,
+            column: 8,
+          })
+          const sameLineEarlierColumn = createSymbolNode({
+            name: 'first',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 2,
+            column: 0,
+          })
+          // Same line+column as `first` but different kind → distinct id; id ASC breaks the tie.
+          const sameCoordsDifferentKind = createSymbolNode({
+            name: 'first',
+            kind: SymbolKind.Variable,
+            filePath: file.path,
+            line: 2,
+            column: 0,
+          })
+
+          await store.bulkLoad({
+            files: [file],
+            symbols: [
+              laterLine,
+              sameLineLaterColumn,
+              sameLineEarlierColumn,
+              sameCoordsDifferentKind,
+            ],
+            specs: [],
+            relations: [],
+          })
+
+          const found = await store.findSymbols({ filePath: file.path })
+          expect(found.map((symbol) => symbol.id)).toEqual(
+            [sameCoordsDifferentKind, sameLineEarlierColumn, sameLineLaterColumn, laterLine]
+              .sort(
+                (left, right) =>
+                  left.line - right.line ||
+                  left.column - right.column ||
+                  left.id.localeCompare(right.id),
+              )
+              .map((symbol) => symbol.id),
+          )
+          expect(found.map((symbol) => ({ line: symbol.line, column: symbol.column }))).toEqual([
+            { line: 2, column: 0 },
+            { line: 2, column: 0 },
+            { line: 2, column: 8 },
+            { line: 10, column: 0 },
+          ])
+        })
+
+        it('includes RETURNS and THROWS dependents with dependentLogicalId when declared', async () => {
+          const file = createFileNode({
+            path: 'core:src/deps.ts',
+            projectRelativePath: 'src/deps.ts',
+            language: 'typescript',
+            contentHash: 'sha256:deps',
+            workspace: 'core',
+          })
+          const change = createSymbolNode({
+            name: 'Change',
+            kind: SymbolKind.Class,
+            filePath: file.path,
+            line: 1,
+            column: 0,
+          })
+          const notFound = createSymbolNode({
+            name: 'NotFoundError',
+            kind: SymbolKind.Class,
+            filePath: file.path,
+            line: 5,
+            column: 0,
+          })
+          const load = createSymbolNode({
+            name: 'load',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 10,
+            column: 0,
+          })
+          const boom = createSymbolNode({
+            name: 'boom',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 20,
+            column: 0,
+          })
+          const physicalOnly = createSymbolNode({
+            name: 'anonymousCaller',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 30,
+            column: 0,
+          })
+          const loadLogical = createLogicalSymbol({
+            workspace: 'core',
+            surface: file.path,
+            name: 'load',
+            space: SymbolSpace.Value,
+            ownerId: undefined,
+            memberSemantics: undefined,
+          })
+
+          await store.bulkLoad({
+            files: [file],
+            symbols: [change, notFound, load, boom, physicalOnly],
+            specs: [],
+            relations: [
+              createRelation({
+                source: load.id,
+                target: change.id,
+                type: RelationType.Returns,
+              }),
+              createRelation({
+                source: boom.id,
+                target: notFound.id,
+                type: RelationType.Throws,
+              }),
+              createRelation({
+                source: physicalOnly.id,
+                target: change.id,
+                type: RelationType.Returns,
+              }),
+            ],
+          })
+          await store.replaceReferenceFacts({
+            logicalSymbols: [loadLogical],
+            declarations: [
+              {
+                logicalSymbolId: loadLogical.id,
+                declaration: {
+                  symbolId: load.id,
+                  logicalId: loadLogical.id,
+                  location: {
+                    filePath: file.path,
+                    line: 10,
+                    column: 0,
+                    endLine: 15,
+                    endColumn: 1,
+                  },
+                  kind: SymbolKind.Function,
+                  form: DeclarationOccurrenceForm.Definition,
+                  occurrenceForm: DeclarationOccurrenceForm.Definition,
+                },
+              },
+            ],
+            publicBindings: [],
+            localBindings: [],
+            steps: [],
+            coverage: [],
+          })
+
+          const incoming = await store.getIncomingSymbolDependencies()
+          const returnsToChange = incoming.filter(
+            (row) => row.symbol.id === change.id && row.dependentSymbolId === load.id,
+          )
+          expect(returnsToChange).toEqual([
+            expect.objectContaining({
+              dependentSymbolId: load.id,
+              dependentLogicalId: loadLogical.id,
+              dependentFilePath: file.path,
+            }),
+          ])
+          expect(returnsToChange[0]?.symbol).toEqual(change)
+
+          const throwsToNotFound = incoming.filter(
+            (row) => row.symbol.id === notFound.id && row.dependentSymbolId === boom.id,
+          )
+          expect(throwsToNotFound).toHaveLength(1)
+          expect(throwsToNotFound[0]?.dependentLogicalId).toBeUndefined()
+
+          const physicalOnlyRow = incoming.find((row) => row.dependentSymbolId === physicalOnly.id)
+          expect(physicalOnlyRow).toEqual(
+            expect.objectContaining({
+              dependentSymbolId: physicalOnly.id,
+              dependentLogicalId: undefined,
+              dependentFilePath: file.path,
+            }),
+          )
+        })
+
+        it('returns dependent identity across all five dependency relation types', async () => {
+          const file = createFileNode({
+            path: 'core:src/five-deps.ts',
+            projectRelativePath: 'src/five-deps.ts',
+            language: 'typescript',
+            contentHash: 'sha256:five-deps',
+            workspace: 'core',
+          })
+          const target = createSymbolNode({
+            name: 'Target',
+            kind: SymbolKind.Class,
+            filePath: file.path,
+            line: 1,
+            column: 0,
+          })
+          const callers = (
+            [
+              ['callsDep', RelationType.Calls, 10],
+              ['constructsDep', RelationType.Constructs, 20],
+              ['usesTypeDep', RelationType.UsesType, 30],
+              ['returnsDep', RelationType.Returns, 40],
+              ['throwsDep', RelationType.Throws, 50],
+            ] as const
+          ).map(([name, type, line]) => ({
+            type,
+            symbol: createSymbolNode({
+              name,
+              kind: SymbolKind.Function,
+              filePath: file.path,
+              line,
+              column: 0,
+            }),
+          }))
+
+          await store.bulkLoad({
+            files: [file],
+            symbols: [target, ...callers.map((entry) => entry.symbol)],
+            specs: [],
+            relations: callers.map((entry) =>
+              createRelation({
+                source: entry.symbol.id,
+                target: target.id,
+                type: entry.type,
+              }),
+            ),
+          })
+
+          const incoming = await store.getIncomingSymbolDependencies()
+          const toTarget = incoming.filter((row) => row.symbol.id === target.id)
+          expect(toTarget).toHaveLength(5)
+          for (const entry of callers) {
+            expect(toTarget).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  dependentSymbolId: entry.symbol.id,
+                  dependentLogicalId: undefined,
+                  dependentFilePath: file.path,
+                }),
+              ]),
+            )
+          }
+        })
+
+        it('persists RETURNS and THROWS relations targeting a public_bindings entry', async () => {
+          const file = createFileNode({
+            path: 'core:src/pb-endpoints.ts',
+            projectRelativePath: 'src/pb-endpoints.ts',
+            language: 'typescript',
+            contentHash: 'sha256:pb-endpoints',
+            workspace: 'core',
+          })
+          const exported = createSymbolNode({
+            name: 'ExportedApi',
+            kind: SymbolKind.Class,
+            filePath: file.path,
+            line: 1,
+            column: 0,
+          })
+          const returnsCaller = createSymbolNode({
+            name: 'returnsViaBinding',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 10,
+            column: 0,
+          })
+          const throwsCaller = createSymbolNode({
+            name: 'throwsViaBinding',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 20,
+            column: 0,
+          })
+          const logical = createLogicalSymbol({
+            workspace: 'core',
+            surface: file.path,
+            name: 'ExportedApi',
+            space: SymbolSpace.Value,
+            ownerId: undefined,
+            memberSemantics: undefined,
+          })
+          const binding = createPublicBinding({
+            surface: file.path,
+            exportedName: 'ExportedApi',
+            space: SymbolSpace.Value,
+            targetId: logical.id,
+          })
+
+          await store.bulkLoad({
+            files: [file],
+            symbols: [exported, returnsCaller, throwsCaller],
+            specs: [],
+            relations: [],
+          })
+          await store.replaceReferenceFacts({
+            logicalSymbols: [logical],
+            declarations: [
+              {
+                logicalSymbolId: logical.id,
+                declaration: {
+                  symbolId: exported.id,
+                  logicalId: logical.id,
+                  location: {
+                    filePath: file.path,
+                    line: 1,
+                    column: 0,
+                    endLine: 5,
+                    endColumn: 1,
+                  },
+                  kind: SymbolKind.Class,
+                  form: DeclarationOccurrenceForm.Definition,
+                  occurrenceForm: DeclarationOccurrenceForm.Definition,
+                },
+              },
+            ],
+            publicBindings: [binding],
+            localBindings: [],
+            steps: [],
+            coverage: [],
+          })
+
+          const returnsRel = createRelation({
+            source: returnsCaller.id,
+            target: binding.id,
+            type: RelationType.Returns,
+          })
+          const throwsRel = createRelation({
+            source: throwsCaller.id,
+            target: binding.id,
+            type: RelationType.Throws,
+          })
+          await store.addRelations([returnsRel, throwsRel])
+
+          const outgoing = await store.getOutgoingSymbolRelations(
+            [returnsCaller.id, throwsCaller.id],
+            [RelationType.Returns, RelationType.Throws],
+          )
+          expect(outgoing).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                source: returnsCaller.id,
+                target: binding.id,
+                type: RelationType.Returns,
+              }),
+              expect.objectContaining({
+                source: throwsCaller.id,
+                target: binding.id,
+                type: RelationType.Throws,
+              }),
+            ]),
+          )
+          expect(outgoing).toHaveLength(2)
+
+          const stats = await store.getStatistics()
+          expect(stats.relationCounts[RelationType.Returns]).toBeGreaterThanOrEqual(1)
+          expect(stats.relationCounts[RelationType.Throws]).toBeGreaterThanOrEqual(1)
+        })
+      })
+
       it('finds directly affected importer and symbol-dependent files in one operation', async () => {
         const targetFile = createFileNode({
           path: 'ws:target.ts',

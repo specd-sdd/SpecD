@@ -23,19 +23,109 @@ import {
   type ResolvedSymbolTarget,
 } from '../value-objects/symbol-reference.js'
 import { type SymbolNode } from '../value-objects/symbol-node.js'
+import { SymbolKind } from '../value-objects/symbol-kind.js'
 import { type SourceLocation } from '../value-objects/source-location.js'
 import { computeRiskLevel } from '../value-objects/risk-level.js'
-import { RelationType } from '../value-objects/relation-type.js'
+import { RelationType, SYMBOL_TRAVERSAL_RELATION_TYPES } from '../value-objects/relation-type.js'
+import { DeclarationOccurrenceForm } from '../value-objects/symbol-reference.js'
 import { collectImpactSpecIds, collectLogicalCoveringSpecs } from './collect-impact-specs.js'
 
-const SYMBOL_IMPACT_RELATION_TYPES = [
-  RelationType.Calls,
-  RelationType.Constructs,
-  RelationType.UsesType,
-  RelationType.Extends,
-  RelationType.Implements,
-  RelationType.Overrides,
-] as const
+const SHAPE_CONTAINER_KINDS = new Set<string>([
+  SymbolKind.Class,
+  SymbolKind.Interface,
+  SymbolKind.Type,
+  SymbolKind.Enum,
+])
+
+/**
+ * Climbs from shape members in a dependents-direction BFS frontier to their enclosing
+ * physical container (`parentId`) and any sibling declarations sharing the container's
+ * `LogicalSymbol` (covering declaration merging across files).
+ *
+ * Shape members are identified purely from the shared symbol model:
+ * - `SymbolKind.Property` whose `parentId` is a type container (`class`, `interface`, `type`, `enum`)
+ * - `SymbolKind.Method` whose `DeclarationOccurrence.form` is `signature` (interface or abstract method)
+ *
+ * Implemented methods and `SymbolKind.Variable` locals never propagate upward.
+ *
+ * @param store - The graph store to query.
+ * @param frontierIds - Symbol ids currently on the dependents-direction BFS frontier.
+ * @returns Container and sibling declaration ids to enqueue, or an empty array.
+ */
+async function collectShapeMemberContainerIds(
+  store: GraphStore,
+  frontierIds: readonly string[],
+): Promise<string[]> {
+  if (frontierIds.length === 0) return []
+  const frontierSymbols = await store.getSymbolsByIds(frontierIds)
+  const propertyCandidates = frontierSymbols.filter(
+    (s) => s.kind === SymbolKind.Property && s.parentId !== undefined,
+  )
+  const methodCandidates = frontierSymbols.filter(
+    (s) => s.kind === SymbolKind.Method && s.parentId !== undefined,
+  )
+  if (propertyCandidates.length === 0 && methodCandidates.length === 0) return []
+
+  const containerIds = new Set<string>()
+
+  if (propertyCandidates.length > 0) {
+    const parentIds = [
+      ...new Set(
+        propertyCandidates.map((s) => s.parentId).filter((id): id is string => id !== undefined),
+      ),
+    ]
+    const parents = await store.getSymbolsByIds(parentIds)
+    const parentKindById = new Map(parents.map((p) => [p.id, p.kind]))
+    for (const prop of propertyCandidates) {
+      if (prop.parentId === undefined) continue
+      const parentKind = parentKindById.get(prop.parentId)
+      if (parentKind !== undefined && SHAPE_CONTAINER_KINDS.has(parentKind)) {
+        containerIds.add(prop.parentId)
+      }
+    }
+  }
+
+  if (methodCandidates.length > 0) {
+    const methodIds = methodCandidates.map((m) => m.id)
+    let decls: readonly LogicalDeclaration[] = []
+    try {
+      decls = await store.findLogicalDeclarationsByDeclarationIds(methodIds)
+    } catch {
+      decls = []
+    }
+    const formBySymbolId = new Map(
+      decls.map((d) => [
+        d.declaration.symbolId,
+        d.declaration.form ?? d.declaration.occurrenceForm,
+      ]),
+    )
+    for (const method of methodCandidates) {
+      if (method.parentId === undefined) continue
+      if (formBySymbolId.get(method.id) === DeclarationOccurrenceForm.Signature) {
+        containerIds.add(method.parentId)
+      }
+    }
+  }
+
+  if (containerIds.size === 0) return []
+
+  // Expand to sibling physical declarations of declaration-merged logical containers
+  const physicalContainers = [...containerIds]
+  try {
+    const containerDecls = await store.findLogicalDeclarationsByDeclarationIds(physicalContainers)
+    const logicalIds = [...new Set(containerDecls.map((d) => d.logicalSymbolId))]
+    if (logicalIds.length > 0) {
+      const siblingDecls = await store.findDeclarations(logicalIds)
+      for (const sibling of siblingDecls) {
+        containerIds.add(sibling.declaration.symbolId)
+      }
+    }
+  } catch {
+    // Minimal stores without reference facts fall back cleanly to physical parentId containers
+  }
+
+  return [...containerIds].sort()
+}
 
 /** Supplies an optional pre-resolved selector without coupling domain services to a use case. */
 export type ImpactResolutionProvider = (
@@ -290,7 +380,7 @@ export async function analyzeResolvedSymbolImpact(
       direction,
       depth,
       maxDepth,
-      relationTypes: SYMBOL_IMPACT_RELATION_TYPES,
+      relationTypes: SYMBOL_TRAVERSAL_RELATION_TYPES,
       filter: effectiveFilter,
     })
 
@@ -319,7 +409,12 @@ export async function analyzeResolvedSymbolImpact(
       }
     }
 
-    const nextSymbols = collectAdjacentIds(result.relations, currentSymbols, direction)
+    const adjacentIds = collectAdjacentIds(result.relations, currentSymbols, direction)
+    const containerIds =
+      direction === 'upstream' || direction === 'both'
+        ? await collectShapeMemberContainerIds(store, currentSymbols)
+        : []
+    const nextSymbols = [...new Set([...adjacentIds, ...containerIds])]
       .filter((id) => !seenSymbols.has(id))
       .sort()
 
@@ -741,14 +836,19 @@ async function analyzeFilteredTraversalTargets(
       direction,
       depth,
       maxDepth,
-      relationTypes: SYMBOL_IMPACT_RELATION_TYPES,
+      relationTypes: SYMBOL_TRAVERSAL_RELATION_TYPES,
       filter,
     })
     if (result.omittedFiles) {
       for (const f of result.omittedFiles.tests) omittedTestFiles.add(f)
       for (const f of result.omittedFiles.ignored) omittedIgnoredFiles.add(f)
     }
-    const nextSymbols = collectAdjacentIds(result.relations, currentSymbols, direction)
+    const adjacentIds = collectAdjacentIds(result.relations, currentSymbols, direction)
+    const containerIds =
+      direction === 'upstream' || direction === 'both'
+        ? await collectShapeMemberContainerIds(store, currentSymbols)
+        : []
+    const nextSymbols = [...new Set([...adjacentIds, ...containerIds])]
       .filter((id) => !seenSymbols.has(id))
       .sort()
     if (nextSymbols.length === 0) break

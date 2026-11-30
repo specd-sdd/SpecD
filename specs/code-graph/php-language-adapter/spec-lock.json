@@ -12,7 +12,19 @@
   "implementation": [
     {
       "file": "code-graph:src/infrastructure/tree-sitter/php-language-adapter.ts",
-      "symbols": ["PhpLanguageAdapter"]
+      "symbols": [
+        "PhpLanguageAdapter",
+        "getAssignedBindingNameForCall",
+        "extractBindingFactsFromData",
+        "collectPhpReturnTypeReferenceNames"
+      ]
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/php-language-adapter.spec.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
     }
   ],
   "optimizations": {

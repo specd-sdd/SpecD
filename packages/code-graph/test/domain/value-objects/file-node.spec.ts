@@ -14,7 +14,7 @@ describe('FileNode', () => {
     expect(node.language).toBe('typescript')
     expect(node.contentHash).toBe('sha256:abc')
     expect(node.workspace).toBe('core')
-    expect(node.embedding).toBeUndefined()
+    expect(node.description).toBeUndefined()
   })
 
   it('preserves forward-slash paths', () => {
@@ -28,17 +28,48 @@ describe('FileNode', () => {
     expect(node.path).toBe('src/domain/file.ts')
   })
 
-  it('supports optional embedding', () => {
-    const embedding = new Float32Array([1, 2, 3])
-    const node = createFileNode({
+  it('supports optional description and never carries embedding', () => {
+    const withDescription = createFileNode({
       path: 'file.ts',
       projectRelativePath: '',
       language: 'typescript',
       contentHash: 'sha256:abc',
       workspace: 'core',
-      embedding,
+      description: 'Module overview',
     })
-    expect(node.embedding).toEqual(embedding)
+    expect(withDescription.description).toBe('Module overview')
+    expect('embedding' in withDescription).toBe(false)
+
+    const withoutDescription = createFileNode({
+      path: 'file.ts',
+      projectRelativePath: '',
+      language: 'typescript',
+      contentHash: 'sha256:abc',
+      workspace: 'core',
+    })
+    expect(withoutDescription.description).toBeUndefined()
+    expect('embedding' in withoutDescription).toBe(false)
+  })
+
+  it('equality remains path-only even with different descriptions', () => {
+    const fileA = createFileNode({
+      path: 'core:src/index.ts',
+      projectRelativePath: 'packages/core/src/index.ts',
+      language: 'typescript',
+      contentHash: 'sha256:hash1',
+      workspace: 'core',
+      description: 'First overview',
+    })
+    const fileB = createFileNode({
+      path: 'core:src/index.ts',
+      projectRelativePath: 'packages/core/src/index.ts',
+      language: 'typescript',
+      contentHash: 'sha256:hash2',
+      workspace: 'core',
+      description: 'Second overview',
+    })
+    expect(fileA.path).toBe(fileB.path)
+    expect(fileA.description).not.toBe(fileB.description)
   })
 
   it('workspace value is passed through as-is', () => {

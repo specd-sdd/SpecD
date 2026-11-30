@@ -1,0 +1,21 @@
+- op: added
+  description: 'Add Python symbol contracts, module docstrings, raises facts, and return-principal facts'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Bounded Python member and lexical-scope analysis$'
+  content: |
+    ### Requirement: Python symbol contracts and file descriptions
+
+    The Python language adapter SHALL implement the language-agnostic file-description, comment-cleaning, and symbol-contract rules defined in `code-graph:language-adapter` for `.py` and `.pyi` files:
+
+    - **File description**: extract the module docstring (skipping shebang and PEP 263 encoding comment lines) as `FileNode.description` when present, falling back to the standard header-comment rule otherwise; dedent docstrings and strip quotes/hash delimiters column-aware for `FileNode.description` and `SymbolNode.comment`.
+    - **`declarationText`**: extract normalized native headers for `def`/`async def` functions and methods (including parameter annotations, defaults, `*`/`/` markers, and `->` return annotation), classes (with base list, excluding body), and typed/untyped attributes/variables (excluding decorators, trailing `:`, bodies, and initializers).
+    - **Shape members**: continue emitting class attributes and `Enum` members as `SymbolKind.Property` and abstract/protocol method signatures as `SymbolKind.Method` under container `parentId`.
+    - **Return contracts and principal**: prefer native `-> T` header annotations over docstring `Returns:` / `:returns:` sections; populate `returnTypeSupplement` only when the return type comes from docstring documentation. Emit `BindingSourceKind.ReturnType` for return-position type references by walking **terminal type identifiers** inside the annotation AST (generics, unions, `Optional[...]`, `T | None`) — MUST NOT emit the whole annotation string (e.g. `"Optional[Change]"`) as a single unresolved target name; targets MUST be the same resolvable identifiers used for return principals. Unwrap `Coroutine[..., T]` / `Awaitable[T]` and `async def` return types with `requiresUnwrap = true` and mark `await` call sites with `unwrappedAtCallSite = true`; unwrap `Optional[T]` / `T | None` with `requiresUnwrap = false`; omit the principal reference for `None`, `Any`, `object`, primitives, or unresolvable unions.
+    - **Throws contracts and facts**: collect error types from own-body `raise X(...)` / `raise X` and docstring `Raises:` / `:raises:` sections, canonicalized (`own-body > docstring`) and deduplicated by adapter-normalized type name; populate `throwsText` and `throwsSupplement`. Mark `raise X(...)` as a direct throw operand so `THROWS` replaces `CONSTRUCTS`, and `raise factory()` as a direct throw call. Do NOT emit throw facts for bare `raise` or rethrown `except ... as e` variables.
+    - **Call-initialized bindings**: emit call-initialized binding facts only for single-assignment local variables never reassigned in their scope, excluding tuple unpacking.
+    - **Stubs**: treat `.pyi` declarations as ordinary physical declarations with own-file contracts; `.py` and `.pyi` already share the extensionless module `surface` and contribute to the same `LogicalSymbol` automatically.

@@ -1,0 +1,622 @@
+--- spec.md ---
+# Go Language Adapter
+
+## Purpose
+
+The Go language adapter translates Go source into package-aware code-graph symbols, bindings, hierarchy evidence, and relations. This spec owns the complete behavior of the built-in Go adapter.
+
+## Requirements
+
+### Requirement: Supported files and deterministic analysis
+
+`GoLanguageAdapter` SHALL handle `.go` files as `go`. It SHALL parse supplied content once through the registered Tree-sitter/ast-grep grammar and return one complete `FileAnalysisDraft` containing symbols, imports, scoped facts, call facts, reference facts, and compact serializable parser state needed in Pass 2.
+
+The adapter SHALL derive the declared package from source and package identity from the nearest bounded `go.mod`. It MUST NOT invoke the Go toolchain, compile packages, or retain parser AST objects in persisted analysis state. The adapter SHALL register the parse result in the parser-resource scope of the `IndexSession` (`session.parserResources`), as defined by Requirement: Parser-owned resource registration of `code-graph:language-adapter`. The registration SHALL happen inside `analyzeFile`, immediately after the content is parsed and before any traversal of the parse result, so that the resource is released at the end of the file's epoch even when the analysis throws. The adapter MUST NOT keep parser objects in adapter-private session state, in adapter-instance fields, or in the returned draft.
+
+### Requirement: Go parser-authoritative structural extraction
+
+The adapter SHALL derive type and interface declarations, interface methods, import specs, fields, aliases, type references, selector calls, function calls, construction-like composite literals, receivers, and embedding or hierarchy evidence from Go parser nodes whenever the grammar represents them. Brace counting or whole-source regular expressions MUST NOT determine a declaration body, scope, call, or composite literal.
+
+Token extraction MAY operate inside a parser-proven type-expression node when required by the supported reference policy. Parsing `go.mod` MAY remain textual because it is an auxiliary resolution manifest, but that exception MUST NOT authorize regex reconstruction of Go source structure.
+
+Import specs SHALL emit dependency relations only when package-resolution evidence identifies a workspace or supported external target. An unresolved raw import specifier MAY remain diagnostic evidence, but MUST NOT itself be persisted as a resolved relation target.
+
+### Requirement: Declaration extraction and ranges
+
+The adapter SHALL extract functions, receiver methods, struct types, interface types, named types and aliases, variables, constants, and struct fields. Structs SHALL use the shared class-like broad kind, interfaces the interface kind, struct fields SHALL be extracted as `SymbolKind.Property`, and other named types the type kind without treating broad kind as the complete Go identity.
+
+Each symbol SHALL use its complete parser construct range and exact declared-name `selectionRange` under the shared half-open convention. Immediately preceding attached comments SHALL be retained verbatim. Candidates lacking authoritative parser ranges SHALL be omitted rather than approximated.
+
+### Requirement: Package identity, exports, and imports
+
+Logical declarations SHALL use the indexed Go package as their public surface. Package-level identifiers beginning with an uppercase Unicode letter SHALL produce public bindings; lowercase package declarations SHALL remain non-exported. Public identity MUST remain package-qualified even when several files contribute declarations to the same package.
+
+The adapter SHALL extract single, grouped, aliased, dot, and blank imports. Blank imports SHALL create dependency evidence without a local symbol binding. Dot imports SHALL remain a distinct namespace-import form and MUST NOT cause unqualified names to bind unless a unique indexed target is proven.
+
+The adapter SHALL provide the `packageResolution` facet with `ecosystem: 'go'`. `identity` SHALL read the `module` path from the nearest `go.mod` found by the package-root search defined in "Package resolution facet" of `code-graph:language-adapter` and return `{ name, packageRoot, manifestPath }`; `packageRoot` is the canonical module directory. A `module` path written as a quoted string SHALL be returned without its quotes. `matchSpecifier` SHALL resolve an import path by the longest known `'go'` module-path prefix. `prepare` SHALL build the directory index of indexed `.go` files per workspace and SHALL locate the module directory of every configured workspace with the same package-root search, once per run, storing only the canonical code root and its offset relative to the module directory. It reads no other manifest data. `entrySurface` SHALL use only the prepared data and `request.packageRoot` / `request.workspaces`: the import path minus the module prefix is a directory under `request.packageRoot`, projected onto each claiming workspace in `request.workspaces` whose code root contains it, and the entries are the indexed non-test `.go` files directly inside it, each with the package surface of that directory as `surface`. A module directory above one or more nested workspace code roots is therefore supported, and a package directory that falls outside all claiming code roots yields no entries. A path equal to the module path addresses the package at the module directory. Files ending in `_test.go` are never entries.
+
+A Go import resolves to a package, not to a symbol. The adapter SHALL obtain the package files through the shared helper `packageEntryFiles` and add every entry file to the file-level dependencies of the importing file. An import that cannot be resolved yields no dependency and a diagnostic with the reason reported by the helper (including `ambiguous-package`).
+
+Every resolved package import that is not blank and not a dot import SHALL bind a namespace name in the importing file, used to read qualified selectors such as `pkg.Name`. The namespace name SHALL be, in this order:
+
+1. the explicit alias, when the import has one;
+2. otherwise the package name declared by the `package` clause of the indexed non-test entry files of the target package, when all of those entry files declare the same name;
+3. otherwise the last segment of the import path.
+
+The declared package name MUST be read from the indexed analysis of the entry files and MUST NOT require any filesystem read. If two imports of the same file would bind the same namespace name, neither binds it, because the name is ambiguous.
+
+A namespace name that is also bound by a lexical binding in scope at a selector is shadowed there and MUST NOT be treated as the package at that selector. The lexical bindings that shadow are: receivers, named parameters and named results (scoped to the function body, so the type expressions of the signature itself still resolve the package), local `var`, `const`, and `type` declarations including grouped ones, short variable declarations, `range` variables, variables declared in an `if`, `for`, or `switch` initializer, and type-switch bindings. A lexical binding shadows only from the point where Go scoping makes it visible to the end of its block: a reference that precedes the declaration in the same block still resolves the package.
+
+The resolution step returned by the helper SHALL be anchored on the file-scope Namespace local binding of the import itself, whatever namespace name was chosen, so that a declared-name or versioned import such as `.../go-auth` or `.../auth/v2` contributes its step like any other import.
+
+A qualified selector `ns.Name` whose `ns` is a namespace name of the file SHALL be resolved through the shared helper `resolvePackageExport` with the import specifier, the exported name, and the symbol spaces defined in "Scoped bindings, selectors, construction, and types". Only names beginning with an uppercase Unicode letter can resolve; a lowercase name stays unresolved. The adapter MUST NOT guess a selector that the helper leaves unresolved and MUST NOT search symbols by name in the target workspace.
+
+### Requirement: Resolution manifests
+
+`resolutionManifests()` SHALL return exactly `['go.mod']`.
+
+The adapter MUST NOT declare `go.work` or any other basename. The package identity comes from the `module` path in `go.mod`.
+
+### Requirement: Go logical identity and declaring owners
+
+A receiver method SHALL parse its receiver type and pointer/value semantics directly from AST receiver parameter nodes rather than regex text parsing. It SHALL use the logical identity of its declared receiver type as owner when that receiver type is present in the supported file analysis, normalizing pointer syntax while retaining pointer/value receiver evidence in parser state. Interface methods SHALL use the declaring interface logical owner.
+
+Struct fields SHALL be extracted as declaration symbols with `SymbolKind.Property`, having their declaring struct type as their logical owner and `parentId`. Package functions, types, variables, and constants SHALL have no declaring owner beyond their package surface. A receiver method whose owner cannot be proven SHALL be omitted from logical member facts rather than represented as ownerless.
+
+Owner identities SHALL be derived from receiver and interface syntax and mapped to logical symbols before member logical IDs are created. They MUST NOT use raw syntax IDs or optional `SymbolNode.parentId`. Same-name methods on different receiver types MUST remain distinct, and interface signatures MUST remain distinguishable from concrete receiver methods.
+
+### Requirement: Scoped bindings, selectors, construction, and types
+
+The adapter SHALL emit deterministic facts for import aliases, function scopes, typed parameters and results, receiver bindings, selector expressions, named composite literals, constructor-like calls, and type references. It SHALL build `CALLS`, `CONSTRUCTS`, and `USES_TYPE` only when package aliases, receiver types, local declarations, or indexed imports prove the target. Resolved imports SHALL be exposed through `resolveImports()` so the indexer derives file-level `IMPORTS`.
+
+In `buildRelations()`, the adapter SHALL build concrete `CALLS` relations connecting callers to target functions and receiver methods. Resolved imported packages SHALL be returned from `resolveImports()` so the indexer derives the file-level `IMPORTS` relations.
+
+The adapter SHALL emit a qualified reference fact (see `code-graph:symbol-model`) for each `ident.Name` selector whose operand is a single identifier, in these positions:
+
+- `call`: the function operand of a call expression, as in `models.NewUser()`, including an explicitly instantiated generic function such as `models.Map[int](x)`;
+- `construct`: the type of a composite literal, as in `models.User{}`; the qualifier MUST be retained and MUST NOT be reduced to the member name;
+- `type`: a type expression of a parameter, result, field, variable, constant, type declaration, or type argument, as in `var u models.User`.
+
+For facts of every kind, `sourceSymbolId` SHALL be the innermost declaration whose range contains the reference, using one containment rule for all kinds: functions, methods, type declarations, struct fields, and package-level variables and constants all qualify. A reference inside a package-level `var x = models.New()` therefore has the variable `x` as its source. The lexical shadowing rule of "Package identity, exports, and imports" applies uniformly to facts of kind `call`, `construct`, and `type`, so a shadowed qualifier never resolves as the package for any kind.
+
+The adapter SHALL resolve those facts as defined by "Qualified reference resolution" in `code-graph:language-adapter`. The symbol spaces requested from `resolvePackageExport` SHALL be the `value` space for kind `call` and the `type` space for kinds `construct` and `type`.
+
+A selector whose operand is a receiver, local variable, field, or any value rather than a namespace name of the file produces no qualified reference relation. Unresolved selectors, reflection, interface dispatch without a proven concrete target, generic/type-set choices lacking instantiated context, and values requiring interprocedural flow SHALL not produce guessed relations.
+
+### Requirement: Go caller containment and declaration classification
+
+The adapter SHALL select a call's caller as the innermost supported function, receiver method, or explicitly modeled function literal whose complete parser range contains the call. A package declaration, type, field, local variable, constant, parameter, or preceding declaration MUST NOT become the caller based only on source order.
+
+Parameters, result names, receivers, import aliases, short-variable declarations, and routine-local variables SHALL be lexical bindings. Package functions and language-defined type or package declarations MAY be logical targets under the existing package surface policy. Function literals SHALL remain physical or lexical callable evidence unless the adapter defines a deterministic semantic identity that cannot collide across lexical scopes.
+
+Receiver methods SHALL continue to use the canonical receiver-type owner. Same-name methods on distinct receiver types and same-name declarations in competing lexical scopes MUST remain distinct. Go declarations MUST NOT be grouped as overloads because Go does not define overload sets by simple name.
+
+### Requirement: Go embedding and hierarchy provenance
+
+The adapter SHALL extract directly embedded interfaces when the embedded target is a statically named interface in the analyzed file. An interface embedding another known local interface SHALL emit `EXTENDS` with declared ordering. Embedded struct fields, cross-file embedding closure, and promoted-member depth selection remain unsupported.
+
+Reference facts SHALL identify the child owner, embedded or contract owner, relation kind, and ordered traversal steps. Traversal to an embedded owner MUST be followed by a query for the requested member under that owner; the owner itself MUST NOT become the member candidate. Cycles SHALL terminate deterministically.
+
+### Requirement: Proven interface satisfaction
+
+The adapter MAY emit `IMPLEMENTS` for a concrete named type when one analyzed file contains the complete known interface declaration and receiver-method facts prove every directly required method. It SHALL retain pointer-versus-value receiver evidence in compact parser state and MUST NOT claim satisfaction for an empty method set, a missing required method, embedded-interface requirements, build selection, or unsupported generic type sets.
+
+When satisfaction is proven, the owner-level `IMPLEMENTS` fact and ordered resolution step SHALL permit contract-owner traversal; the resolver SHALL query the requested interface signature or concrete member under the reached owner. Member-level `OVERRIDES` fulfillment relations remain unsupported. Name-only coincidence or an empty/unknown interface method set MUST NOT prove implementation.
+
+### Requirement: Build-context boundary
+
+The adapter SHALL derive module identity from `go.mod` and resolve known module subpaths by longest prefix. Until explicitly consumed, `go.work`, `replace` directives, vendoring policy, `internal` visibility, build tags, GOOS/GOARCH alternatives, cgo selection, and complete generic method-set rules SHALL remain unsupported.
+
+The adapter SHALL advertise `buildContext: false`. Alternatives that depend on unsupported build context SHALL remain unresolved or ambiguous rather than selecting an arbitrary package or file.
+
+### Requirement: Capability truthfulness and failure behavior
+
+The adapter SHALL advertise `hierarchy: true` only while embedding paths and proven interface method-set facts are emitted in the shared hierarchy/provenance model. Parse failure, partial package coverage, and unsupported semantics SHALL be surfaced through shared coverage. All facts, relations, and candidate ordering SHALL be deterministic for identical content and session context.
+
+### Requirement: Indexed Go declarations and method sets
+
+The adapter SHALL associate named types, interface methods, struct fields, and receiver methods with extracted symbols through file-local parser-backed indexes. Resolving one declaration or receiver MUST NOT linearly search the complete symbol collection after those indexes are built.
+
+Interface-signature membership and member ownership SHALL use direct symbol-ID sets or maps rather than scanning every type for each method. Pointer-receiver evidence, package visibility, exact declaration ranges, and canonical receiver-type ownership SHALL remain unchanged.
+
+The complete local method set of an interface, including locally resolvable embedded interfaces, SHALL be computed at most once per interface and reused for all implementation checks. The memoized result SHALL distinguish a proven method set from an unknown set caused by an unresolved, package-qualified, cyclic, or otherwise unsupported embedding path.
+
+Comparing each concrete named type with candidate interfaces MAY remain when required to emit distinct `IMPLEMENTS` facts, but the comparison MUST reuse indexed receiver methods and memoized interface method sets. An empty, incomplete, or unknown method set MUST NOT prove implementation, and no member-level `OVERRIDES` relation SHALL be invented.
+
+### Requirement: Go symbol contracts and file descriptions
+
+The Go language adapter SHALL implement the language-agnostic file-description, comment-cleaning, and symbol-contract rules defined in `code-graph:language-adapter` for `.go` files:
+
+- **File description**: extract the `// Package <name> ...` (or block package doc) comment directly preceding the `package` clause as `FileNode.description`, falling back to the standard header-comment rule; strip `//` and block delimiters column-aware for `FileNode.description` and `SymbolNode.comment`.
+- **`declarationText`**: extract normalized native headers for functions, methods with receivers, interface method specifications, structs/interfaces (excluding bodies), type aliases/definitions, and package/struct fields/vars/consts (excluding bodies and initializers), preserving multiple and named return results verbatim.
+- **Shape members**: continue emitting struct fields as `SymbolKind.Property` and interface method specifications as `SymbolKind.Method` (`DeclarationOccurrenceForm.Signature`) under container `parentId`.
+- **Return contracts, `RETURNS` migration, and principal**: extract `returnTypeText` from the native Go signature (`returnTypeSupplement` is `undefined` since Go return types appear in the header). Migrate return-position type references to emit `BindingSourceKind.ReturnType` through the shared resolution pipeline so return types emit `RETURNS` instead of direct `USES_TYPE`. Select the **first non-`error` result** as the principal return-type reference (unwrapping pointer `*T` where appropriate) with `requiresUnwrap = false`; omit the principal reference when all results are `error`, `any`/`interface{}`, primitives, or void.
+- **Throws contracts**: Go represents errors as values rather than exceptions (`panic` is not a throw contract); `throwsText` and `throwsSupplement` SHALL remain `undefined` and no `THROWS` facts SHALL be emitted.
+- **Call-initialized bindings**: emit call-initialized binding facts for single-assignment `:=` / `var` local bindings never reassigned in their scope, including idiomatic multi-value `x, err := f()` where `x` receives the first non-error return principal.
+
+## Constraints
+
+- The adapter MUST NOT execute `go list`, compile code, or infer runtime interface values.
+- Build-dependent alternatives, reflection, and speculative interface satisfaction remain unsupported.
+- Go-specific package, receiver, embedding, and method-set semantics MUST remain inside this adapter.
+
+## Spec Dependencies
+
+- `code-graph:language-adapter` — common adapter port, phases, and capability contract
+- `code-graph:symbol-model` — logical symbols, owners, bindings, ranges, and hierarchy evidence
+- `code-graph:workspace-integration` — workspace, module, and path boundaries
+
+--- verify.md ---
+# Verification: Go Language Adapter
+
+## Requirements
+
+### Requirement: Supported files and deterministic analysis
+
+#### Scenario: Go analysis does not depend on the toolchain
+
+- **WHEN** the same `.go` content is analyzed in equivalent sessions
+- **THEN** the package and complete draft are deterministic
+- **AND** no Go compiler or package command is invoked
+
+#### Scenario: The Go parse result is registered right after parsing
+
+- **GIVEN** a Go file analysed by the adapter in an indexing session whose parser-resource scope is observed
+- **WHEN** `analyzeFile` runs
+- **THEN** exactly the parse result is registered in `session.parserResources`
+- **AND** the registration happens before the adapter traverses the parse result
+
+#### Scenario: A failure during traversal still releases the parse result
+
+- **GIVEN** a Go file whose analysis throws after parsing
+- **WHEN** the indexer closes the epoch of that file
+- **THEN** the registered parse result is released and no parser object remains reachable from the session
+
+#### Scenario: Nothing outlives the file's analysis
+
+- **GIVEN** the epoch of the analysed Go file has been closed
+- **WHEN** the adapter instance, the session adapter state, and the returned draft are inspected
+- **THEN** none of them refers to the parsed resource and the draft is plain serializable data
+
+#### Scenario: No run-wide keepalive state exists
+
+- **GIVEN** an indexing run over several Go files
+- **WHEN** the run ends
+- **THEN** the session holds no adapter-state entry that collects parser objects
+
+### Requirement: Go parser-authoritative structural extraction
+
+#### Scenario: Braces and call-like text do not reconstruct Go structure
+
+- **GIVEN** Go strings and comments contain braces, selector calls, imports, and composite-literal-like text
+- **AND** real interfaces, grouped imports, calls, and composite literals span multiple lines
+- **WHEN** the adapter analyzes the file
+- **THEN** bodies, methods, imports, calls, literals, and ranges follow Go parser nodes
+- **AND** raw brace counts and textual lookalikes add no facts
+
+#### Scenario: Go module metadata remains separate
+
+- **GIVEN** module identity is parsed textually from `go.mod`
+- **WHEN** Go source facts are extracted
+- **THEN** the module identity may qualify package resolution
+- **AND** source declarations and dependencies still require Go AST evidence
+
+#### Scenario: Unresolved Go import is not a resolved target
+
+- **GIVEN** an import spec contains a raw package path that cannot be resolved under the configured module and workspace maps
+- **WHEN** dependency relations are emitted
+- **THEN** no relation uses the raw specifier as its resolved target
+- **AND** unresolved diagnostic evidence may retain the original specifier
+
+### Requirement: Declaration extraction and ranges
+
+#### Scenario: Receiver and type declarations retain authoritative ranges
+
+- **GIVEN** functions, receiver methods, structs, interfaces, aliases, vars, and consts
+- **WHEN** symbols are extracted
+- **THEN** each supported construct has its expected broad kind
+- **AND** its exact name selection is contained by the parser construct range
+
+#### Scenario: Struct fields extract as Property kind
+
+- **GIVEN** a Go struct definition containing named fields
+- **WHEN** symbols are extracted
+- **THEN** each struct field is assigned `SymbolKind.Property`
+- **AND** its `parentId` is set to the enclosing struct's symbol ID
+
+### Requirement: Package identity, exports, and imports
+
+#### Scenario: Import forms and package exports remain distinct
+
+- **GIVEN** uppercase and lowercase declarations plus alias, dot, and blank imports
+- **WHEN** bindings are built
+- **THEN** only exported package names create public bindings
+- **AND** blank and dot imports retain their distinct dependency and binding semantics
+
+#### Scenario: Import path resolves to the package directory
+
+- **GIVEN** workspace `auth` has `go.mod` module `github.com/acme/auth` and indexes `models/user.go` declaring exported `User`
+- **AND** workspace `app` imports `github.com/acme/auth/models`
+- **WHEN** imports are resolved
+- **THEN** the entry is the Go package of `auth:models`
+- **AND** the file depends on the indexed non-test files of that package
+
+#### Scenario: Test files are not entries
+
+- **GIVEN** the package directory contains `user_test.go`
+- **WHEN** `entrySurface` runs
+- **THEN** `user_test.go` is not in the entry
+
+#### Scenario: Module root import
+
+- **GIVEN** an import path equal to the module path
+- **WHEN** `entrySurface` runs
+- **THEN** the entry is the package at the module root
+
+#### Scenario: Longest module prefix wins
+
+- **GIVEN** known modules `github.com/acme/auth` and `github.com/acme/auth/v2`
+- **WHEN** the path `github.com/acme/auth/v2/models` is matched
+- **THEN** the package is `github.com/acme/auth/v2`
+
+#### Scenario: Unknown module is not guessed
+
+- **GIVEN** an import path that no workspace module prefixes
+- **WHEN** imports are resolved
+- **THEN** nothing is persisted and the import is counted in `importDiagnostics.externalPackageImports`, not reported as a failure
+
+#### Scenario: go.mod above the code root
+
+- **GIVEN** `go.mod` at the module directory and a workspace code root `<module>/internal`
+- **AND** an import path `example.com/mod/internal/util`
+- **WHEN** `entrySurface` runs
+- **THEN** the package directory is computed relative to the module directory and expressed relative to the code root
+- **AND** the indexed `.go` files in `util` are returned
+
+#### Scenario: Package directory outside the code root yields no entries
+
+- **GIVEN** a code root `<module>/internal` and an import path `example.com/mod/cmd/tool`
+- **WHEN** `entrySurface` runs
+- **THEN** no entry is returned
+
+#### Scenario: Quoted module path is unquoted
+
+- **GIVEN** a `go.mod` line `module "example.com/mod"`
+- **WHEN** `identity` runs
+- **THEN** the identity is `example.com/mod` without quotes
+
+#### Scenario: Module directory is located once in prepare
+
+- **GIVEN** several workspaces
+- **WHEN** `prepare` runs
+- **THEN** the `go.mod` of each workspace is located once
+- **AND** `entrySurface` performs no filesystem read
+
+#### Scenario: Explicit alias is the namespace name
+
+- **GIVEN** `app` imports `m "github.com/acme/auth/models"` and the package declares `package models`
+- **WHEN** imports are resolved
+- **THEN** the namespace name `m` is bound for the file
+- **AND** the name `models` is not bound by that import
+
+#### Scenario: Declared package name wins over the path segment
+
+- **GIVEN** `app` imports `github.com/acme/go-auth` and the indexed non-test files of that package all declare `package auth`
+- **WHEN** imports are resolved
+- **THEN** the namespace name is `auth`
+
+#### Scenario: Versioned module path uses the declared name
+
+- **GIVEN** an import path ending in `/v2` whose indexed package files declare `package models`
+- **WHEN** imports are resolved
+- **THEN** the namespace name is `models`
+
+#### Scenario: Last path segment is the fallback
+
+- **GIVEN** the target package entries are not indexed or declare different package names
+- **WHEN** the namespace name is chosen
+- **THEN** the last segment of the import path is used
+- **AND** no filesystem read happens
+
+#### Scenario: Blank and dot imports bind no namespace name
+
+- **GIVEN** a blank import and a dot import of indexed packages
+- **WHEN** imports are resolved
+- **THEN** neither binds a namespace name for qualified selectors
+
+#### Scenario: Qualified selector across packages resolves
+
+- **GIVEN** workspace `auth` exports `User` from `models/user.go` and `app` imports that package
+- **WHEN** `app` uses `models.User` in a type position
+- **THEN** the selector resolves through `resolvePackageExport` to `auth`'s `User`
+- **AND** the file-level dependency on the package files remains
+
+#### Scenario: Unexported name stays unresolved
+
+- **GIVEN** the package declares lowercase `helper`
+- **WHEN** `app` uses `models.helper`
+- **THEN** no relation is produced and the symbol is not searched by name
+
+#### Scenario: Shadowed namespace name is not the package
+
+- **GIVEN** a function parameter named `models` while the file also imports a package named `models`
+- **WHEN** the body uses `models.User`
+- **THEN** the selector is not resolved as the package
+
+#### Scenario: Unresolved package leaves the selector unresolved
+
+- **GIVEN** the import path is not under any known module
+- **WHEN** `pkg.Name` is used
+- **THEN** no relation is produced
+- **AND** the import is counted as external, not as a failure
+
+#### Scenario: Shadowing by every Go binding form
+
+- **GIVEN** a namespace name `auth` and, in separate functions, a named result, a grouped `var ( auth int )`, a `range` variable, an `if` initializer variable, a type-switch binding, and a local `type auth struct{}`
+- **WHEN** the body uses `auth.A()` or `auth.T{}`
+- **THEN** no qualified reference relation is produced in any of them
+
+#### Scenario: Shadowing starts where the binding is visible
+
+- **GIVEN** a body with `auth.A()` followed later in the same block by `auth := 1`
+- **WHEN** facts are extracted and relations are built
+- **THEN** the call before the declaration still resolves the package
+
+#### Scenario: Parameter name does not shadow the signature types
+
+- **GIVEN** `func F(auth int, v auth.T)` where `auth` is also a namespace name
+- **WHEN** relations are built
+- **THEN** the type `auth.T` in the signature resolves the package
+- **AND** a use of `auth.X` inside the body does not
+
+#### Scenario: Declared-name and versioned imports contribute their step
+
+- **GIVEN** imports of `.../go-auth` (declared `package auth`) and `.../auth/v2` (declared `package auth`) whose qualified selectors resolve
+- **WHEN** imports are resolved
+- **THEN** each returns the helper step anchored on that import's own file-scope Namespace binding
+
+#### Scenario: Two imports binding the same name bind neither
+
+- **GIVEN** two imports of the same file that both yield the namespace name `models`
+- **WHEN** `models.User` is used
+- **THEN** the selector is not resolved
+
+#### Scenario: Instantiated generic composite literal keeps its qualifier
+
+- **GIVEN** `models.Box[int]{}` in a function
+- **WHEN** facts are extracted
+- **THEN** a `construct` fact has qualifier `models` and name `Box`
+
+#### Scenario: Go module spanning nested workspaces resolves package files to their owning workspace
+
+- **GIVEN** a root `go.mod` declaring `example.com/mono` shared by a root workspace and a nested workspace `pkg-auth` at `auth/`
+- **WHEN** `entrySurface` runs for `example.com/mono/auth` with `packageRoot` and both claiming workspaces
+- **THEN** the returned entries are the indexed non-test `.go` files prefixed with `pkg-auth:`
+
+#### Scenario: Go import reports ambiguous-package on unresolvable collision
+
+- **GIVEN** two distinct `go.mod` manifests declaring the same module path and a third workspace importing it
+- **WHEN** `resolveImports` runs
+- **THEN** no file dependency is emitted and a diagnostic with reason `ambiguous-package` is returned
+
+### Requirement: Resolution manifests
+
+#### Scenario: Go declares only go.mod
+
+- **WHEN** the Go adapter reports `resolutionManifests()`
+- **THEN** the result is exactly `['go.mod']`
+- **AND** `go.work` is not included
+
+### Requirement: Go logical identity and declaring owners
+
+#### Scenario: Receiver types own methods
+
+- **GIVEN** two receiver types declare `Read` and one uses a pointer receiver
+- **WHEN** logical declarations are built
+- **THEN** each method uses its receiver type's logical identity as owner
+- **AND** no syntax `parentId` collapses the methods or pointer/value evidence
+
+#### Scenario: Method receiver parsed from AST receiver parameter node
+
+- **GIVEN** a receiver method `func (s *Service) Execute()`
+- **WHEN** the method declaration is analyzed
+- **THEN** receiver type `Service` and pointer semantics are derived directly from the AST receiver parameter node rather than regular expressions
+
+#### Scenario: Struct fields own struct as logical owner and parentId
+
+- **GIVEN** a Go struct declaring fields
+- **WHEN** logical member declarations are built
+- **THEN** each struct field has the struct type as its declaring owner and `parentId`
+
+### Requirement: Scoped bindings, selectors, construction, and types
+
+#### Scenario: Proven package selector differs from interface dispatch
+
+- **GIVEN** one selector uses a resolved package alias and another uses an interface value with unknown concrete type
+- **WHEN** relations are built
+- **THEN** the package selector may produce deterministic call/type evidence
+- **AND** the unknown dispatch produces no guessed concrete call
+
+#### Scenario: Go resolves imports and buildRelations emits CALLS relations
+
+- **GIVEN** a Go file importing a known indexed package and calling a function
+- **WHEN** `resolveImports()` and `buildRelations()` execute
+- **THEN** the resolved import is returned so the indexer can derive the file-level `IMPORTS` relation
+- **AND** a `CALLS` relation connects the caller to the resolved target function or receiver method
+
+#### Scenario: Qualified call produces CALLS
+
+- **GIVEN** `app` imports `models` and calls `models.NewUser()` inside `func Handle()`
+- **WHEN** facts are extracted and relations are built
+- **THEN** a `call` qualified reference fact has qualifier `models`, name `NewUser`, and source `Handle`
+- **AND** a `CALLS` relation connects `Handle` to `NewUser` of the imported package
+
+#### Scenario: Qualified composite literal keeps its qualifier
+
+- **GIVEN** `models.User{}` appears in a function
+- **WHEN** facts are extracted
+- **THEN** a `construct` fact keeps qualifier `models` and name `User`
+- **AND** a `CONSTRUCTS` relation connects the function to the imported `User`
+
+#### Scenario: Qualified types produce USES\_TYPE
+
+- **GIVEN** `var u models.User`, a parameter `u models.User`, a result type, and a struct field of type `models.User`
+- **WHEN** facts are extracted and relations are built
+- **THEN** each position emits a `type` fact
+- **AND** each resolves to a `USES_TYPE` relation to the imported `User` from its enclosing declaration
+
+#### Scenario: Value receiver selector is not a package selector
+
+- **GIVEN** `u.Save()` where `u` is a local variable
+- **WHEN** relations are built
+- **THEN** no relation is produced from the qualified reference fact
+
+#### Scenario: Unresolved qualified call is dropped silently
+
+- **GIVEN** `models.Missing()` for a name the package does not export
+- **WHEN** relations are built
+- **THEN** no relation is produced and no error is raised
+
+#### Scenario: Selectors resolve across workspaces
+
+- **GIVEN** the imported package belongs to another workspace
+- **WHEN** a qualified type use is resolved
+- **THEN** the relation targets the symbol in the other workspace
+
+#### Scenario: Package-level initializer is the source symbol
+
+- **GIVEN** `var x = models.New()` and `var y = models.User{}` at package level
+- **WHEN** facts are extracted and relations are built
+- **THEN** the `call` and `construct` facts have the variable as `sourceSymbolId`
+- **AND** `CALLS` and `CONSTRUCTS` relations connect the variables to the imported symbols
+
+#### Scenario: Shadowing applies to every fact kind
+
+- **GIVEN** a parameter, result, receiver, local variable, or local declaration named like a namespace name
+- **WHEN** a `call`, `construct`, or `type` fact uses that name as qualifier inside its scope
+- **THEN** the fact does not resolve as the package
+
+#### Scenario: Instantiated generic call produces a fact
+
+- **GIVEN** `models.Map[int](x)` inside a function
+- **WHEN** facts are extracted
+- **THEN** a `call` fact has qualifier `models` and name `Map`
+
+#### Scenario: Type positions beyond parameters resolve
+
+- **GIVEN** `models.User` as a result type, a constant type, a type declaration right-hand side, and a type argument
+- **WHEN** facts are extracted and relations are built
+- **THEN** each position produces a `USES_TYPE` relation from its enclosing declaration
+
+### Requirement: Go caller containment and declaration classification
+
+#### Scenario: Short variable before a call is not the caller
+
+- **GIVEN** a Go function contains a short-variable declaration followed by a package function call
+- **WHEN** caller identity is extracted
+- **THEN** the containing Go function is the caller
+- **AND** the short-variable name remains a lexical binding
+
+#### Scenario: Receiver method owns calls in its body
+
+- **GIVEN** a receiver method and a package function occur on adjacent lines
+- **AND** the method body contains a call
+- **WHEN** containment is evaluated
+- **THEN** the receiver method is selected from its complete range
+- **AND** the adjacent package function is not selected by line order
+
+#### Scenario: Equal package names are not overloads
+
+- **GIVEN** competing same-name declarations cannot form a valid Go package binding
+- **WHEN** logical identity is constructed
+- **THEN** they are not grouped as an overload set
+- **AND** the conflict remains distinct or unsupported
+
+### Requirement: Go embedding and hierarchy provenance
+
+#### Scenario: Embedded interface member follows owner path
+
+- **GIVEN** a local interface directly embeds another local interface that declares the requested signature
+- **WHEN** hierarchy facts are built and the member is resolved
+- **THEN** provenance retains the embedding path and queries the member under the embedded owner
+- **AND** the reached interface owner is not treated as the requested member
+
+#### Scenario: Struct promotion remains unsupported
+
+- **GIVEN** resolving a member depends on an embedded struct field or cross-file promotion depth
+- **WHEN** hierarchy facts are built
+- **THEN** no speculative hierarchy route or promoted member is emitted
+
+### Requirement: Proven interface satisfaction
+
+#### Scenario: Complete method set is required
+
+- **GIVEN** one struct satisfies every method of a known interface and another misses one method
+- **WHEN** implementation facts are built
+- **THEN** only the complete same-file method set produces an owner-level `IMPLEMENTS` fact and ordered traversal evidence
+- **AND** an empty or unknown interface set proves nothing
+- **AND** no member-level `OVERRIDES` relation is invented
+
+### Requirement: Build-context boundary
+
+#### Scenario: Build alternatives remain unsupported
+
+- **GIVEN** target selection depends on build tags, GOOS, `replace`, or `go.work`
+- **WHEN** the adapter lacks that consumed context
+- **THEN** `buildContext` is false
+- **AND** no arbitrary file or package is selected
+
+### Requirement: Capability truthfulness and failure behavior
+
+#### Scenario: Embedding evidence backs hierarchy support
+
+- **GIVEN** a resolvable embedded interface and member
+- **WHEN** the adapter reports `hierarchy: true`
+- **THEN** shared hierarchy and ordered provenance facts are emitted
+- **AND** partial package coverage is not replaced by name-only inference
+
+### Requirement: Indexed Go declarations and method sets
+
+#### Scenario: Named and receiver declarations use direct indexes
+
+- **GIVEN** a Go file contains many structs, interfaces, fields, value receivers, pointer receivers, and repeated method names
+- **AND** deterministic instrumentation records complete-symbol searches after index construction
+- **WHEN** type and receiver information is collected
+- **THEN** each declaration is associated through the parser-backed index
+- **AND** no declaration or receiver lookup scans the complete symbol collection
+- **AND** owner IDs, pointer evidence, ranges, and package visibility remain unchanged
+
+#### Scenario: Embedded interface closure is memoized
+
+- **GIVEN** many concrete types are compared with interfaces that share local embedded-interface chains
+- **WHEN** interface satisfaction is evaluated
+- **THEN** each interface's complete local method set is expanded at most once
+- **AND** every concrete-type comparison reuses the memoized result
+- **AND** only types containing every required receiver method emit `IMPLEMENTS`
+
+#### Scenario: Unknown method set remains unknown when cached
+
+- **GIVEN** an interface embeds an unresolved package-qualified interface and another embedding path is cyclic
+- **WHEN** their method sets are requested repeatedly for several concrete types
+- **THEN** the unknown result is memoized without recursion failure
+- **AND** no concrete type is claimed to implement either interface
+- **AND** no member-level `OVERRIDES` relation is emitted
+
+### Requirement: Go symbol contracts and file descriptions
+
+#### Scenario: Go package comment, multiple return results, and no throws for panic
+
+- **GIVEN** a Go file with a `// Package repo ...` doc comment and a method `func (r *Repo) Load(id string) (*Change, error)` whose body calls `panic("boom")`
+- **WHEN** the Go language adapter analyzes the file
+- **THEN** `FileNode.description` equals the cleaned package comment
+- **AND** `declarationText` preserves the receiver and `(*Change, error)` verbatim with `returnTypeSupplement = undefined`
+- **AND** return-position type references are emitted as `BindingSourceKind.ReturnType`
+- **AND** the principal return-type reference selects `Change` (first non-`error` result) with `requiresUnwrap = false`
+- **AND** `throwsText` and `throwsSupplement` remain `undefined`
+
+#### Scenario: Go multi-value assignment types the non-error binding
+
+- **GIVEN** a Go function executing `ch, err := repo.Load(id)` where `ch` is never reassigned
+- **WHEN** the Go language adapter analyzes the file
+- **THEN** a call-initialized binding fact is emitted for `ch` targeting `repo.Load`
+

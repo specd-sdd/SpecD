@@ -1,4 +1,4 @@
-export const SQLITE_SCHEMA_VERSION = 16
+export const SQLITE_SCHEMA_VERSION = 17
 
 export const SQLITE_SCHEMA_DDL = `
 PRAGMA foreign_keys = ON;
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS files (
   content_hash TEXT NOT NULL,
   workspace TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT 'source',
-  embedding BLOB,
+  description TEXT,
   content TEXT,
   namespace TEXT,
   namespace_separator TEXT
@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS symbols (
   selection_end_line INTEGER NOT NULL,
   selection_end_column INTEGER NOT NULL,
   comment TEXT,
+  declaration_text TEXT,
+  return_type_text TEXT,
+  return_type_supplement TEXT,
+  throws_text TEXT,
+  throws_supplement TEXT,
+  return_principal_logical_id TEXT,
+  return_principal_requires_unwrap INTEGER,
   search_text TEXT NOT NULL,
   FOREIGN KEY (file_path) REFERENCES files(path) ON DELETE CASCADE
 );
@@ -180,7 +187,10 @@ CREATE INDEX IF NOT EXISTS idx_indexed_inputs_locator ON indexed_input_observati
 CREATE VIRTUAL TABLE IF NOT EXISTS symbol_fts USING fts5(
   id UNINDEXED,
   search_text,
+  declaration_text,
   comment,
+  return_type_supplement,
+  throws_supplement,
   tokenize = 'porter'
 );
 

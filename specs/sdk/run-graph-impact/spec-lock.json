@@ -13,22 +13,14 @@
   "implementation": [
     {
       "file": "sdk:src/orchestration/run-graph-impact.ts",
-      "symbols": [
-        "runGraphImpact",
-        "projectCoveringSpecs",
-        "projectSymbolResolution",
-        "ResolvedPublicExportImpactResult",
-        "ProjectedPublicImpactDetail"
-      ]
+      "symbols": ["runGraphImpact"]
     },
     {
-      "file": "sdk:test/orchestration/build-implementation-review.spec.ts"
+      "file": "sdk:test/orchestration/run-graph-impact.spec.ts"
     },
     {
-      "file": "sdk:src/orchestration/run-index-project-graph.ts"
-    },
-    {
-      "file": "sdk:test/orchestration/run-index-project-graph.spec.ts"
+      "file": "sdk:src/orchestration/_shared/graph-symbol-summary.ts",
+      "symbols": ["GraphSymbolSummary", "projectGraphSymbolSummary"]
     }
   ],
   "optimizations": {

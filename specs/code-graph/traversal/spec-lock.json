@@ -10,42 +10,16 @@
   ],
   "implementation": [
     {
-      "file": "code-graph:src/domain/value-objects/impact-result.ts",
-      "symbols": [
-        "PhysicalDependencyEvidence",
-        "LogicalAffectedTarget",
-        "PhysicalOnlyAffectedTarget",
-        "SemanticAffectedTarget",
-        "SemanticImpactCounts",
-        "ResolvedSymbolImpactResult"
-      ]
+      "file": "code-graph:src/domain/services/get-upstream.ts",
+      "symbols": ["getUpstream"]
+    },
+    {
+      "file": "code-graph:src/domain/services/get-downstream.ts",
+      "symbols": ["getDownstream"]
     },
     {
       "file": "code-graph:src/domain/services/analyze-impact.ts",
-      "symbols": [
-        "analyzeResolvedSymbolImpact",
-        "analyzePublicBindingImpact",
-        "analyzeImpactDetails"
-      ]
-    },
-    {
-      "file": "code-graph:src/domain/services/collect-impact-specs.ts",
-      "symbols": ["collectLogicalCoveringSpecs"]
-    },
-    {
-      "file": "code-graph:src/domain/services/analyze-file-impact.ts",
-      "symbols": [
-        "collectFilteredCoveringSpecs",
-        "collectCoveringSpecs",
-        "analyzeFileImpactDetails"
-      ]
-    },
-    {
-      "file": "code-graph:test/domain/services/analyze-files-impact.spec.ts"
-    },
-    {
-      "file": "code-graph:src/domain/services/analyze-spec-impact.ts",
-      "symbols": ["loadCoveredSymbols", "analyzeSpecImpact"]
+      "symbols": ["analyzeResolvedSymbolImpact", "analyzeImpact"]
     },
     {
       "file": "code-graph:test/domain/services/traversal.spec.ts"

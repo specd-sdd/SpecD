@@ -73,8 +73,16 @@ import {
 import {
   buildScopedBindingEnvironment,
   resolveDependencyFacts,
+  type LogicalReturnPrincipalInfo,
+  type ReturnPrincipalResolutionContext,
   type SymbolLookup,
-} from '../../domain/services/index.js'
+} from '../../domain/services/scoped-binding-environment.js'
+import { BindingSourceKind } from '../../domain/value-objects/binding-fact.js'
+import { RETURN_INFERENCE_REASONS } from '../../domain/value-objects/call-fact.js'
+import {
+  DeclarationOccurrenceForm,
+  type ResolutionStep,
+} from '../../domain/value-objects/symbol-reference.js'
 import { discoverFiles } from './discover-files.js'
 import {
   splitWorkspaceIdentity,
@@ -1446,6 +1454,7 @@ export class IndexCodeGraph {
                 contentHash: hash,
                 workspace: wsName,
                 category,
+                description: finalDraft.fileDescription,
                 content,
                 namespace: finalDraft.namespace,
                 namespaceSeparator: finalDraft.namespaceSeparator,
@@ -1595,16 +1604,15 @@ export class IndexCodeGraph {
         findById: (symbolId) => session.findSymbolById(symbolId),
       }
 
-      // ── Pass 2: Resolve imports + extract relations (50-80%) ──
+      // ── Pass 2: Resolve imports across all files, resolve return principals, then build relations (50-80%) ──
       let resolvedImportsProcessed = 0
       let relationsProcessed = 0
       const importedSymbolByLocalName = new Map<string, string>()
-      for (const [chunkIndex, chunk] of chunks.entries()) {
-        const chunkRelations: Relation[] = []
-        const resolvedImportsMap = new Map<string, ResolvedImports>()
+      const resolvedImportsByFile = new Map<string, ResolvedImports>()
 
-        // 1. Resolve imports first for all files in this chunk
-        const importResolutionStart = performance.now()
+      // 2.1 Resolve imports across ALL chunks first so cross-file return principals see every import
+      const importResolutionStart = performance.now()
+      for (const chunk of chunks) {
         for (const [prefixedPath] of chunk) {
           resolvedImportsProcessed++
           if (resolvedImportsProcessed % 50 === 0 || resolvedImportsProcessed === 1) {
@@ -1639,7 +1647,7 @@ export class IndexCodeGraph {
               ...(ws?.codeRoot !== undefined ? { codeRoot: ws.codeRoot } : {}),
               ...(wsRepoRoot !== undefined ? { repoRoot: wsRepoRoot } : {}),
             })
-            resolvedImportsMap.set(prefixedPath, resolvedImports)
+            resolvedImportsByFile.set(prefixedPath, resolvedImports)
             if (resolvedImports.steps.length > 0) {
               session.addReferenceFacts({ publicBindings: [], steps: resolvedImports.steps })
             }
@@ -1653,9 +1661,160 @@ export class IndexCodeGraph {
             markStageFailed(prefixedPath, 'import-resolution-failed')
           }
         }
-        phaseMetrics.importResolution.durationMs += performance.now() - importResolutionStart
+      }
+      phaseMetrics.importResolution.durationMs += performance.now() - importResolutionStart
 
-        // 2. Build relations from stored facts plus session lookups
+      // 2.2 Cross-file return-principal resolution pass (language-agnostic)
+      const declarationsByLogicalId = session.getDeclarationsByLogicalId()
+      const logicalIdBySymbolId = new Map<string, string>()
+      for (const [logicalId, decls] of declarationsByLogicalId) {
+        for (const decl of decls) {
+          logicalIdBySymbolId.set(decl.symbolId, logicalId)
+        }
+      }
+
+      const resolvedPrincipalBySymbolId = new Map<
+        string,
+        { readonly logicalId: string; readonly requiresUnwrap: boolean }
+      >()
+      const principalResolutionSteps: ResolutionStep[] = []
+
+      // Seed from hydrated symbols of unchanged files
+      for (const filePath of session.getAllFilePaths()) {
+        for (const sym of session.findSymbolsByFile(filePath)) {
+          if (sym.returnPrincipalLogicalId !== undefined) {
+            resolvedPrincipalBySymbolId.set(sym.id, {
+              logicalId: sym.returnPrincipalLogicalId,
+              requiresUnwrap: sym.returnPrincipalRequiresUnwrap === true,
+            })
+          }
+        }
+      }
+
+      // Resolve adapter-emitted ReturnPrincipalReferenceFacts across all analyzed files
+      for (const [prefixedPath, resolvedImports] of resolvedImportsByFile) {
+        const analysis = session.getAnalysis(prefixedPath)
+        const principalFacts = analysis?.returnPrincipalFacts
+        if (analysis === undefined || principalFacts === undefined || principalFacts.length === 0) {
+          continue
+        }
+        const env = buildScopedBindingEnvironment({
+          analysis,
+          importMap: resolvedImports.importMap,
+          symbolLookup,
+        })
+        for (const fact of principalFacts) {
+          const targetSymbol = env.resolveTargetSymbol({
+            name: fact.typeName,
+            filePath: fact.filePath,
+            scopeId: fact.filePath,
+            sourceKind: BindingSourceKind.ImportedType,
+            location: fact.location,
+            targetName: fact.typeName,
+            targetSymbolId: undefined,
+            targetFilePath: undefined,
+            metadata: undefined,
+          })
+          if (targetSymbol === undefined) {
+            principalResolutionSteps.push({
+              fromId: fact.symbolId,
+              toId: fact.typeName,
+              kind: RETURN_INFERENCE_REASONS.PrincipalAmbiguous,
+            })
+            continue
+          }
+          const targetLogicalId = logicalIdBySymbolId.get(targetSymbol.id)
+          if (targetLogicalId === undefined) continue
+          resolvedPrincipalBySymbolId.set(fact.symbolId, {
+            logicalId: targetLogicalId,
+            requiresUnwrap: fact.requiresUnwrap,
+          })
+          principalResolutionSteps.push({
+            fromId: fact.symbolId,
+            toId: targetLogicalId,
+            kind: RETURN_INFERENCE_REASONS.PrincipalResolved,
+          })
+        }
+      }
+
+      // Derive logical return principal per LogicalSymbol using DeclarationOccurrence.form
+      const logicalReturnPrincipalByLogicalId = new Map<string, LogicalReturnPrincipalInfo>()
+      for (const [logicalId, decls] of declarationsByLogicalId) {
+        const signatureDecls = decls.filter(
+          (d) => (d.form ?? d.occurrenceForm) === DeclarationOccurrenceForm.Signature,
+        )
+        const governing = signatureDecls.length > 0 ? signatureDecls : decls
+        const principals = new Map<string, boolean>()
+        for (const decl of governing) {
+          const resolved = resolvedPrincipalBySymbolId.get(decl.symbolId)
+          if (resolved === undefined) continue
+          const prevUnwrap = principals.get(resolved.logicalId) ?? false
+          principals.set(resolved.logicalId, prevUnwrap || resolved.requiresUnwrap)
+        }
+        if (principals.size === 1) {
+          const [principalLogicalId, requiresUnwrap] = [...principals.entries()][0]!
+          logicalReturnPrincipalByLogicalId.set(logicalId, {
+            principalLogicalId,
+            requiresUnwrap,
+          })
+        } else if (principals.size > 1) {
+          logicalReturnPrincipalByLogicalId.set(logicalId, {
+            requiresUnwrap: false,
+            rejectionReason: RETURN_INFERENCE_REASONS.OverloadReturnMismatch,
+          })
+        }
+      }
+
+      // Build owner-based member lookup (`ownerLogicalId -> memberName -> SymbolNode[]`)
+      const membersByOwnerLogicalId = new Map<string, Map<string, SymbolNode[]>>()
+      for (const logical of session.getLogicalSymbols()) {
+        if (logical.ownerId === undefined) continue
+        const primaryId = session.getPrimaryDeclarationSymbolId(logical.id)
+        if (primaryId === undefined) continue
+        const sym = session.findSymbolById(primaryId)
+        if (sym === undefined) continue
+        let byName = membersByOwnerLogicalId.get(logical.ownerId)
+        if (byName === undefined) {
+          byName = new Map()
+          membersByOwnerLogicalId.set(logical.ownerId, byName)
+        }
+        const list = byName.get(logical.name) ?? []
+        if (!list.some((existing) => existing.id === sym.id)) {
+          list.push(sym)
+        }
+        byName.set(logical.name, list)
+      }
+
+      const returnPrincipalContext: ReturnPrincipalResolutionContext = {
+        getLogicalReturnPrincipal: (calleeSymbolId) => {
+          const logicalId = logicalIdBySymbolId.get(calleeSymbolId)
+          if (logicalId !== undefined) {
+            return logicalReturnPrincipalByLogicalId.get(logicalId)
+          }
+          const direct = resolvedPrincipalBySymbolId.get(calleeSymbolId)
+          if (direct !== undefined) {
+            return {
+              principalLogicalId: direct.logicalId,
+              requiresUnwrap: direct.requiresUnwrap,
+            }
+          }
+          return undefined
+        },
+        getMembersByOwnerLogicalId: (ownerLogicalId, memberName) =>
+          membersByOwnerLogicalId.get(ownerLogicalId)?.get(memberName) ?? [],
+        getPrimarySymbolByLogicalId: (logicalId) => {
+          const primaryId = session.getPrimaryDeclarationSymbolId(logicalId)
+          return primaryId === undefined ? undefined : session.findSymbolById(primaryId)
+        },
+        onResolutionStep: (step) => {
+          principalResolutionSteps.push(step)
+        },
+      }
+
+      // 2.3 Build relations chunk-by-chunk with return-driven typing context
+      for (const [chunkIndex, chunk] of chunks.entries()) {
+        const chunkRelations: Relation[] = []
+
         for (const [prefixedPath] of chunk) {
           relationsProcessed++
           if (relationsProcessed % 50 === 0 || relationsProcessed === 1) {
@@ -1678,7 +1837,7 @@ export class IndexCodeGraph {
             const analysis = session.getAnalysis(prefixedPath)
             if (!analysis) continue
 
-            const resolvedImports = resolvedImportsMap.get(prefixedPath)
+            const resolvedImports = resolvedImportsByFile.get(prefixedPath)
             if (!resolvedImports) continue
 
             const dependencyStart = performance.now()
@@ -1691,6 +1850,7 @@ export class IndexCodeGraph {
               environment: scopedEnvironment,
               analysis,
               symbolLookup,
+              returnPrincipalContext,
             })
             phaseMetrics.dependencyFacts.durationMs += performance.now() - dependencyStart
             phaseMetrics.dependencyFacts.count += resolvedDependencies.length
@@ -1749,6 +1909,9 @@ export class IndexCodeGraph {
         writeStageChunk(stageDir, stageFile, { relations: uniqueRelations })
         pass2ChunkFiles.push(stageFile)
         stagedRelationCount += uniqueRelations.length
+      }
+      if (principalResolutionSteps.length > 0) {
+        session.addReferenceFacts({ publicBindings: [], steps: principalResolutionSteps })
       }
       Logger.debug(
         `[IndexCodeGraph] Code Indexing Phase 2 (resolve/build) completed in ${Math.round(performance.now() - pass2Start)}ms`,
@@ -2163,9 +2326,15 @@ export class IndexCodeGraph {
         ),
         publicBindings,
         localBindings,
-        steps: session
-          .getResolutionSteps()
-          .filter((step) => knownReferenceIds.has(step.fromId) && knownReferenceIds.has(step.toId)),
+        steps: session.getResolutionSteps().filter((step) => {
+          // Keep file-mappable fromIds (logical/public/local ids, physical symbols, or file paths).
+          // toId may be a logical id, physical symbol id, or unresolved type name for rejection reasons.
+          return (
+            knownReferenceIds.has(step.fromId) ||
+            session.findSymbolById(step.fromId) !== undefined ||
+            session.getAllFilePaths().has(step.fromId)
+          )
+        }),
         coverage: [...allDiscoveredPaths, ...sizeSkipped.keys()].map(
           (filePath): IndexCoverage =>
             coverageByFilePath.get(filePath) ?? {
@@ -2212,7 +2381,16 @@ export class IndexCodeGraph {
           const staged = readFilesAndSymbolsStageChunk(stageDir, chunkFile)
           await writeSession.writeFiles(staged.files)
           await writeSession.writeDocuments(staged.documents)
-          await writeSession.writeSymbols(staged.symbols)
+          const enrichedSymbols = staged.symbols.map((sym) => {
+            const principal = resolvedPrincipalBySymbolId.get(sym.id)
+            if (principal === undefined) return sym
+            return {
+              ...sym,
+              returnPrincipalLogicalId: principal.logicalId,
+              returnPrincipalRequiresUnwrap: principal.requiresUnwrap,
+            }
+          })
+          await writeSession.writeSymbols(enrichedSymbols)
         }
         await writeSession.writeSpecs(allSpecs)
         for (const chunkFile of pass2ChunkFiles) {
@@ -2387,10 +2565,13 @@ export class IndexCodeGraph {
     const localOwnerById = new Map(
       facts.localBindings.map((binding) => [binding.id, binding.filePath]),
     )
+    const declarationFileBySymbolId = new Map<string, string>()
     const declarationIdsByFile = new Map<string, Set<string>>()
     for (const item of facts.declarations) {
+      declarationFileBySymbolId.set(item.declaration.symbolId, item.declaration.location.filePath)
       const ids = declarationIdsByFile.get(item.declaration.location.filePath) ?? new Set<string>()
       ids.add(item.logicalSymbolId)
+      ids.add(item.declaration.symbolId)
       declarationIdsByFile.set(item.declaration.location.filePath, ids)
     }
     const bindingIdsByFile = new Map<string, Set<string>>()
@@ -2424,7 +2605,10 @@ export class IndexCodeGraph {
           if (changedReferenceIds.has(sourceId)) continue
           changedReferenceIds.add(sourceId)
           referenceQueue.push(sourceId)
-          const owner = publicOwnerById.get(sourceId) ?? localOwnerById.get(sourceId)
+          const owner =
+            publicOwnerById.get(sourceId) ??
+            localOwnerById.get(sourceId) ??
+            declarationFileBySymbolId.get(sourceId)
           if (owner !== undefined) next.add(owner)
         }
       }

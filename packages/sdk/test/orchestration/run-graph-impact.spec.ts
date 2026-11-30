@@ -1203,4 +1203,239 @@ describe('runGraphImpact', () => {
       }),
     ).rejects.toThrow(GraphSelectorError)
   })
+
+  describe('symbol contracts', () => {
+    const CONTRACT_FIELDS = [
+      'declarationText',
+      'returnTypeText',
+      'returnTypeSupplement',
+      'throwsText',
+      'throwsSupplement',
+      'returnPrincipalLogicalId',
+      'returnPrincipalRequiresUnwrap',
+    ] as const
+
+    const contractFields = {
+      declarationText: 'function login()',
+      returnTypeText: 'User',
+      returnTypeSupplement: 'User',
+      throwsText: 'AuthError',
+      throwsSupplement: 'AuthError',
+      returnPrincipalLogicalId: 'logical:User',
+      returnPrincipalRequiresUnwrap: false,
+    }
+
+    function assertNoContractLeak(value: unknown): void {
+      expect(value).toBeTypeOf('object')
+      expect(value).not.toBeNull()
+      for (const field of CONTRACT_FIELDS) {
+        expect(value as object).not.toHaveProperty(field)
+      }
+    }
+
+    it('omits all seven contract fields across ambiguous, physical-only, and resolved slots', async () => {
+      const ambiguousProvider = createMockGraphProvider({
+        resolveSymbolSelector: vi.fn().mockResolvedValue({
+          status: 'ambiguous',
+          totalCandidates: 1,
+          candidates: [{ symbolId: 'core:src/auth.ts:function:login:10:0' }],
+        }),
+        getSymbolsByIds: vi.fn().mockResolvedValue([
+          {
+            id: 'core:src/auth.ts:function:login:10:0',
+            name: 'login',
+            kind: SymbolKind.Function,
+            filePath: 'core:src/auth.ts',
+            projectRelativePath: 'packages/core/src/auth.ts',
+            line: 10,
+            column: 0,
+            endLine: 20,
+            endColumn: 1,
+            selectionRange: {
+              startLine: 10,
+              startColumn: 0,
+              endLine: 10,
+              endColumn: 5,
+            },
+            parentId: undefined,
+            comment: 'Authenticate the caller.',
+            ...contractFields,
+          },
+        ]),
+      })
+
+      const ambiguousCtx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => ambiguousProvider,
+      }
+
+      const ambiguous = await runGraphImpact(ambiguousCtx, {
+        symbol: 'login',
+        provider: ambiguousProvider,
+      })
+      expect(ambiguous.kind).toBe('symbol')
+      if (ambiguous.kind === 'symbol' && ambiguous.status === 'ambiguous') {
+        expect(ambiguous.candidates[0]!.symbol.comment).toBe('Authenticate the caller.')
+        assertNoContractLeak(ambiguous.candidates[0]!.symbol)
+      }
+
+      const physicalDecl = {
+        id: 'cli:src/main.ts:function:start:5:0',
+        name: 'start',
+        kind: SymbolKind.Function,
+        filePath: 'cli:src/main.ts',
+        projectRelativePath: 'packages/cli/src/main.ts',
+        line: 5,
+        column: 0,
+        endLine: 12,
+        endColumn: 1,
+        selectionRange: {
+          startLine: 5,
+          startColumn: 0,
+          endLine: 5,
+          endColumn: 5,
+        },
+        parentId: undefined,
+        comment: 'Boot the CLI process.',
+        ...contractFields,
+      }
+
+      const resolvedProvider = createMockGraphProvider({
+        resolveSymbolSelector: vi.fn().mockResolvedValue({
+          status: 'resolved',
+          kind: 'logical-target',
+          match: {
+            symbolId: 'core:src/auth.ts:function:login:10:0',
+            logicalId: 'core:auth:login',
+          },
+          target: {
+            kind: 'logical-target',
+            logicalSymbol: {
+              id: 'core:auth:login',
+              workspace: 'core',
+              surface: 'core:src/auth.ts',
+              name: 'login',
+              space: 'value',
+            },
+            declarations: [
+              {
+                symbolId: 'core:src/auth.ts:function:login:10:0',
+                location: {
+                  filePath: 'core:src/auth.ts',
+                  line: 10,
+                  column: 0,
+                  endLine: 20,
+                  endColumn: 1,
+                },
+                kind: SymbolKind.Function,
+                form: 'definition' as any,
+                logicalId: 'core:auth:login',
+              },
+            ],
+            path: [],
+          },
+        }),
+        getSymbol: vi.fn().mockResolvedValue({
+          id: 'core:src/auth.ts:function:login:10:0',
+          name: 'login',
+          kind: SymbolKind.Function,
+          filePath: 'core:src/auth.ts',
+          projectRelativePath: 'packages/core/src/auth.ts',
+          line: 10,
+          column: 0,
+          comment: 'Authenticate the caller.',
+          ...contractFields,
+        }),
+        analyzeResolvedSymbolImpact: vi.fn().mockResolvedValue({
+          target: 'core:auth:login',
+          resolvedTarget: {
+            kind: 'logical-target',
+            logicalSymbol: {
+              id: 'core:auth:login',
+              workspace: 'core',
+              surface: 'core:src/auth.ts',
+              name: 'login',
+              space: 'value',
+            },
+            declarations: [
+              {
+                symbolId: 'core:src/auth.ts:function:login:10:0',
+                location: {
+                  filePath: 'core:src/auth.ts',
+                  line: 10,
+                  column: 0,
+                  endLine: 20,
+                  endColumn: 1,
+                },
+                kind: SymbolKind.Function,
+                form: 'definition' as any,
+                logicalId: 'core:auth:login',
+              },
+            ],
+            path: [],
+          },
+          semanticAffectedTargets: [
+            {
+              kind: 'physical-only',
+              declaration: physicalDecl,
+              depth: 1,
+              evidence: [],
+            },
+          ],
+          physicalEvidence: [],
+          riskLevel: 'LOW',
+          directDependents: 1,
+          indirectDependents: 0,
+          transitiveDependents: 0,
+          affectedFiles: ['cli:src/main.ts'],
+          affectedSymbols: [],
+          affectedSpecs: [],
+          affectedProcesses: [],
+          semanticCounts: {
+            directLogicalTargets: 0,
+            indirectLogicalTargets: 0,
+            transitiveLogicalTargets: 0,
+            physicalOnlyTargets: 1,
+            physicalDeclarationOccurrences: 1,
+          },
+          coveringSpecs: [],
+          omittedCounts: { tests: 0, ignored: 0 },
+        }),
+      })
+
+      const resolvedCtx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => resolvedProvider,
+      }
+
+      const resolved = await runGraphImpact(resolvedCtx, {
+        symbol: 'login',
+        provider: resolvedProvider,
+      })
+      expect(resolved.kind).toBe('symbol')
+      if (resolved.kind === 'symbol' && resolved.status === 'resolved') {
+        assertNoContractLeak(resolved.symbol)
+        const physicalOnly = resolved.semanticAffectedTargets.find(
+          (t) => t.kind === 'physical-only',
+        )
+        expect(physicalOnly).toBeDefined()
+        if (physicalOnly?.kind === 'physical-only') {
+          expect(physicalOnly.declaration.comment).toBe('Boot the CLI process.')
+          assertNoContractLeak(physicalOnly.declaration)
+        }
+      }
+    })
+  })
 })

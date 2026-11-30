@@ -71,3 +71,12 @@
 - **WHEN** `runGraphSearch` completes
 - **THEN** the returned object contains structured data arrays and counts
 - **AND** contains no ANSI escape codes, terminal formatting, or CLI presentation strings
+
+### Requirement: Explicit symbol summary with declarationText
+
+#### Scenario: Search hit exposes flat declarationText without leaking other contract fields
+
+- **GIVEN** a stored symbol with `declarationText`, `returnTypeText`, `throwsText`, and `returnPrincipalLogicalId`
+- **WHEN** `runGraphSearch` returns a hit for that symbol
+- **THEN** the projected hit includes `declarationText` and cleaned `comment`
+- **AND** `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, and `returnPrincipalRequiresUnwrap` are absent from the projected hit

@@ -33,7 +33,17 @@ import { type IndexSession } from '../../domain/value-objects/index-session.js'
 import { type ImportDeclaration } from '../../domain/value-objects/import-declaration.js'
 import { ImportDeclarationKind } from '../../domain/value-objects/import-declaration-kind.js'
 import { BindingSourceKind, type BindingFact } from '../../domain/value-objects/binding-fact.js'
-import { CallForm, type CallFact } from '../../domain/value-objects/call-fact.js'
+import {
+  CallForm,
+  type CallFact,
+  type ReturnPrincipalReferenceFact,
+} from '../../domain/value-objects/call-fact.js'
+import {
+  cleanCommentText,
+  extractFileDescription,
+  normalizeContractText,
+  type HeaderCommentBlock,
+} from './comment-and-doc-helpers.js'
 import {
   QualifiedReferenceKind,
   type QualifiedReferenceFact,
@@ -267,6 +277,189 @@ function goDirectIdentifiers(node: SgNode): string[] {
 }
 
 /**
+ * Peels `parenthesized_expression` wrappers until a `call_expression` is found.
+ * @param node - Expression node that may be parenthesized.
+ * @returns The underlying call_expression, or undefined.
+ */
+function unwrapGoCallExpression(node: SgNode): SgNode | undefined {
+  let current: SgNode = node
+  for (;;) {
+    const kind = nodeKind(current)
+    if (kind === 'call_expression') return current
+    if (kind !== 'parenthesized_expression') return undefined
+    const inner = current.children().find((child) => child.isNamed())
+    if (inner === undefined) return undefined
+    current = inner
+  }
+}
+
+/**
+ * Returns the first non-blank direct identifier under an expression_list or var_spec.
+ * @param node - Left-hand expression_list or var_spec.
+ * @returns First eligible binding name, or undefined.
+ */
+function firstEligibleGoBindingName(node: SgNode): string | undefined {
+  for (const child of node.children()) {
+    if (nodeKind(child) !== 'identifier') continue
+    const text = child.text().trim()
+    if (text.length === 0 || text === '_') continue
+    return text
+  }
+  return undefined
+}
+
+/**
+ * Returns whether a node sits under a callable's `result` field (return position).
+ * @param node - AST node that may appear in a return type.
+ * @returns True when the node is in return position.
+ */
+function isUnderGoResultField(node: SgNode): boolean {
+  let current: SgNode | null = node
+  while (current !== null) {
+    const parent: SgNode | null = current.parent()
+    if (parent === null) return false
+    const parentKind = nodeKind(parent)
+    if (
+      parentKind === 'function_declaration' ||
+      parentKind === 'method_declaration' ||
+      parentKind === 'method_elem' ||
+      parentKind === 'func_type' ||
+      parentKind === 'func_literal'
+    ) {
+      const resultField = parent.field('result')
+      if (resultField === null) return false
+      const resultRange = resultField.range()
+      const nodeRange = node.range()
+      return (
+        nodeRange.start.index >= resultRange.start.index &&
+        nodeRange.end.index <= resultRange.end.index
+      )
+    }
+    if (parentKind === 'block') return false
+    current = parent
+  }
+  return false
+}
+
+/**
+ * Returns whether a `parameter_declaration` sits under a callable's `result` field.
+ * @param node - parameter_declaration AST node.
+ * @returns True when the node is in return position.
+ */
+function isGoResultParameter(node: SgNode): boolean {
+  return isUnderGoResultField(node)
+}
+
+/**
+ * Returns whether `name` is written again after `declNode` in the enclosing routine body or block.
+ * @param declNode - short_var_declaration or var_spec that introduced the binding.
+ * @param name - Binding name.
+ * @returns True when a later assignment, redeclaration, or inc/dec targets `name`.
+ */
+function isGoBindingReassigned(declNode: SgNode, name: string): boolean {
+  const declEnd = declNode.range().end.index
+  let current: SgNode | null = declNode.parent()
+  let searchRoot: SgNode | null = null
+  while (current !== null) {
+    const kind = nodeKind(current)
+    if (GO_ROUTINE_SCOPE_KINDS.has(kind)) {
+      searchRoot = current.field('body')
+      break
+    }
+    if (kind === 'block') {
+      searchRoot = current
+      break
+    }
+    current = current.parent()
+  }
+  if (searchRoot === null) return true
+
+  const leftMentionsName = (left: SgNode | null): boolean => {
+    if (left === null) return false
+    if (nodeKind(left) === 'identifier') return left.text().trim() === name
+    for (const child of left.children()) {
+      if (nodeKind(child) === 'identifier' && child.text().trim() === name) return true
+    }
+    return false
+  }
+
+  const walk = (node: SgNode): boolean => {
+    if (node.id() === declNode.id()) return false
+    const start = node.range().start.index
+    if (start >= declEnd) {
+      const kind = nodeKind(node)
+      if (kind === 'assignment_statement' || kind === 'short_var_declaration') {
+        if (leftMentionsName(node.field('left'))) return true
+      } else if (kind === 'inc_statement' || kind === 'dec_statement') {
+        const operand = node.children().find((child) => child.isNamed())
+        if (
+          operand !== undefined &&
+          nodeKind(operand) === 'identifier' &&
+          operand.text().trim() === name
+        ) {
+          return true
+        }
+      }
+    }
+    for (const child of node.children()) {
+      if (walk(child)) return true
+    }
+    return false
+  }
+
+  return walk(searchRoot)
+}
+
+/**
+ * Resolves the local binding name initialized by a call when the call is the sole RHS of a
+ * never-reassigned `:=` short declaration or `var` spec (first non-`_` left name; e.g. `x` in
+ * `x, err := f()`).
+ * @param callNode - call_expression AST node.
+ * @returns Binding name, or undefined when the call does not initialize a stable local.
+ */
+function resolveGoAssignedBindingName(callNode: SgNode): string | undefined {
+  let expr: SgNode = callNode
+  let parent = expr.parent()
+  while (parent !== null && nodeKind(parent) === 'parenthesized_expression') {
+    expr = parent
+    parent = expr.parent()
+  }
+  if (parent === null || nodeKind(parent) !== 'expression_list') return undefined
+
+  const namedRhs = parent.children().filter((child) => child.isNamed())
+  if (namedRhs.length !== 1) return undefined
+  const unwrapped = unwrapGoCallExpression(namedRhs[0]!)
+  if (unwrapped === undefined || unwrapped.id() !== callNode.id()) return undefined
+  if (namedRhs[0]!.id() !== expr.id()) return undefined
+
+  const decl = parent.parent()
+  if (decl === null) return undefined
+  const declKind = nodeKind(decl)
+
+  if (declKind === 'short_var_declaration') {
+    const right = decl.field('right')
+    if (right === null || right.id() !== parent.id()) return undefined
+    const left = decl.field('left')
+    if (left === null) return undefined
+    const bindingName = firstEligibleGoBindingName(left)
+    if (bindingName === undefined) return undefined
+    if (isGoBindingReassigned(decl, bindingName)) return undefined
+    return bindingName
+  }
+
+  if (declKind === 'var_spec') {
+    const value = decl.field('value')
+    if (value === null || value.id() !== parent.id()) return undefined
+    const bindingName = firstEligibleGoBindingName(decl)
+    if (bindingName === undefined) return undefined
+    if (isGoBindingReassigned(decl, bindingName)) return undefined
+    return bindingName
+  }
+
+  return undefined
+}
+
+/**
  * Records names that become visible at `endIndex`.
  * @param names - Declared names.
  * @param endIndex - Exclusive end of the declaration.
@@ -404,16 +597,227 @@ function locationOf(node: SgNode, filePath: string): SourceLocation {
   }
 }
 
+/** Built-in Go types that are omitted as return principal types and return-type bindings. */
+const GO_NON_PRINCIPAL_TYPES: ReadonlySet<string> = new Set([
+  'error',
+  'any',
+  'comparable',
+  'bool',
+  'byte',
+  'rune',
+  'string',
+  'int',
+  'int8',
+  'int16',
+  'int32',
+  'int64',
+  'uint',
+  'uint8',
+  'uint16',
+  'uint32',
+  'uint64',
+  'uintptr',
+  'float32',
+  'float64',
+  'complex64',
+  'complex128',
+])
+
+const GO_LICENSE_MARKER_PATTERN =
+  /(?:SPDX-License-Identifier|^\s*Copyright\b|All rights reserved|Licensed under\b)/im
+
+const GO_BUILD_DIRECTIVE_PATTERN = /^(?:go:build|\+build)\b/i
+
 /**
- * Extracts the preceding comment text for a node, if any.
+ * Collects a contiguous comment block directly preceding a declaration node.
  * @param node - The AST node.
- * @returns The comment text, or undefined.
+ * @returns Raw combined comment block and 1-based line range, or undefined.
+ */
+function collectPrecedingCommentBlock(node: SgNode): HeaderCommentBlock | undefined {
+  const prev = node.prev()
+  if (prev === null || nodeKind(prev) !== 'comment') return undefined
+  const nodeStartLine = node.range().start.line
+  const prevEndLine = prev.range().end.line
+  if (prevEndLine + 1 < nodeStartLine) return undefined
+
+  const prevText = prev.text()
+  if (!prevText.trimStart().startsWith('//')) {
+    return {
+      text: prevText,
+      startLine: prev.range().start.line + 1,
+      endLine: prevEndLine + 1,
+    }
+  }
+
+  const lines: string[] = [prevText]
+  let current: SgNode = prev
+  while (true) {
+    const earlier = current.prev()
+    if (earlier === null || nodeKind(earlier) !== 'comment') break
+    const earlierText = earlier.text()
+    if (!earlierText.trimStart().startsWith('//')) break
+    if (earlier.range().end.line + 1 !== current.range().start.line) break
+    lines.unshift(earlierText)
+    current = earlier
+  }
+
+  return {
+    text: lines.join('\n'),
+    startLine: current.range().start.line + 1,
+    endLine: prevEndLine + 1,
+  }
+}
+
+/**
+ * Extracts and cleans the preceding comment text for a node, if any.
+ * @param node - The AST node.
+ * @returns The cleaned comment text, or undefined.
  */
 function extractComment(node: SgNode): string | undefined {
-  const prev = node.prev()
-  if (prev && nodeKind(prev) === 'comment') {
-    return prev.text()
+  return cleanCommentText(collectPrecedingCommentBlock(node)?.text)
+}
+
+/**
+ * Extracts the file-level description for a Go source file from its package doc
+ * and leading header comment blocks.
+ * @param root - Parsed Go source_file root node.
+ * @returns Cleaned file description, or undefined.
+ */
+function extractGoFileDescription(root: SgNode): string | undefined {
+  const headerBlocks: HeaderCommentBlock[] = []
+  let firstNonComment: SgNode | undefined
+
+  for (const child of root.children()) {
+    if (nodeKind(child) === 'comment') {
+      const text = child.text()
+      const startLine = child.range().start.line + 1
+      const endLine = child.range().end.line + 1
+      const isLineComment = text.trimStart().startsWith('//')
+      const last = headerBlocks.at(-1)
+      if (
+        isLineComment &&
+        last !== undefined &&
+        last.text.trimStart().startsWith('//') &&
+        last.endLine + 1 === startLine
+      ) {
+        headerBlocks[headerBlocks.length - 1] = {
+          text: `${last.text}\n${text}`,
+          startLine: last.startLine,
+          endLine,
+        }
+      } else {
+        headerBlocks.push({ text, startLine, endLine })
+      }
+      continue
+    }
+    if (child.isNamed()) {
+      firstNonComment = child
+      break
+    }
   }
+
+  const firstDeclarationLine =
+    firstNonComment !== undefined ? firstNonComment.range().start.line + 1 : undefined
+
+  let moduleDoc: string | undefined
+  if (firstNonComment !== undefined && nodeKind(firstNonComment) === 'package_clause') {
+    const lastBlock = headerBlocks.at(-1)
+    if (
+      lastBlock !== undefined &&
+      firstDeclarationLine !== undefined &&
+      lastBlock.endLine + 1 >= firstDeclarationLine
+    ) {
+      const cleaned = cleanCommentText(lastBlock.text)
+      if (
+        cleaned !== undefined &&
+        !GO_LICENSE_MARKER_PATTERN.test(cleaned) &&
+        !GO_BUILD_DIRECTIVE_PATTERN.test(cleaned)
+      ) {
+        moduleDoc = lastBlock.text
+      }
+    }
+  }
+
+  return extractFileDescription({
+    moduleDoc,
+    headerBlocks,
+    firstDeclarationLine,
+  })
+}
+
+/**
+ * Extracts the normalized native header text for a Go function or method declaration
+ * (excluding its `{ ... }` body).
+ * @param node - Function or method declaration AST node.
+ * @returns Normalized declaration header, or undefined.
+ */
+function extractGoCallableHeader(node: SgNode): string | undefined {
+  const body = node.field('body')
+  const raw =
+    body !== null
+      ? node.text().slice(0, Math.max(0, body.range().start.index - node.range().start.index))
+      : node.text()
+  return normalizeContractText(raw)
+}
+
+/**
+ * Extracts the unwrapped principal return type from a Go callable's `result` AST node.
+ * Selects the first non-`error` result, strips leading `*` pointer prefixes, and omits
+ * `error`, `any`, `interface{}`, primitive types, and composite/container types.
+ * @param resultNode - The `result` field AST node of a function, method, or interface method.
+ * @returns Principal type name, optional package qualifier, and source AST node, or undefined.
+ */
+function extractGoReturnPrincipal(resultNode: SgNode | null):
+  | {
+      readonly typeName: string
+      readonly qualifier?: string
+      readonly node: SgNode
+    }
+  | undefined {
+  if (resultNode === null) return undefined
+
+  let candidateType: SgNode | undefined
+  if (nodeKind(resultNode) === 'parameter_list') {
+    for (const child of resultNode.children()) {
+      if (nodeKind(child) !== 'parameter_declaration') continue
+      const typeNode = child.field('type')
+      if (typeNode === null) continue
+      if (typeNode.text().trim() === 'error') continue
+      candidateType = typeNode
+      break
+    }
+  } else if (resultNode.text().trim() !== 'error') {
+    candidateType = resultNode
+  }
+
+  if (candidateType === undefined) return undefined
+
+  let current: SgNode = candidateType
+  while (nodeKind(current) === 'pointer_type' || nodeKind(current) === 'parenthesized_type') {
+    const inner = current.children().find((child) => child.isNamed())
+    if (inner === undefined) return undefined
+    current = inner
+  }
+
+  if (nodeKind(current) === 'generic_type') {
+    const base = current.field('type')
+    if (base === null) return undefined
+    current = base
+  }
+
+  const kind = nodeKind(current)
+  if (kind === 'type_identifier') {
+    const typeName = current.text().trim()
+    if (typeName.length === 0 || GO_NON_PRINCIPAL_TYPES.has(typeName)) return undefined
+    return { typeName, node: current }
+  }
+  if (kind === 'qualified_type') {
+    const qualifier = current.field('package')?.text().trim()
+    const typeName = current.field('name')?.text().trim()
+    if (!qualifier || !typeName || GO_NON_PRINCIPAL_TYPES.has(typeName)) return undefined
+    return { typeName, qualifier, node: current }
+  }
+
   return undefined
 }
 
@@ -591,6 +995,8 @@ interface GoParserState {
   readonly packageName?: string
   /** Import specs that wrote an alias other than `_` or `.`. */
   readonly explicitAliases?: readonly { readonly specifier: string; readonly alias: string }[]
+  /** QualifiedReferenceFact keys in return positions, skipped for direct USES_TYPE emission. */
+  readonly returnTypeQualifiedKeys?: readonly string[]
 }
 
 /** Namespace name bound by one resolved Go package import. */
@@ -823,8 +1229,27 @@ export class GoLanguageAdapter implements LanguageAdapter {
     // Register the parsed root in the session's parser resource scope for epoch lifecycle management.
     context.session.parserResources.register(sgRoot)
     const root = sgRoot.root()
+    const fileDescription = extractGoFileDescription(root)
     const symbols: SymbolNode[] = []
+    const returnPrincipalFacts: ReturnPrincipalReferenceFact[] = []
     const seenSymbol = new Set<string>()
+
+    const recordReturnPrincipal = (
+      symbol: SymbolNode | undefined,
+      resultNode: SgNode | null,
+    ): void => {
+      if (symbol === undefined) return
+      const principal = extractGoReturnPrincipal(resultNode)
+      if (principal === undefined) return
+      returnPrincipalFacts.push({
+        symbolId: symbol.id,
+        filePath,
+        typeName: principal.typeName,
+        ...(principal.qualifier !== undefined ? { qualifier: principal.qualifier } : {}),
+        requiresUnwrap: false,
+        location: locationOf(principal.node, filePath),
+      })
+    }
 
     const addSymbol = (
       name: string,
@@ -832,12 +1257,14 @@ export class GoLanguageAdapter implements LanguageAdapter {
       node: SgNode,
       selectionNode: SgNode | null | undefined,
       comment: string | undefined,
-    ): void => {
-      if (!selectionNode) return
+      declarationText?: string,
+      returnTypeText?: string,
+    ): SymbolNode | undefined => {
+      if (!selectionNode) return undefined
       const line = node.range().start.line + 1
       const col = node.range().start.column
       const key = `${kind}:${name}:${line}:${col}`
-      if (seenSymbol.has(key)) return
+      if (seenSymbol.has(key)) return undefined
       try {
         const symbol = createSymbolNode({
           name,
@@ -853,12 +1280,16 @@ export class GoLanguageAdapter implements LanguageAdapter {
             endLine: selectionNode.range().end.line + 1,
             endColumn: selectionNode.range().end.column,
           },
-          comment,
+          comment: cleanCommentText(comment),
+          ...(declarationText !== undefined ? { declarationText } : {}),
+          ...(returnTypeText !== undefined ? { returnTypeText } : {}),
         })
         seenSymbol.add(key)
         symbols.push(symbol)
+        return symbol
       } catch (error) {
         if (!(error instanceof RangeError)) throw error
+        return undefined
       }
     }
 
@@ -868,18 +1299,40 @@ export class GoLanguageAdapter implements LanguageAdapter {
       switch (kind) {
         case 'function_declaration': {
           const name = child.field('name')?.text()
-          if (name)
-            addSymbol(name, SymbolKind.Function, child, child.field('name'), extractComment(child))
+          if (name) {
+            const resultNode = child.field('result')
+            const symbol = addSymbol(
+              name,
+              SymbolKind.Function,
+              child,
+              child.field('name'),
+              extractComment(child),
+              extractGoCallableHeader(child),
+              normalizeContractText(resultNode?.text()),
+            )
+            recordReturnPrincipal(symbol, resultNode)
+          }
           break
         }
         case 'method_declaration': {
           const name = child.field('name')?.text()
-          if (name)
-            addSymbol(name, SymbolKind.Method, child, child.field('name'), extractComment(child))
+          if (name) {
+            const resultNode = child.field('result')
+            const symbol = addSymbol(
+              name,
+              SymbolKind.Method,
+              child,
+              child.field('name'),
+              extractComment(child),
+              extractGoCallableHeader(child),
+              normalizeContractText(resultNode?.text()),
+            )
+            recordReturnPrincipal(symbol, resultNode)
+          }
           break
         }
         case 'type_declaration': {
-          this.extractTypeDeclaration(child, filePath, addSymbol)
+          this.extractTypeDeclaration(child, filePath, addSymbol, recordReturnPrincipal)
           break
         }
         case 'var_declaration': {
@@ -927,13 +1380,8 @@ export class GoLanguageAdapter implements LanguageAdapter {
       { callableKinds: GO_TYPE_CONTAINER_KINDS },
       observer,
     )
-    const qualifiedReferenceFacts = this.extractQualifiedReferences(
-      root,
-      filePath,
-      symbols,
-      lexicalIndex,
-      typeContainment,
-    )
+    const { facts: qualifiedReferenceFacts, returnTypeQualifiedKeys } =
+      this.extractQualifiedReferences(root, filePath, symbols, lexicalIndex, typeContainment)
 
     const typeInfos = this.collectTypeInfo(root, filePath, symbols, declarationIndex, observer)
     const receiverFacts = this.collectMethodReceivers(
@@ -984,10 +1432,12 @@ export class GoLanguageAdapter implements LanguageAdapter {
     }
     return {
       language: 'go',
+      ...(fileDescription !== undefined ? { fileDescription } : {}),
       symbols: withEnclosingTypeParents(withOwnerParents(symbols, ownerByMemberId)),
       imports,
       bindingFacts,
       callFacts,
+      returnPrincipalFacts,
       qualifiedReferenceFacts,
       referenceFacts,
       parserState: {
@@ -998,6 +1448,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
         interfaceMethods,
         ...(packageName !== undefined ? { packageName } : {}),
         explicitAliases,
+        ...(returnTypeQualifiedKeys.length > 0 ? { returnTypeQualifiedKeys } : {}),
       },
     }
   }
@@ -1388,15 +1839,20 @@ export class GoLanguageAdapter implements LanguageAdapter {
     relations: Relation[],
     seen: Set<string>,
   ): void {
+    const state = analysis.parserState as GoParserState | undefined
+    const returnTypeKeys = new Set(state?.returnTypeQualifiedKeys ?? [])
     for (const fact of analysis.qualifiedReferenceFacts ?? []) {
-      const target = context.resolvedImports.qualifiedTargets?.get(qualifiedReferenceKey(fact))
+      const factKey = qualifiedReferenceKey(fact)
+      const target = context.resolvedImports.qualifiedTargets?.get(factKey)
       if (target === undefined || fact.sourceSymbolId === undefined) continue
       const type =
         fact.kind === QualifiedReferenceKind.Call
           ? RelationType.Calls
           : fact.kind === QualifiedReferenceKind.Construct
             ? RelationType.Constructs
-            : RelationType.UsesType
+            : returnTypeKeys.has(factKey)
+              ? RelationType.Returns
+              : RelationType.UsesType
       const key = `${fact.sourceSymbolId}:${type}:${target}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -1494,7 +1950,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
    * @param _symbols - Declarations extracted from the file.
    * @param lexicals - Lexical binding index for shadow checks.
    * @param typeContainers - Innermost declaration containment for every qualified fact.
-   * @returns Facts ordered by source position.
+   * @returns Facts ordered by source position, plus keys of return-position type facts.
    */
   private extractQualifiedReferences(
     root: SgNode,
@@ -1502,8 +1958,12 @@ export class GoLanguageAdapter implements LanguageAdapter {
     _symbols: readonly SymbolNode[],
     lexicals: GoLexicalBindingIndex,
     typeContainers: CallableContainmentIndex,
-  ): QualifiedReferenceFact[] {
+  ): {
+    readonly facts: QualifiedReferenceFact[]
+    readonly returnTypeQualifiedKeys: readonly string[]
+  } {
     const facts: QualifiedReferenceFact[] = []
+    const returnTypeQualifiedKeys: string[] = []
     const consumed = new Set<number>()
     const visit = (node: SgNode): void => {
       const kind = nodeKind(node)
@@ -1565,16 +2025,18 @@ export class GoLanguageAdapter implements LanguageAdapter {
           name.length > 0 &&
           !isGoShadowedByEnclosingScope(node, qualifier, lexicals)
         ) {
-          facts.push(
-            this.qualifiedFact(
-              filePath,
-              qualifier,
-              name,
-              QualifiedReferenceKind.Type,
-              node,
-              typeContainers,
-            ),
+          const fact = this.qualifiedFact(
+            filePath,
+            qualifier,
+            name,
+            QualifiedReferenceKind.Type,
+            node,
+            typeContainers,
           )
+          facts.push(fact)
+          if (isUnderGoResultField(node)) {
+            returnTypeQualifiedKeys.push(qualifiedReferenceKey(fact))
+          }
         }
       }
       for (const child of node.children()) visit(child)
@@ -1584,7 +2046,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
       (left, right) =>
         left.location.line - right.location.line || left.location.column - right.location.column,
     )
-    return facts
+    return { facts, returnTypeQualifiedKeys }
   }
 
   /**
@@ -1981,38 +2443,62 @@ export class GoLanguageAdapter implements LanguageAdapter {
       return result
     }
 
+    const emitUppercaseTypeIds = (typeRoot: SgNode, sourceKind: BindingSourceKind): void => {
+      for (const typeId of findTypeIdentifiers(typeRoot)) {
+        const targetName = typeId.text()
+        if (/^[A-Z][A-Za-z0-9_]*$/.test(targetName)) {
+          addFact(targetName, sourceKind, targetName, typeId.range().start.index)
+        }
+      }
+    }
+
+    const emitParameterListBindings = (paramsNode: SgNode): void => {
+      const walkParams = (n: SgNode): void => {
+        if (nodeKind(n) === 'parameter_declaration') {
+          const typeNode = n.field('type')
+          if (typeNode) emitUppercaseTypeIds(typeNode, BindingSourceKind.Parameter)
+        }
+        for (const child of n.children()) walkParams(child)
+      }
+      walkParams(paramsNode)
+    }
+
+    const emitResultBindings = (resultNode: SgNode): void => {
+      emitUppercaseTypeIds(resultNode, BindingSourceKind.ReturnType)
+    }
+
     const walkBindings = (node: SgNode): void => {
       const kind = nodeKind(node)
+      if (
+        kind === 'function_declaration' ||
+        kind === 'method_declaration' ||
+        kind === 'method_elem' ||
+        kind === 'func_type' ||
+        kind === 'func_literal'
+      ) {
+        const params = node.field('parameters')
+        if (params !== null) emitParameterListBindings(params)
+        const result = node.field('result')
+        if (result !== null) emitResultBindings(result)
+        for (const child of node.children()) {
+          if (params !== null && child.id() === params.id()) continue
+          if (result !== null && child.id() === result.id()) continue
+          walkBindings(child)
+        }
+        return
+      }
+
       if (kind === 'parameter_declaration') {
         const typeNode = node.field('type')
         if (typeNode) {
-          for (const typeId of findTypeIdentifiers(typeNode)) {
-            const targetName = typeId.text()
-            if (/^[A-Z][A-Za-z0-9_]*$/.test(targetName)) {
-              addFact(
-                targetName,
-                BindingSourceKind.Parameter,
-                targetName,
-                typeId.range().start.index,
-              )
-            }
-          }
+          emitUppercaseTypeIds(
+            typeNode,
+            isGoResultParameter(node) ? BindingSourceKind.ReturnType : BindingSourceKind.Parameter,
+          )
         }
       } else if (kind === 'field_declaration') {
         const typeNode = node.field('type')
-        if (typeNode) {
-          for (const typeId of findTypeIdentifiers(typeNode)) {
-            const targetName = typeId.text()
-            if (/^[A-Z][A-Za-z0-9_]*$/.test(targetName)) {
-              addFact(
-                targetName,
-                BindingSourceKind.Property,
-                targetName,
-                typeId.range().start.index,
-              )
-            }
-          }
-        }
+        if (typeNode) emitUppercaseTypeIds(typeNode, BindingSourceKind.Property)
       } else if (kind === 'type_alias' || kind === 'type_spec') {
         const aliasName = node.field('name')?.text()
         const typeNode = node.field('type')
@@ -2031,6 +2517,16 @@ export class GoLanguageAdapter implements LanguageAdapter {
               }
             }
           }
+        }
+      } else if (kind === 'call_expression') {
+        const bindingName = resolveGoAssignedBindingName(node)
+        if (bindingName !== undefined) {
+          addFact(
+            bindingName,
+            BindingSourceKind.CallInitialized,
+            undefined,
+            node.range().start.index,
+          )
         }
       }
 
@@ -2074,6 +2570,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
       name: string,
       receiverName: string | undefined,
       index: number,
+      assignedBindingName?: string,
     ): void => {
       const location = locationFromIndex(filePath, content, index)
       const key = `${form}:${receiverName ?? ''}:${name}:${location.line}:${location.column}`
@@ -2090,6 +2587,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
         targetName: name,
         arity: undefined,
         location,
+        ...(assignedBindingName !== undefined ? { assignedBindingName } : {}),
         metadata: undefined,
       })
     }
@@ -2097,6 +2595,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
     const walkCalls = (node: SgNode): void => {
       const kind = nodeKind(node)
       if (kind === 'call_expression') {
+        const assignedBindingName = resolveGoAssignedBindingName(node)
         const fn = node.field('function')
         if (fn) {
           const fnKind = nodeKind(fn)
@@ -2106,7 +2605,13 @@ export class GoLanguageAdapter implements LanguageAdapter {
             const receiver = receiverNode?.text()
             const name = fieldNode?.text()
             if (name) {
-              addFact(CallForm.Static, name, receiver, node.range().start.index)
+              addFact(
+                CallForm.Static,
+                name,
+                receiver,
+                node.range().start.index,
+                assignedBindingName,
+              )
             }
           } else if (fnKind === 'identifier') {
             const name = fn.text()
@@ -2114,7 +2619,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
               !this.isExcludedFreeCall(name) &&
               !isGoShadowedByEnclosingScope(node, name, lexicals)
             ) {
-              addFact(CallForm.Free, name, undefined, node.range().start.index)
+              addFact(CallForm.Free, name, undefined, node.range().start.index, assignedBindingName)
             }
           }
         }
@@ -2201,6 +2706,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
    * @param node - The AST node to extract from.
    * @param filePath - The path of the Go file.
    * @param addSymbol - Callback to register a symbol.
+   * @param recordReturnPrincipal - Optional callback to record return principals for interface methods.
    */
   private extractTypeDeclaration(
     node: SgNode,
@@ -2211,7 +2717,10 @@ export class GoLanguageAdapter implements LanguageAdapter {
       node: SgNode,
       selectionNode: SgNode | null | undefined,
       comment: string | undefined,
-    ) => void,
+      declarationText?: string,
+      returnTypeText?: string,
+    ) => SymbolNode | undefined,
+    recordReturnPrincipal?: (symbol: SymbolNode | undefined, resultNode: SgNode | null) => void,
   ): void {
     for (const child of node.children()) {
       const childKind = nodeKind(child)
@@ -2269,13 +2778,17 @@ export class GoLanguageAdapter implements LanguageAdapter {
             const memberNameNode = member.field('name')
             const memberName = memberNameNode?.text()
             if (memberName) {
-              addSymbol(
+              const resultNode = member.field('result')
+              const symbol = addSymbol(
                 memberName,
                 SymbolKind.Method,
                 member,
                 memberNameNode,
                 extractComment(member),
+                extractGoCallableHeader(member),
+                normalizeContractText(resultNode?.text()),
               )
+              recordReturnPrincipal?.(symbol, resultNode)
             }
           }
         } else {

@@ -519,3 +519,24 @@
 - **WHEN** symbol impact is analysed with no dependents
 - **THEN** that spec appears in `coveringSpecs` at depth 0
 - **AND** its evidence names the target's contributing declarations
+
+### Requirement: Shared relation vocabulary and shape-member-to-container impact propagation
+
+#### Scenario: Impact recall is preserved after RETURNS and THROWS split
+
+- **GIVEN** symbol `loadChange` with a `RETURNS` edge to `Change` and symbol `validateChange` with a `THROWS` edge to `InvalidChangeError`
+- **WHEN** `analyzeImpact` runs in the `dependents` direction for `Change` and for `InvalidChangeError`
+- **THEN** `loadChange` is reported as a dependent of `Change`
+- **AND** `validateChange` is reported as a dependent of `InvalidChangeError`
+
+#### Scenario: Shape member propagates upward to container and declaration-merged siblings
+
+- **GIVEN** `SymbolNode.selectionRange` (`SymbolKind.Property`, `parentId = SymbolNode`) referencing `SourceRange`, and `SymbolNode` having dependents across files (including a declaration-merged sibling declaration)
+- **WHEN** `analyzeResolvedSymbolImpact` runs in the `dependents` direction for `SourceRange`
+- **THEN** impact reaches `SymbolNode.selectionRange` at depth 1, climbs to `SymbolNode` (and its logical sibling declarations) at depth 2, and reaches dependents of `SymbolNode` at depth 3
+
+#### Scenario: Implemented methods and routine-local variables do not propagate upward
+
+- **GIVEN** an implemented class method (`DeclarationOccurrenceForm.Definition`) and a routine-local variable (`SymbolKind.Variable`) that reference `HelperType`
+- **WHEN** `analyzeResolvedSymbolImpact` runs in the `dependents` direction for `HelperType`
+- **THEN** neither the implemented method nor the local variable causes impact to climb to its enclosing class or routine container

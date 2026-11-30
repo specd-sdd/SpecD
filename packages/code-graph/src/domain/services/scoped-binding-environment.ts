@@ -4,12 +4,19 @@ import {
   BindingScopeKind,
   BindingSourceKind,
 } from '../value-objects/binding-fact.js'
-import { CallForm, type CallFact, type ResolvedDependency } from '../value-objects/call-fact.js'
+import {
+  CallForm,
+  RETURN_INFERENCE_REASONS,
+  type CallFact,
+  type ResolvedDependency,
+  type ReturnInferenceReason,
+} from '../value-objects/call-fact.js'
 import { RelationType } from '../value-objects/relation-type.js'
 import { SymbolKind } from '../value-objects/symbol-kind.js'
 import { type SymbolNode } from '../value-objects/symbol-node.js'
 import { type SourceLocation } from '../value-objects/source-location.js'
 import { type FileAnalysis } from '../value-objects/file-analysis.js'
+import { type ResolutionStep } from '../value-objects/symbol-reference.js'
 import { splitWorkspaceIdentity } from './split-workspace-identity.js'
 
 /**
@@ -78,12 +85,36 @@ export interface ScopedBindingEnvironment {
 }
 
 /**
+ * Logical return-principal lookup outcome for a resolved callee symbol.
+ */
+export interface LogicalReturnPrincipalInfo {
+  readonly principalLogicalId?: string | undefined
+  readonly requiresUnwrap: boolean
+  readonly rejectionReason?: ReturnInferenceReason | undefined
+}
+
+/**
+ * Language-agnostic cross-file return-principal context supplied by the indexer during Pass 2.
+ */
+export interface ReturnPrincipalResolutionContext {
+  /** Looks up the derived logical return principal for a resolved callee physical symbol. */
+  getLogicalReturnPrincipal(calleeSymbolId: string): LogicalReturnPrincipalInfo | undefined
+  /** Looks up member symbols directly owned by a resolved principal logical symbol. */
+  getMembersByOwnerLogicalId(ownerLogicalId: string, memberName: string): readonly SymbolNode[]
+  /** Looks up a deterministic primary physical symbol for a logical symbol id (for THROWS edges). */
+  getPrimarySymbolByLogicalId(logicalId: string): SymbolNode | undefined
+  /** Optional callback to record accepted/rejected inference steps for incremental closure. */
+  onResolutionStep?(step: ResolutionStep): void
+}
+
+/**
  * Input for resolving binding and call facts into persisted dependency edges.
  */
 export interface ResolveDependencyFactsInput {
   readonly environment: ScopedBindingEnvironment
   readonly analysis: FileAnalysis
   readonly symbolLookup: SymbolLookup
+  readonly returnPrincipalContext?: ReturnPrincipalResolutionContext | undefined
 }
 
 /**
@@ -193,8 +224,11 @@ export function buildScopedBindingEnvironment(
   }
 }
 
+const MAX_RETURN_INFERENCE_DEPTH = 3
+
 /**
- * Resolves deterministic binding and call facts into dependency relations.
+ * Resolves deterministic binding, throw, and call facts into dependency relations,
+ * including bounded depth-3 return-driven local binding typing when context is supplied.
  * @param input - Facts and lookup dependencies needed for resolution.
  * @returns Resolved dependency edges in deterministic order.
  */
@@ -203,25 +237,229 @@ export function resolveDependencyFacts(
 ): readonly ResolvedDependency[] {
   const dependencies: ResolvedDependency[] = []
   const seen = new Set<string>()
+  const returnContext = input.returnPrincipalContext
 
+  // 1. Static type-use and return-position binding facts
   for (const fact of input.analysis.bindingFacts) {
     if (!isTypeUseSource(fact.sourceKind)) continue
     const sourceSymbol = findEnclosingSymbol(fact.filePath, fact.location, input.analysis.symbols)
     const targetSymbol = input.environment.resolveTargetSymbol(fact)
     if (sourceSymbol === undefined || targetSymbol === undefined) continue
+    const relationType =
+      fact.sourceKind === BindingSourceKind.ReturnType
+        ? RelationType.Returns
+        : RelationType.UsesType
     addDependency(dependencies, seen, {
       sourceSymbolId: sourceSymbol.id,
       targetSymbolId: targetSymbol.id,
-      relationType: RelationType.UsesType,
+      relationType,
       reason: `type binding:${fact.sourceKind}`,
       location: fact.location,
     })
   }
 
+  // 2. Adapter-emitted throw facts (header clause, own-body throw/raise, annotations, docs)
+  for (const throwFact of input.analysis.throwFacts ?? []) {
+    const syntheticBinding: BindingFact = {
+      name: throwFact.typeName,
+      filePath: throwFact.filePath,
+      scopeId: throwFact.filePath,
+      sourceKind: BindingSourceKind.ImportedType,
+      location: throwFact.location,
+      targetName: throwFact.typeName,
+      targetSymbolId: undefined,
+      targetFilePath: undefined,
+      metadata: undefined,
+    }
+    const targetSymbol = input.environment.resolveTargetSymbol(syntheticBinding)
+    if (targetSymbol === undefined) continue
+    addDependency(dependencies, seen, {
+      sourceSymbolId: throwFact.sourceSymbolId,
+      targetSymbolId: targetSymbol.id,
+      relationType: RelationType.Throws,
+      reason: `throw:${throwFact.source}`,
+      location: throwFact.location,
+    })
+  }
+
+  // 3. Calls + bounded depth-3 return-driven binding typing
+  const typedBindings = new Map<
+    string,
+    { readonly principalLogicalId: string; readonly depth: number }
+  >()
+  const bindingKey = (scopeId: string | undefined, name: string): string =>
+    `${scopeId ?? input.analysis.filePath}\0${name}`
+
+  const resolveCallWithTypedBindings = (
+    call: CallFact,
+  ): { readonly target: SymbolNode | undefined; readonly receiverDepth: number } => {
+    if (
+      returnContext !== undefined &&
+      call.form === CallForm.Member &&
+      call.receiverName !== undefined
+    ) {
+      const typed =
+        typedBindings.get(bindingKey(call.scopeId, call.receiverName)) ??
+        typedBindings.get(bindingKey(call.callerSymbolId, call.receiverName))
+      if (typed !== undefined) {
+        const members = returnContext.getMembersByOwnerLogicalId(
+          typed.principalLogicalId,
+          call.name,
+        )
+        if (members.length === 1) {
+          return { target: members[0], receiverDepth: typed.depth }
+        }
+        return { target: undefined, receiverDepth: typed.depth }
+      }
+    }
+    return {
+      target: resolveCallTarget(call, input.environment, input.symbolLookup),
+      receiverDepth: 0,
+    }
+  }
+
+  const resolvedCalls = new Map<CallFact, { target: SymbolNode; receiverDepth: number }>()
+  const recordedRejectionKeys = new Set<string>()
+  const emitStep = (step: ResolutionStep): void => {
+    if (returnContext?.onResolutionStep === undefined) return
+    const key = `${step.fromId}\0${step.toId}\0${step.kind}`
+    if (recordedRejectionKeys.has(key)) return
+    recordedRejectionKeys.add(key)
+    returnContext.onResolutionStep(step)
+  }
+
+  const maxRounds = returnContext !== undefined ? MAX_RETURN_INFERENCE_DEPTH + 1 : 1
+  for (let round = 0; round < maxRounds; round++) {
+    let progressed = false
+    for (const call of input.analysis.callFacts) {
+      if (resolvedCalls.has(call)) continue
+      const { target, receiverDepth } = resolveCallWithTypedBindings(call)
+      if (target === undefined) continue
+
+      resolvedCalls.set(call, { target, receiverDepth })
+      progressed = true
+
+      if (returnContext !== undefined && call.assignedBindingName !== undefined) {
+        const stepFromId = call.assignedBindingId ?? call.callerSymbolId ?? call.filePath
+        const nextDepth = receiverDepth + 1
+        if (nextDepth > MAX_RETURN_INFERENCE_DEPTH) {
+          emitStep({
+            fromId: stepFromId,
+            toId: target.id,
+            kind: RETURN_INFERENCE_REASONS.DepthExceeded,
+          })
+          continue
+        }
+        const principalInfo = returnContext.getLogicalReturnPrincipal(target.id)
+        if (principalInfo === undefined) {
+          emitStep({
+            fromId: stepFromId,
+            toId: target.id,
+            kind: RETURN_INFERENCE_REASONS.ReturnTypeMissing,
+          })
+          continue
+        }
+        if (principalInfo.rejectionReason !== undefined) {
+          emitStep({
+            fromId: stepFromId,
+            toId: target.id,
+            kind: principalInfo.rejectionReason,
+          })
+          continue
+        }
+        if (principalInfo.requiresUnwrap && call.unwrappedAtCallSite !== true) {
+          emitStep({
+            fromId: stepFromId,
+            toId: target.id,
+            kind: RETURN_INFERENCE_REASONS.UnwrapRequiredMissing,
+          })
+          continue
+        }
+        if (principalInfo.principalLogicalId !== undefined) {
+          const scopeKey = bindingKey(call.scopeId, call.assignedBindingName)
+          if (!typedBindings.has(scopeKey)) {
+            typedBindings.set(scopeKey, {
+              principalLogicalId: principalInfo.principalLogicalId,
+              depth: nextDepth,
+            })
+            if (call.callerSymbolId !== undefined) {
+              typedBindings.set(bindingKey(call.callerSymbolId, call.assignedBindingName), {
+                principalLogicalId: principalInfo.principalLogicalId,
+                depth: nextDepth,
+              })
+            }
+            emitStep({
+              fromId: stepFromId,
+              toId: principalInfo.principalLogicalId,
+              kind: RETURN_INFERENCE_REASONS.PrincipalResolved,
+            })
+          }
+        }
+      }
+    }
+    if (!progressed) break
+  }
+
   for (const call of input.analysis.callFacts) {
     const sourceSymbol = findSymbolById(call.callerSymbolId, input.analysis.symbols)
-    const targetSymbol = resolveCallTarget(call, input.environment, input.symbolLookup)
-    if (sourceSymbol === undefined || targetSymbol === undefined) continue
+    const resolved = resolvedCalls.get(call)
+    if (sourceSymbol === undefined) continue
+    if (resolved === undefined) {
+      if (returnContext !== undefined && call.assignedBindingName !== undefined) {
+        emitStep({
+          fromId: call.assignedBindingId ?? call.callerSymbolId ?? call.filePath,
+          toId: call.targetName ?? call.name,
+          kind: RETURN_INFERENCE_REASONS.CalleeUnresolved,
+        })
+      }
+      continue
+    }
+
+    const targetSymbol = resolved.target
+    if (call.isDirectThrowOperand === true) {
+      if (call.form === CallForm.Constructor) {
+        // Direct throw construction: THROWS replaces CONSTRUCTS
+        addDependency(dependencies, seen, {
+          sourceSymbolId: sourceSymbol.id,
+          targetSymbolId: targetSymbol.id,
+          relationType: RelationType.Throws,
+          reason: `throw-construct:${call.form}`,
+          location: call.location,
+        })
+        continue
+      }
+      // Direct throw factory call (`throw factory()`): emit CALLS to factory AND THROWS to returned error type
+      addDependency(dependencies, seen, {
+        sourceSymbolId: sourceSymbol.id,
+        targetSymbolId: targetSymbol.id,
+        relationType: RelationType.Calls,
+        reason: `call:${call.form}`,
+        location: call.location,
+      })
+      if (returnContext !== undefined) {
+        const principalInfo = returnContext.getLogicalReturnPrincipal(targetSymbol.id)
+        if (
+          principalInfo?.principalLogicalId !== undefined &&
+          principalInfo.rejectionReason === undefined &&
+          (!principalInfo.requiresUnwrap || call.unwrappedAtCallSite === true)
+        ) {
+          const thrownTarget = returnContext.getPrimarySymbolByLogicalId(
+            principalInfo.principalLogicalId,
+          )
+          if (thrownTarget !== undefined) {
+            addDependency(dependencies, seen, {
+              sourceSymbolId: sourceSymbol.id,
+              targetSymbolId: thrownTarget.id,
+              relationType: RelationType.Throws,
+              reason: 'throw-factory:return-principal',
+              location: call.location,
+            })
+          }
+        }
+      }
+      continue
+    }
+
     const relationType =
       call.form === CallForm.Constructor ? RelationType.Constructs : RelationType.Calls
     addDependency(dependencies, seen, {
@@ -352,6 +590,10 @@ function lookupBindingFacts(
 
 /**
  * Selects facts only when same-scope candidates do not contain conflicting targets.
+ *
+ * Untyped call-initialized facts (no target name/id/path) are ignored when any typed
+ * candidate exists for the same name, so they do not poison ConstructorCall / Parameter /
+ * FrameworkManaged receiver resolution used for CALLS.
  * @param candidates - Same-scope binding fact candidates.
  * @returns Deterministic facts, undefined when lookup should continue, or empty array when ambiguous.
  */
@@ -360,8 +602,16 @@ function selectDeterministicFacts(
 ): readonly BindingFact[] | undefined {
   if (candidates.length === 0) return undefined
 
+  const hasTargetIdentity = (fact: BindingFact): boolean =>
+    fact.targetSymbolId !== undefined ||
+    fact.targetName !== undefined ||
+    fact.targetFilePath !== undefined
+
+  const typed = candidates.filter(hasTargetIdentity)
+  const pool = typed.length > 0 ? typed : candidates
+
   const byTarget = new Map<string, BindingFact>()
-  for (const candidate of candidates) {
+  for (const candidate of pool) {
     const key =
       candidate.targetSymbolId ??
       candidate.targetName ??
@@ -616,7 +866,9 @@ function resolveCallTarget(
   const bindingTarget = selectSingleSymbol(bindingTargets)
   if (bindingTarget !== undefined) return bindingTarget
 
-  return selectSingleSymbol(findSameFileDeclarations(call.filePath, targetName, symbolLookup))
+  return selectSingleSymbolOrSameFileOverloadPrimary(
+    findSameFileDeclarations(call.filePath, targetName, symbolLookup),
+  )
 }
 
 /**
@@ -627,4 +879,29 @@ function resolveCallTarget(
 function selectSingleSymbol(symbols: readonly SymbolNode[]): SymbolNode | undefined {
   const byId = new Map(symbols.map((symbol) => [symbol.id, symbol]))
   return byId.size === 1 ? [...byId.values()][0] : undefined
+}
+
+/**
+ * Selects a deterministic same-file overload primary when multiple same-name
+ * declarations share one file (signature rows + implementation body).
+ * Prefers the largest construct range (implementation), then stable id order.
+ * @param symbols - Candidate symbols.
+ * @returns Primary overload symbol, single deterministic symbol, or undefined.
+ */
+function selectSingleSymbolOrSameFileOverloadPrimary(
+  symbols: readonly SymbolNode[],
+): SymbolNode | undefined {
+  const single = selectSingleSymbol(symbols)
+  if (single !== undefined) return single
+  const list = [...new Map(symbols.map((symbol) => [symbol.id, symbol])).values()]
+  if (list.length === 0) return undefined
+  const sameFile = list.every((symbol) => symbol.filePath === list[0]!.filePath)
+  const sameName = list.every((symbol) => symbol.name === list[0]!.name)
+  if (!sameFile || !sameName) return undefined
+  return [...list].sort(
+    (left, right) =>
+      right.endLine - right.line - (left.endLine - left.line) ||
+      right.endColumn - right.column - (left.endColumn - left.column) ||
+      left.id.localeCompare(right.id),
+  )[0]
 }

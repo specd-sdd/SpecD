@@ -476,3 +476,28 @@
 - **THEN** the enclosing function's bound names are summarized once and reused for all its calls
 - **AND** names bound only in nested scopes do not shadow calls in the outer function
 - **AND** every call retains the same resolved or unresolved result as before optimization
+
+### Requirement: Python symbol contracts and file descriptions
+
+#### Scenario: Module docstring and dedented function contract without decorators
+
+- **GIVEN** a Python file with a module docstring and a decorated `async def load(id: str) -> Optional[Change]:` raising `NotFoundError`
+- **WHEN** the Python language adapter analyzes the file
+- **THEN** `FileNode.description` equals the dedented module docstring
+- **AND** `declarationText` excludes decorators and the trailing colon
+- **AND** the principal return-type reference targets `Change` with `requiresUnwrap = true`
+- **AND** `throwsText` and `throwsSupplement` contain `"NotFoundError"`
+
+#### Scenario: Python .pyi stub contributes to shared logical symbol
+
+- **GIVEN** `repo.py` without return annotations and `repo.pyi` declaring `def load(id: str) -> Change: ...`
+- **WHEN** the Python language adapter analyzes both files
+- **THEN** both declarations share the same extensionless module `surface` and logical identity
+- **AND** the `.pyi` declaration carries `returnTypeText = "Change"` and a principal return-type reference to `Change`
+
+#### Scenario: Optional and union return annotations emit ReturnType for terminal Change
+
+- **GIVEN** declarations annotated `-> Optional[Change]` and `-> Change | None`
+- **WHEN** the Python language adapter emits return-position binding facts
+- **THEN** each `BindingSourceKind.ReturnType` fact targets the terminal identifier `Change`
+- **AND** neither fact uses the whole annotation string (`Optional[Change]` or `Change | None`) as its target name

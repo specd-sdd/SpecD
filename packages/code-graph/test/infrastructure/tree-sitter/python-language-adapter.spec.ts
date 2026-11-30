@@ -379,7 +379,7 @@ class Child(Left, Right, Contract):
     it('extracts comment from preceding line', () => {
       const code = '# Greets the user.\ndef greet():\n    pass'
       const symbols = adapter.extractSymbols('main.py', code)
-      expect(symbols[0]!.comment).toBe('# Greets the user.')
+      expect(symbols[0]!.comment).toBe('Greets the user.')
     })
 
     it('returns undefined comment when none present', () => {
@@ -2295,5 +2295,334 @@ class Formatter(Protocol):
       expect(resolved.importMap.has('User')).toBe(true)
       expect(resolved.steps.filter((step) => step.kind === 'import:package')).toEqual([])
     })
+  })
+})
+
+describe('symbol contracts', () => {
+  const analyze = (filePath: string, content: string) => {
+    const session = new InMemoryIndexSession()
+    session.registerFile({
+      filePath,
+      projectRelativePath: filePath,
+      language: 'python',
+      contentHash: 'x',
+      workspace: 'ws',
+    })
+    return baseAdapter.analyzeFile(filePath, content, { session, workspaceName: 'ws' })
+  }
+
+  it('Given module docstring and decorated def, When analyzed, Then fileDescription and header-only declarationText', () => {
+    const draft = analyze(
+      'ws:src/repo.py',
+      [
+        '"""Module docs."""',
+        'from typing import Optional',
+        '',
+        'class Change: pass',
+        'class NotFoundError(Exception): pass',
+        '',
+        '@staticmethod',
+        'async def load(id: str) -> Optional[Change]:',
+        '    """Load change.',
+        '',
+        '    Raises:',
+        '        NotFoundError: missing',
+        '    """',
+        '    raise NotFoundError()',
+      ].join('\n'),
+    )
+    const load = draft.symbols.find((symbol) => symbol.name === 'load')!
+    const principal = draft.returnPrincipalFacts?.find((fact) => fact.symbolId === load.id)
+
+    expect(draft.fileDescription).toBe('Module docs.')
+    expect(load.declarationText).toBe('async def load(id: str) -> Optional[Change]')
+    expect(load.declarationText).not.toContain('@staticmethod')
+    expect(load.declarationText?.endsWith(':')).toBe(false)
+    expect(principal).toMatchObject({ typeName: 'Change', requiresUnwrap: true })
+    expect(load.throwsText).toContain('NotFoundError')
+    expect(load.throwsSupplement).toContain('NotFoundError')
+  })
+
+  it('Given Optional/T|None vs Coroutine/async, When analyzed, Then requiresUnwrap matches language rules', () => {
+    const draft = analyze(
+      'ws:src/types.py',
+      [
+        'from typing import Optional, Coroutine',
+        'class Change: pass',
+        '',
+        'def sync_opt(id: str) -> Optional[Change]:',
+        '    return None',
+        '',
+        'def union_none(id: str) -> Change | None:',
+        '    return None',
+        '',
+        'async def coro() -> Coroutine:',
+        '    return None',
+      ].join('\n'),
+    )
+    const byName = (name: string) =>
+      draft.returnPrincipalFacts?.find(
+        (fact) => fact.symbolId === draft.symbols.find((symbol) => symbol.name === name)?.id,
+      )
+
+    expect(byName('sync_opt')).toMatchObject({ typeName: 'Change', requiresUnwrap: false })
+    expect(byName('union_none')).toMatchObject({ typeName: 'Change', requiresUnwrap: false })
+    expect(byName('coro')).toMatchObject({ typeName: 'Coroutine', requiresUnwrap: true })
+  })
+
+  it('Given await load(...), When analyzed, Then unwrappedAtCallSite is true', () => {
+    const draft = analyze(
+      'ws:src/await_load.py',
+      [
+        'class Repo:',
+        '    async def load(self, id: str):',
+        '        return id',
+        '',
+        'async def run(repo: Repo, id: str):',
+        '    item = await repo.load(id)',
+        '    return item',
+      ].join('\n'),
+    )
+    const loadCall = draft.callFacts.find((fact) => fact.name === 'load')
+
+    expect(loadCall?.unwrappedAtCallSite).toBe(true)
+    expect(loadCall?.assignedBindingName).toBe('item')
+  })
+
+  it('Given def without -> and Google/Sphinx Returns docs, When analyzed, Then returnTypeText equals returnTypeSupplement', () => {
+    const google = analyze(
+      'ws:src/google_returns.py',
+      [
+        'def load(id: str):',
+        '    """Load a change.',
+        '',
+        '    Returns:',
+        '        Change: loaded change',
+        '    """',
+        '    return None',
+      ].join('\n'),
+    )
+    const sphinx = analyze(
+      'ws:src/sphinx_returns.py',
+      [
+        'def load(id: str):',
+        '    """Load a change.',
+        '',
+        '    :returns: Change: loaded change',
+        '    """',
+        '    return None',
+      ].join('\n'),
+    )
+    const googleLoad = google.symbols.find((symbol) => symbol.name === 'load')!
+    const sphinxLoad = sphinx.symbols.find((symbol) => symbol.name === 'load')!
+
+    expect(googleLoad.returnTypeText).toBe('Change')
+    expect(googleLoad.returnTypeSupplement).toBe('Change')
+    expect(googleLoad.returnTypeText).toBe(googleLoad.returnTypeSupplement)
+    expect(sphinxLoad.returnTypeText).toBe('Change')
+    expect(sphinxLoad.returnTypeSupplement).toBe('Change')
+    expect(sphinxLoad.returnTypeText).toBe(sphinxLoad.returnTypeSupplement)
+  })
+
+  it('Given shebang and PEP263 then module docstring, When analyzed, Then fileDescription comes from the docstring', () => {
+    const draft = analyze(
+      'ws:src/meta.py',
+      [
+        '#!/usr/bin/env python3',
+        '# -*- coding: utf-8 -*-',
+        '"""Module docs after meta lines."""',
+        '',
+        'def load(id: str):',
+        '    return id',
+      ].join('\n'),
+    )
+
+    expect(draft.fileDescription).toBe('Module docs after meta lines.')
+  })
+
+  it('Given tuple unpack a, b = f(), When analyzed, Then CallInitialized is not emitted', () => {
+    const draft = analyze(
+      'ws:src/unpack.py',
+      [
+        'def pair():',
+        '    return 1, 2',
+        '',
+        'def unpack():',
+        '    a, b = pair()',
+        '    return a, b',
+      ].join('\n'),
+    )
+
+    expect(
+      draft.bindingFacts.some(
+        (fact) =>
+          fact.sourceKind === BindingSourceKind.CallInitialized &&
+          (fact.name === 'a' || fact.name === 'b'),
+      ),
+    ).toBe(false)
+    expect(
+      draft.callFacts
+        .filter(
+          (fact) =>
+            fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'unpack')?.id,
+        )
+        .every((fact) => fact.assignedBindingName === undefined),
+    ).toBe(true)
+  })
+
+  it('Given Awaitable[Change] or Coroutine[Any, Any, Change], When analyzed, Then principal is Change with requiresUnwrap', () => {
+    const draft = analyze(
+      'ws:src/awaitable.py',
+      [
+        'from typing import Any, Awaitable, Coroutine',
+        'class Change: pass',
+        '',
+        'def as_awaitable() -> Awaitable[Change]:',
+        '    raise NotImplementedError',
+        '',
+        'def as_coro() -> Coroutine[Any, Any, Change]:',
+        '    raise NotImplementedError',
+      ].join('\n'),
+    )
+    const byName = (name: string) =>
+      draft.returnPrincipalFacts?.find(
+        (fact) => fact.symbolId === draft.symbols.find((symbol) => symbol.name === name)?.id,
+      )
+
+    expect(byName('as_awaitable')).toMatchObject({ typeName: 'Change', requiresUnwrap: true })
+    expect(byName('as_coro')).toMatchObject({ typeName: 'Change', requiresUnwrap: true })
+  })
+
+  it('Given raise X / raise factory and bare/rethrown except, When analyzed, Then throw facts omit rethrows', () => {
+    const draft = analyze(
+      'ws:src/raises.py',
+      [
+        'class NotFoundError(Exception): pass',
+        '',
+        'def factory():',
+        '    return NotFoundError()',
+        '',
+        'def direct():',
+        '    raise NotFoundError()',
+        '',
+        'def via_factory():',
+        '    raise factory()',
+        '',
+        'def bare():',
+        '    try:',
+        '        raise NotFoundError()',
+        '    except NotFoundError as e:',
+        '        raise',
+        '        raise e',
+      ].join('\n'),
+    )
+    const bare = draft.symbols.find((symbol) => symbol.name === 'bare')!
+    const bareThrows = draft.throwFacts?.filter((fact) => fact.sourceSymbolId === bare.id) ?? []
+    const factoryCall = draft.callFacts.find(
+      (fact) =>
+        fact.name === 'factory' &&
+        fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'via_factory')?.id,
+    )
+
+    expect(
+      draft.throwFacts?.some(
+        (fact) =>
+          fact.sourceSymbolId === draft.symbols.find((symbol) => symbol.name === 'direct')?.id,
+      ),
+    ).toBe(true)
+    expect(factoryCall?.isDirectThrowOperand).toBe(true)
+    expect(bareThrows.every((fact) => fact.typeName === 'NotFoundError')).toBe(true)
+    expect(bareThrows.some((fact) => fact.typeName === 'e')).toBe(false)
+  })
+
+  it('Given single-assign never-reassigned call, When analyzed, Then CallInitialized and assignedBindingName emit', () => {
+    const draft = analyze(
+      'ws:src/assign.py',
+      [
+        'def load(id: str):',
+        '    return id',
+        '',
+        'def assign_ok():',
+        '    x = load("a")',
+        '    return x',
+        '',
+        'def assign_re():',
+        '    x = load("a")',
+        '    x = load("b")',
+        '    return x',
+      ].join('\n'),
+    )
+
+    expect(
+      draft.bindingFacts.some(
+        (fact) => fact.sourceKind === BindingSourceKind.CallInitialized && fact.name === 'x',
+      ),
+    ).toBe(true)
+    expect(
+      draft.callFacts.some(
+        (fact) =>
+          fact.name === 'load' &&
+          fact.assignedBindingName === 'x' &&
+          fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'assign_ok')?.id,
+      ),
+    ).toBe(true)
+    expect(
+      draft.callFacts
+        .filter(
+          (fact) =>
+            fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'assign_re')?.id,
+        )
+        .every((fact) => fact.assignedBindingName === undefined),
+    ).toBe(true)
+  })
+
+  it('Given .py and .pyi siblings, When analyzed, Then they share extensionless surface', () => {
+    const pyDraft = analyze('ws:src/repo.py', 'def load(id: str):\n    return id\n')
+    const pyiDraft = analyze('ws:src/repo.pyi', 'def load(id: str) -> Change: ...\n')
+    const pySurface = parseLogicalSymbol(
+      pyDraft.referenceFacts?.declarations?.find((declaration) =>
+        declaration.symbolId.includes('load'),
+      )?.logicalId ?? '',
+    )?.surface
+    const pyiSurface = parseLogicalSymbol(
+      pyiDraft.referenceFacts?.declarations?.find((declaration) =>
+        declaration.symbolId.includes('load'),
+      )?.logicalId ?? '',
+    )?.surface
+    const pyiLoad = pyiDraft.symbols.find((symbol) => symbol.name === 'load')!
+
+    expect(pySurface).toBe('ws:src/repo')
+    expect(pyiSurface).toBe('ws:src/repo')
+    expect(pyiLoad.returnTypeText).toBe('Change')
+    expect(
+      pyiDraft.returnPrincipalFacts?.some(
+        (fact) => fact.symbolId === pyiLoad.id && fact.typeName === 'Change',
+      ),
+    ).toBe(true)
+  })
+
+  it('Given Optional/union return annotations, When analyzed, Then ReturnType targets terminal Change', () => {
+    const draft = analyze(
+      'ws:src/returns.py',
+      [
+        'from typing import Optional',
+        'class Change: pass',
+        '',
+        'def sync_opt(id: str) -> Optional[Change]:',
+        '    return None',
+        '',
+        'def union_none(id: str) -> Change | None:',
+        '    return None',
+      ].join('\n'),
+    )
+    const returnFacts = draft.bindingFacts.filter(
+      (fact) => fact.sourceKind === BindingSourceKind.ReturnType,
+    )
+
+    expect(returnFacts.some((fact) => fact.targetName === 'Change')).toBe(true)
+    expect(returnFacts.every((fact) => fact.targetName !== 'Optional[Change]')).toBe(true)
+    expect(returnFacts.every((fact) => fact.targetName !== 'Change | None')).toBe(true)
+    expect(returnFacts.every((fact) => fact.targetName !== 'Optional')).toBe(true)
+    expect(returnFacts.every((fact) => fact.targetName !== 'None')).toBe(true)
   })
 })

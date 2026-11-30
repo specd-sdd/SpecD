@@ -392,7 +392,7 @@ type UserService struct {
       const code = 'package main\n\n// Greets someone.\nfunc greet() {}'
       const symbols = adapter.extractSymbols('main.go', code)
       const greet = symbols.find((s: SymbolNode) => s.name === 'greet')
-      expect(greet?.comment).toBe('// Greets someone.')
+      expect(greet?.comment).toBe('Greets someone.')
     })
   })
 
@@ -2155,7 +2155,7 @@ func HelperFunction() {
       expect(analysis.qualifiedReferenceFacts?.some((item) => item.kind === 'call')).toBe(false)
     })
 
-    it('given result, const, type-declaration, and type-argument positions, when relations are built, then each USES_TYPE reaches User', () => {
+    it('given result, const, type-declaration, and type-argument positions, when relations are built, then USES_TYPE/RETURNS reach User', () => {
       const session = new InMemoryIndexSession()
       const provider = register(
         session,
@@ -2172,20 +2172,20 @@ func HelperFunction() {
       const resolved = resolve(session, analysis, new Map([['github.com/acme/auth', 'auth']]))
       const relations = baseAdapter.buildRelations(analysis, { session, resolvedImports: resolved })
       const user = provider.symbols.find((symbol) => symbol.name === 'User')!
-      const uses = (name: string): boolean => {
+      const edge = (name: string, type: RelationType): boolean => {
         const source = analysis.symbols.find((symbol) => symbol.name === name)
         return relations.some(
           (relation) =>
-            relation.type === RelationType.UsesType &&
-            relation.source === source?.id &&
-            relation.target === user.id,
+            relation.type === type && relation.source === source?.id && relation.target === user.id,
         )
       }
 
-      expect(uses('Alias')).toBe(true)
-      expect(uses('label')).toBe(true)
-      expect(uses('result')).toBe(true)
-      expect(uses('boxed')).toBe(true)
+      expect(edge('Alias', RelationType.UsesType)).toBe(true)
+      expect(edge('label', RelationType.UsesType)).toBe(true)
+      // Return-position types emit RETURNS (BindingSourceKind.ReturnType), not USES_TYPE.
+      expect(edge('result', RelationType.Returns)).toBe(true)
+      expect(edge('result', RelationType.UsesType)).toBe(false)
+      expect(edge('boxed', RelationType.UsesType)).toBe(true)
     })
 
     it('given an uppercase name the package does not export, when it is called, then the call is dropped', () => {
@@ -2627,5 +2627,128 @@ func HelperFunction() {
       )
       expect(calls).toHaveLength(1)
     })
+  })
+})
+
+describe('symbol contracts', () => {
+  const analyze = (filePath: string, content: string) => {
+    const session = new InMemoryIndexSession()
+    session.registerFile({
+      filePath,
+      projectRelativePath: filePath,
+      language: 'go',
+      contentHash: 'x',
+      workspace: 'ws',
+    })
+    return baseAdapter.analyzeFile(filePath, content, { session, workspaceName: 'ws' })
+  }
+
+  it('Given package doc and multi-result method with panic, When analyzed, Then contracts emit without throws', () => {
+    const draft = analyze(
+      'ws:src/repo.go',
+      [
+        '// Package repo provides storage.',
+        'package repo',
+        '',
+        'type Change struct{}',
+        'type Repo struct{}',
+        '',
+        'func (r *Repo) Load(id string) (*Change, error) {',
+        '  panic("boom")',
+        '  return nil, nil',
+        '}',
+        '',
+        'func OnlyErr() error {',
+        '  return nil',
+        '}',
+      ].join('\n'),
+    )
+    const load = draft.symbols.find((symbol) => symbol.name === 'Load')!
+    const onlyErr = draft.symbols.find((symbol) => symbol.name === 'OnlyErr')!
+    const principal = draft.returnPrincipalFacts?.find((fact) => fact.symbolId === load.id)
+
+    expect(draft.fileDescription).toBe('Package repo provides storage.')
+    expect(load.declarationText).toBe('func (r *Repo) Load(id string) (*Change, error)')
+    expect(load.returnTypeSupplement).toBeUndefined()
+    expect(load.throwsText).toBeUndefined()
+    expect(load.throwsSupplement).toBeUndefined()
+    expect(draft.throwFacts ?? []).toEqual([])
+    expect(
+      draft.bindingFacts.some(
+        (fact) => fact.sourceKind === BindingSourceKind.ReturnType && fact.targetName === 'Change',
+      ),
+    ).toBe(true)
+    expect(
+      draft.bindingFacts.every(
+        (fact) =>
+          !(fact.sourceKind === BindingSourceKind.Parameter && fact.targetName === 'Change'),
+      ),
+    ).toBe(true)
+    expect(principal).toMatchObject({ typeName: 'Change', requiresUnwrap: false })
+    expect(draft.returnPrincipalFacts?.some((fact) => fact.symbolId === onlyErr.id)).toBe(false)
+  })
+
+  it('Given x, err := f() never reassigned, When analyzed, Then CallInitialized binds x', () => {
+    const draft = analyze(
+      'ws:src/use.go',
+      [
+        'package repo',
+        '',
+        'type Change struct{}',
+        'type Repo struct{}',
+        '',
+        'func (r *Repo) Load(id string) (*Change, error) {',
+        '  return nil, nil',
+        '}',
+        '',
+        'func Use(r *Repo, id string) {',
+        '  ch, err := r.Load(id)',
+        '  _ = ch',
+        '  _ = err',
+        '}',
+      ].join('\n'),
+    )
+    const loadCall = draft.callFacts.find((fact) => fact.name === 'Load')
+
+    expect(loadCall?.assignedBindingName).toBe('ch')
+    expect(
+      draft.bindingFacts.some(
+        (fact) => fact.sourceKind === BindingSourceKind.CallInitialized && fact.name === 'ch',
+      ),
+    ).toBe(true)
+  })
+
+  it('Given reassigned short-decl binding, When analyzed, Then CallInitialized is suppressed', () => {
+    const draft = analyze(
+      'ws:src/reassign.go',
+      [
+        'package repo',
+        '',
+        'type Change struct{}',
+        'type Repo struct{}',
+        '',
+        'func (r *Repo) Load(id string) (*Change, error) {',
+        '  return nil, nil',
+        '}',
+        '',
+        'func Use(r *Repo, id string) {',
+        '  ch, err := r.Load(id)',
+        '  ch, err = r.Load(id)',
+        '  _ = ch',
+        '  _ = err',
+        '}',
+      ].join('\n'),
+    )
+    const useId = draft.symbols.find((symbol) => symbol.name === 'Use')?.id
+    const loadCalls = draft.callFacts.filter(
+      (fact) => fact.name === 'Load' && fact.callerSymbolId === useId,
+    )
+
+    expect(loadCalls.every((fact) => fact.assignedBindingName === undefined)).toBe(true)
+    expect(
+      draft.bindingFacts.some(
+        (fact) => fact.sourceKind === BindingSourceKind.CallInitialized && fact.name === 'ch',
+      ),
+    ).toBe(false)
   })
 })

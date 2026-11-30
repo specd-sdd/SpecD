@@ -109,6 +109,16 @@ Each `HotspotEntry` contains:
 
 `computeHotspots` SHALL be a stateless pure function in `domain/services/`. It receives a `GraphStore` for reads only and returns value objects. It MUST NOT mutate the store.
 
+### Requirement: Distinct-dependent scoring across symbol-dependency relations
+
+`computeHotspots` SHALL obtain incoming symbol dependencies via `GraphStore.getIncomingSymbolDependencies()`, which covers all relation types in `SYMBOL_DEPENDENCY_RELATION_TYPES` (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`).
+
+For each target symbol, `computeHotspots` SHALL deduplicate incoming dependents by the semantic risk-unit key `dependentLogicalId ?? dependentSymbolId` so that:
+
+- A dependent linked to the same target through multiple relation types (for example both `CALLS` and `RETURNS`, or multiple overload declarations of the same `LogicalSymbol`) is counted **once** per target.
+- A dependent is counted as cross-workspace if **any** linking row for that risk unit originates from a different workspace than the target symbol (conservative), still counted once.
+- Existing scoring weights, hierarchy contributions, and default output views remain unchanged.
+
 ## Constraints
 
 - Exactly 2 graph queries — no N+1 per-symbol queries

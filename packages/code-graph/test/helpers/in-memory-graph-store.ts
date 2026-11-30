@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   GraphStore,
+  type IncomingSymbolDependency,
   type ImpactFrontierQuery,
   type ImpactFrontierResult,
   type LocalBindingLookup,
@@ -20,7 +21,10 @@ import { type SpecNode } from '../../src/domain/value-objects/spec-node.js'
 import { type Relation } from '../../src/domain/value-objects/relation.js'
 import { type SymbolQuery } from '../../src/domain/value-objects/symbol-query.js'
 import { type GraphStatistics } from '../../src/domain/value-objects/graph-statistics.js'
-import { RelationType } from '../../src/domain/value-objects/relation-type.js'
+import {
+  RelationType,
+  SYMBOL_DEPENDENCY_RELATION_TYPES,
+} from '../../src/domain/value-objects/relation-type.js'
 import { type SearchOptions } from '../../src/domain/value-objects/search-options.js'
 import { StoreNotOpenError } from '../../src/domain/errors/store-not-open-error.js'
 import { GraphStoreRecreateRequiresClosedError } from '../../src/domain/errors/graph-store-recreate-requires-closed-error.js'
@@ -47,16 +51,10 @@ import {
   type UpdateIndexedInputObservationInput,
 } from '../../src/domain/value-objects/indexed-input-freshness.js'
 
-const SYMBOL_DEPENDENCY_RELATION_TYPES = [
-  RelationType.Calls,
-  RelationType.Constructs,
-  RelationType.UsesType,
-] as const
-
 /**
  * Returns whether a relation type is a symbol-level dependency edge.
  * @param relationType - Relation type to inspect.
- * @returns True for CALLS, CONSTRUCTS, and USES_TYPE.
+ * @returns True for CALLS, CONSTRUCTS, USES_TYPE, RETURNS, and THROWS.
  */
 function isSymbolDependencyRelationType(relationType: RelationType): boolean {
   return SYMBOL_DEPENDENCY_RELATION_TYPES.some((type) => type === relationType)
@@ -1050,6 +1048,13 @@ export class InMemoryGraphStore extends GraphStore {
       })
     }
 
+    if (query.filePath !== undefined && !query.filePath.includes('*')) {
+      results.sort(
+        (left, right) =>
+          left.line - right.line || left.column - right.column || left.id.localeCompare(right.id),
+      )
+    }
+
     return results
   }
 
@@ -1261,15 +1266,24 @@ export class InMemoryGraphStore extends GraphStore {
     // No-op for in-memory store — search is always live
   }
 
-  async getSymbolCallers(): Promise<Array<{ symbol: SymbolNode; callerFilePath: string }>> {
+  async getIncomingSymbolDependencies(): Promise<IncomingSymbolDependency[]> {
     this.ensureOpen()
-    const results: Array<{ symbol: SymbolNode; callerFilePath: string }> = []
+    const logicalBySymbolId = new Map<string, string>()
+    for (const decl of this.declarationsByPhysicalSymbol.values()) {
+      logicalBySymbolId.set(decl.declaration.symbolId, decl.logicalSymbolId)
+    }
+    const results: IncomingSymbolDependency[] = []
     for (const rel of this.relations) {
       if (isSymbolDependencyRelationType(rel.type)) {
         const targetSymbol = this.symbols.get(rel.target)
         const callerSymbol = this.symbols.get(rel.source)
         if (targetSymbol && callerSymbol) {
-          results.push({ symbol: targetSymbol, callerFilePath: callerSymbol.filePath })
+          results.push({
+            symbol: targetSymbol,
+            dependentSymbolId: callerSymbol.id,
+            dependentLogicalId: logicalBySymbolId.get(callerSymbol.id),
+            dependentFilePath: callerSymbol.filePath,
+          })
         }
       }
     }

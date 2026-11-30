@@ -1,0 +1,15 @@
+- op: added
+  description: 'Replace embedded SymbolNode with explicit stable symbol summary in runGraphHotspots'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: No presenter formatting$'
+  content: |
+    ### Requirement: Explicit stable symbol summary
+
+    `runGraphHotspots` SHALL project each hotspot entry's `symbol` through an explicit, flat, stable symbol summary containing only today's fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`) instead of embedding the raw `SymbolNode`.
+
+    None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into hotspot output.

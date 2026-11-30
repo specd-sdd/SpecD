@@ -1,0 +1,18 @@
+- op: added
+  description: 'Add verification scenario for declarationText in CLI graph search output'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Semantic-first candidate lanes$'
+  content: |
+    ### Requirement: Declaration text in search output
+
+    #### Scenario: CLI graph search surfaces declarationText across text, json, and toon formats
+
+    - **GIVEN** a symbol hit from `runGraphSearch` carrying `declarationText`
+    - **WHEN** `specd graph search` runs with `--format text`, `--format json`, and `--format toon`
+    - **THEN** each format displays or serializes the flat `declarationText` field
+    - **AND** no other internal contract fields appear in the serialized output

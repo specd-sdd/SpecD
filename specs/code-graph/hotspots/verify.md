@@ -135,3 +135,17 @@
 - **GIVEN** a store with known state
 - **WHEN** `computeHotspots(store, options)` is called
 - **THEN** subsequent `getStatistics()` returns the same values as before the call
+
+### Requirement: Distinct-dependent scoring across symbol-dependency relations
+
+#### Scenario: Dependent linked by multiple relation types is counted once
+
+- **GIVEN** symbol `serviceA` linked to `Change` by both `CALLS` and `RETURNS` (and an overload sibling sharing the same `dependentLogicalId`)
+- **WHEN** `computeHotspots` scores `Change`
+- **THEN** `serviceA` contributes exactly `1` to `directCallers`
+
+#### Scenario: Risk unit with any cross-workspace row counts once as cross-workspace
+
+- **GIVEN** a logical dependent with one same-workspace row and one cross-workspace row targeting `Change`
+- **WHEN** `computeHotspots` scores `Change`
+- **THEN** that dependent is counted once as a cross-workspace dependent rather than twice

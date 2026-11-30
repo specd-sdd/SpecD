@@ -14,11 +14,7 @@ The draft SHALL contain symbols, imports, scoped binding facts, call facts, refe
 
 ### Requirement: Declaration extraction and ranges
 
-The adapter SHALL extract named function declarations, callable variable initializers including arrow and higher-order wrappers, classes, class and object methods, class fields, prototype/static assignments, namespace/member assignments, destructured bindings, exported variables, type aliases, interfaces, and enums.
-
-It SHALL classify interface property signatures, class field definitions, and enum members as `SymbolKind.Property`. Function and method overload signatures along with their implementation declaration SHALL be united under a single logical symbol with multiple declaration occurrences.
-
-Each symbol SHALL use the complete parser node as its construct range and the declared identifier node as its `selectionRange`, following the shared half-open range convention. Immediately preceding JSDoc, block, or contiguous line comments SHALL be retained verbatim when attached to the declaration. Invalid or range-less candidates SHALL be omitted rather than approximated.
+Each symbol SHALL use the complete parser node as its construct range and the declared identifier node as its `selectionRange`, following the shared half-open range convention. Immediately preceding JSDoc, block, or contiguous line comments attached to the declaration SHALL be extracted and then cleaned per the file-description and comment-cleaning rules in `code-graph:language-adapter` (and the TypeScript contracts requirement below) — delimiters MUST NOT be retained verbatim on `SymbolNode.comment`. Invalid or range-less candidates SHALL be omitted rather than approximated.
 
 ### Requirement: Object properties in array data records
 
@@ -123,6 +119,18 @@ Association SHALL use declaration kind, declared name, exact parser start positi
 Indexed analysis SHALL preserve constructor, method, property, getter, setter, static, instance, abstract, and interface-signature semantics; declaration parents; overload order; heritage names and ranges; exact construct and selection ranges; and conservative unresolved behavior.
 
 Index construction and consumption SHALL inspect each collected type, member node, and extracted symbol a bounded number of times, excluding separate hierarchy comparisons that are necessary to emit distinct semantic relations.
+
+### Requirement: TypeScript and JavaScript symbol contracts and file descriptions
+
+The TypeScript language adapter SHALL implement the language-agnostic file-description, comment-cleaning, and symbol-contract rules defined in `code-graph:language-adapter` for TypeScript, TSX, JavaScript, and JSX files:
+
+- **File description**: extract header JSDoc (`@fileoverview`, `@file`, `@module`, `@package`) or an untagged license-free header block separated from the first declaration, skipping shebang lines (`#!...`) and license-only headers; clean delimiters column-aware for both `FileNode.description` and `SymbolNode.comment`.
+- **`declarationText`**: extract normalized native headers for the **declarator** (not the surrounding `export` / `export default` wrapper) for functions, methods, constructors, getters/setters, arrow/function expressions bound to variable names, overload signatures, generics, ambient/abstract declarations, interface method and property signatures, classes/interfaces (with heritage, excluding bodies), enums (excluding members), and type aliases (including definition). Exclude module-export keywords, decorators, bodies, trailing semicolons, and variable/property initializers.
+- **Shape members**: emit `abstract_method_signature` declarations as `SymbolKind.Method` with `parentId` set to the enclosing abstract class and `DeclarationOccurrenceForm.Signature`, alongside already-emitted class/interface/type properties, enum members (`SymbolKind.Property`), and interface method signatures (`SymbolKind.Method`).
+- **Return contracts and principal**: prefer native header return annotations over JSDoc `@returns`/`@return`; emit `returnTypeSupplement` only when the return type comes from JSDoc (not shown in the native header). Emit `BindingSourceKind.ReturnType` for return-position types. Unwrap `Promise<T>` with `requiresUnwrap = true` and mark `await` call sites with `unwrappedAtCallSite = true`; strip `| undefined` / `| null` with `requiresUnwrap = false`; omit the principal reference for `void`, `never`, `any`, `unknown`, primitives, or unresolvable unions.
+- **Throws contracts and facts**: collect error types from own-body `throw new X(...)`, `throw factory()`, and JSDoc `@throws`, canonicalized in source order (`own-body > JSDoc`) and deduplicated by normalized type name; populate `throwsText` and `throwsSupplement` (equal for TS/JS since headers have no throws clause). Mark `throw new X(...)` as a direct throw operand so `THROWS` replaces `CONSTRUCTS`, and `throw factory()` as a direct throw call so return-driven typing emits `THROWS`. Do NOT emit throw facts for rethrown `catch` variables.
+- **Call-initialized bindings**: emit call-initialized binding facts only for `const` bindings or `let`/`var` bindings proven never reassigned within their scope, excluding object/array destructuring.
+- **Stubs**: retain literal `surface: filePath` for `.d.ts` files (no `.d.ts`↔`.js`/`.ts` logical grouping); standalone `.d.ts` declarations participate as ordinary declarations with their own contracts.
 
 ## Constraints
 

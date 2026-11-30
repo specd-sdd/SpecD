@@ -57,6 +57,12 @@ Path projection SHALL NOT perform graph store reads or availability validation, 
 
 `runGraphImpact` SHALL return pure structured data. Terminal text blocks, trees, depth annotations, and ANSI formatting remain in host presenters.
 
+### Requirement: Explicit stable symbol summary
+
+`runGraphImpact` SHALL project all symbol objects in its result (`candidates[].symbol`, `ProjectedPhysicalOnlyAffectedTarget.declaration`, and the deprecated `ResolvedSymbolImpactResult.symbol`) through an explicit, flat, stable symbol summary containing only today's fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`) instead of embedding raw `SymbolNode`.
+
+None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into impact output.
+
 ## Spec Dependencies
 
 - [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access

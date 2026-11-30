@@ -3,16 +3,7 @@ import { type TraversalOptions } from '../value-objects/traversal-options.js'
 import { type TraversalResult } from '../value-objects/traversal-result.js'
 import { type SymbolNode } from '../value-objects/symbol-node.js'
 import { type Relation } from '../value-objects/relation.js'
-import { RelationType } from '../value-objects/relation-type.js'
-
-const TRAVERSAL_RELATION_TYPES = [
-  RelationType.Calls,
-  RelationType.Constructs,
-  RelationType.UsesType,
-  RelationType.Extends,
-  RelationType.Implements,
-  RelationType.Overrides,
-] as const
+import { SYMBOL_TRAVERSAL_RELATION_TYPES } from '../value-objects/relation-type.js'
 
 /**
  * Collects outgoing traversal relations for a batch of symbols.
@@ -25,7 +16,10 @@ async function getOutgoingRelationsBatch(
   symbolIds: readonly string[],
 ): Promise<Map<string, Relation[]>> {
   const relationMap = new Map<string, Relation[]>()
-  const relations = await store.getOutgoingSymbolRelations(symbolIds, TRAVERSAL_RELATION_TYPES)
+  const relations = await store.getOutgoingSymbolRelations(
+    symbolIds,
+    SYMBOL_TRAVERSAL_RELATION_TYPES,
+  )
   for (const relation of relations) {
     const grouped = relationMap.get(relation.source)
     if (grouped === undefined) relationMap.set(relation.source, [relation])

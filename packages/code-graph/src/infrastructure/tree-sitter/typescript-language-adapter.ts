@@ -12,7 +12,12 @@ import {
 import { type ImportDeclaration } from '../../domain/value-objects/import-declaration.js'
 import { ImportDeclarationKind } from '../../domain/value-objects/import-declaration-kind.js'
 import { BindingSourceKind, type BindingFact } from '../../domain/value-objects/binding-fact.js'
-import { CallForm, type CallFact } from '../../domain/value-objects/call-fact.js'
+import {
+  CallForm,
+  type CallFact,
+  type ReturnPrincipalReferenceFact,
+  type ThrowTypeFact,
+} from '../../domain/value-objects/call-fact.js'
 import { type SourceLocation } from '../../domain/value-objects/source-location.js'
 import {
   type SymbolNode,
@@ -61,6 +66,13 @@ import {
   type ReferenceFacts,
   type ResolutionStep,
 } from '../../domain/value-objects/symbol-reference.js'
+import {
+  cleanCommentText,
+  extractFileDescription,
+  formatCanonicalThrows,
+  normalizeContractText,
+  type HeaderCommentBlock,
+} from './comment-and-doc-helpers.js'
 import {
   buildHierarchyReferenceFacts,
   buildLogicalDeclarationFacts,
@@ -152,38 +164,990 @@ function isArrayDataRecordProperty(node: SgNode): boolean {
 }
 
 /**
- * Extracts the raw comment text immediately preceding a declaration node.
- * Handles export statements and variable declarations by walking up to the
- * appropriate parent before checking the previous sibling.
+ * Extracts leading header comment blocks before the first declaration in a TypeScript/JavaScript
+ * file, skipping shebang (`#!...`) lines, and derives `FileAnalysisDraft.fileDescription`.
+ * @param root - Parsed program root node.
+ * @returns Cleaned file description, or undefined when none applies.
+ */
+function extractTsFileDescription(root: SgNode): string | undefined {
+  const headerBlocks: HeaderCommentBlock[] = []
+  let firstDeclarationLine: number | undefined
+
+  for (const child of root.children()) {
+    const kind = nodeKind(child)
+    if (kind === 'hash_bang_line') continue
+    if (kind === 'comment') {
+      const startLine = child.range().start.line + 1
+      const endLine = child.range().end.line + 1
+      const text = child.text()
+      const isLineComment = text.trimStart().startsWith('//')
+      const last = headerBlocks[headerBlocks.length - 1]
+      if (
+        isLineComment &&
+        last !== undefined &&
+        last.text.trimStart().startsWith('//') &&
+        startLine === last.endLine + 1
+      ) {
+        headerBlocks[headerBlocks.length - 1] = {
+          text: `${last.text}\n${text}`,
+          startLine: last.startLine,
+          endLine,
+        }
+      } else {
+        headerBlocks.push({ text, startLine, endLine })
+      }
+      continue
+    }
+    if (child.isNamed()) {
+      firstDeclarationLine = child.range().start.line + 1
+      break
+    }
+  }
+
+  return extractFileDescription({ headerBlocks, firstDeclarationLine })
+}
+
+/**
+ * Extracts the cleaned documentation comment immediately preceding a declaration node.
+ * Handles export statements, ambient declarations, variable declarations, and preceding
+ * decorators before checking adjacent comment siblings.
  * @param node - The AST node representing the declaration.
- * @returns The comment text, or undefined if no comment precedes the node.
+ * @returns Cleaned comment text, or undefined if no comment is attached to the node.
  */
 function extractComment(node: SgNode): string | undefined {
   let target: SgNode = node
-  const parentKind = node.parent() ? nodeKind(node.parent()!) : ''
-
-  if (parentKind === 'export_statement') {
-    target = node.parent()!
-  }
 
   if (nodeKind(target) === 'variable_declarator' && target.parent()) {
-    const grandparent = target.parent()!
-    const grandparentKind = nodeKind(grandparent)
-    if (grandparentKind === 'lexical_declaration' || grandparentKind === 'variable_declaration') {
-      const ggParent = grandparent.parent()
-      if (ggParent && nodeKind(ggParent) === 'export_statement') {
-        target = ggParent
-      } else {
-        target = grandparent
+    const declParent = target.parent()!
+    const declParentKind = nodeKind(declParent)
+    if (declParentKind === 'lexical_declaration' || declParentKind === 'variable_declaration') {
+      target = declParent
+    }
+  }
+
+  if (target.parent() && nodeKind(target.parent()!) === 'ambient_declaration') {
+    target = target.parent()!
+  }
+
+  if (target.parent() && nodeKind(target.parent()!) === 'export_statement') {
+    target = target.parent()!
+  }
+
+  let anchorStartLine = target.range().start.line
+  let prev = target.prev()
+  while (prev && nodeKind(prev) === 'decorator') {
+    anchorStartLine = prev.range().start.line
+    prev = prev.prev()
+  }
+
+  if (!prev || nodeKind(prev) !== 'comment') {
+    return undefined
+  }
+
+  // A comment separated by a blank line is detached (e.g. a file-level header comment).
+  if (prev.range().end.line + 1 < anchorStartLine) {
+    return undefined
+  }
+
+  const prevText = prev.text()
+  if (!prevText.trimStart().startsWith('//')) {
+    return cleanCommentText(prevText)
+  }
+
+  const lines: string[] = [prevText]
+  let currentStartLine = prev.range().start.line
+  let cursor = prev.prev()
+  while (cursor && nodeKind(cursor) === 'comment') {
+    const cursorText = cursor.text()
+    if (!cursorText.trimStart().startsWith('//')) break
+    if (cursor.range().end.line + 1 !== currentStartLine) break
+    lines.unshift(cursorText)
+    currentStartLine = cursor.range().start.line
+    cursor = cursor.prev()
+  }
+
+  return cleanCommentText(lines.join('\n'))
+}
+
+const TS_CALLABLE_VALUE_KINDS: ReadonlySet<string> = new Set([
+  'arrow_function',
+  'function',
+  'function_expression',
+  'generator_function',
+])
+
+const TS_CALLABLE_DECL_KINDS: ReadonlySet<string> = new Set([
+  'function_declaration',
+  'generator_function_declaration',
+  'function_signature',
+  'method_definition',
+  'method_signature',
+  'abstract_method_signature',
+  ...TS_CALLABLE_VALUE_KINDS,
+])
+
+const TS_OWN_BODY_STOP_KINDS: ReadonlySet<string> = new Set([
+  ...TS_CALLABLE_DECL_KINDS,
+  'class_declaration',
+  'abstract_class_declaration',
+  'class',
+])
+
+const TS_NON_PRINCIPAL_TYPES: ReadonlySet<string> = new Set([
+  'void',
+  'never',
+  'any',
+  'unknown',
+  'string',
+  'number',
+  'boolean',
+  'bigint',
+  'symbol',
+  'object',
+  'null',
+  'undefined',
+  'true',
+  'false',
+])
+
+/**
+ * Returns the start index of a declaration excluding any leading decorator children.
+ * @param node - AST declaration node.
+ * @returns UTF-16 start index of the first non-decorator token.
+ */
+function declarationStartIndex(node: SgNode): number {
+  for (const child of node.children()) {
+    if (nodeKind(child) !== 'decorator') {
+      return child.range().start.index
+    }
+  }
+  return node.range().start.index
+}
+
+/**
+ * Extracts the header text of a function or arrow expression without its body or trailing `=>`.
+ * @param callableNode - Arrow function or function expression node.
+ * @param content - Full source file text.
+ * @returns Raw header slice before body.
+ */
+function extractCallableExpressionHeader(callableNode: SgNode, content: string): string {
+  const start = declarationStartIndex(callableNode)
+  if (nodeKind(callableNode) === 'arrow_function') {
+    const arrowToken = callableNode.children().find((c) => nodeKind(c) === '=>')
+    if (arrowToken) {
+      return content.slice(start, arrowToken.range().start.index)
+    }
+  }
+  const body = callableNode.field('body')
+  const end = body ? body.range().start.index : callableNode.range().end.index
+  return content.slice(start, end)
+}
+
+/**
+ * Extracts the normalized native declaration header (`declarationText`) from a TypeScript/JavaScript
+ * AST node, excluding decorators, bodies, trailing semicolons, and variable/property initializers.
+ * @param node - AST node representing the symbol.
+ * @param _kind - Extracted symbol kind.
+ * @param content - Full source file text.
+ * @param name - Symbol name.
+ * @returns Normalized single-line declaration header, or undefined when empty.
+ */
+function extractDeclarationText(
+  node: SgNode,
+  _kind: SymbolKind,
+  content: string,
+  name: string,
+): string | undefined {
+  const k = nodeKind(node)
+  const isAmbient = node.parent() !== null && nodeKind(node.parent()!) === 'ambient_declaration'
+  const ambientPrefix = isAmbient ? 'declare ' : ''
+
+  if (
+    k === 'function_declaration' ||
+    k === 'generator_function_declaration' ||
+    k === 'function_signature' ||
+    k === 'method_definition' ||
+    k === 'method_signature' ||
+    k === 'abstract_method_signature'
+  ) {
+    const start = declarationStartIndex(node)
+    const body = node.field('body')
+    const end = body ? body.range().start.index : node.range().end.index
+    const slice = content.slice(start, end)
+    const raw =
+      ambientPrefix.length > 0 && !slice.trimStart().startsWith('declare ')
+        ? `${ambientPrefix}${slice}`
+        : slice
+    return normalizeContractText(raw)
+  }
+
+  if (
+    k === 'class_declaration' ||
+    k === 'abstract_class_declaration' ||
+    k === 'interface_declaration' ||
+    k === 'enum_declaration'
+  ) {
+    const start = declarationStartIndex(node)
+    const body =
+      node.field('body') ??
+      node
+        .children()
+        .find(
+          (c) =>
+            nodeKind(c) === 'class_body' ||
+            nodeKind(c) === 'interface_body' ||
+            nodeKind(c) === 'enum_body',
+        )
+    const end = body ? body.range().start.index : node.range().end.index
+    const slice = content.slice(start, end)
+    const raw =
+      ambientPrefix.length > 0 && !slice.trimStart().startsWith('declare ')
+        ? `${ambientPrefix}${slice}`
+        : slice
+    return normalizeContractText(raw)
+  }
+
+  if (k === 'type_alias_declaration') {
+    const start = declarationStartIndex(node)
+    const slice = content.slice(start, node.range().end.index)
+    const raw =
+      ambientPrefix.length > 0 && !slice.trimStart().startsWith('declare ')
+        ? `${ambientPrefix}${slice}`
+        : slice
+    return normalizeContractText(raw)
+  }
+
+  if (k === 'property_signature') {
+    const start = declarationStartIndex(node)
+    return normalizeContractText(content.slice(start, node.range().end.index))
+  }
+
+  if (k === 'field_definition' || k === 'public_field_definition') {
+    const start = declarationStartIndex(node)
+    const valueNode = node.field('value')
+    if (valueNode && TS_CALLABLE_VALUE_KINDS.has(nodeKind(valueNode))) {
+      const eqToken = node.children().find((c) => nodeKind(c) === '=')
+      const lhsEnd = eqToken ? eqToken.range().start.index : valueNode.range().start.index
+      const lhs = content.slice(start, lhsEnd).replace(/=\s*$/, '').trim()
+      const rhs = extractCallableExpressionHeader(valueNode, content).trim()
+      return normalizeContractText(`${lhs} = ${rhs}`)
+    }
+    if (valueNode) {
+      const eqToken = node.children().find((c) => nodeKind(c) === '=')
+      const end = eqToken ? eqToken.range().start.index : valueNode.range().start.index
+      return normalizeContractText(content.slice(start, end).replace(/=\s*$/, ''))
+    }
+    return normalizeContractText(content.slice(start, node.range().end.index))
+  }
+
+  if (k === 'variable_declarator') {
+    const declParent = node.parent()
+    const declParentKind = declParent ? nodeKind(declParent) : ''
+    const kw =
+      declParent &&
+      (declParentKind === 'lexical_declaration' || declParentKind === 'variable_declaration')
+        ? (declParent.children()[0]?.text().trim() ?? 'const')
+        : 'const'
+    const isDeclAmbient =
+      declParent?.parent() !== null &&
+      declParent?.parent() !== undefined &&
+      nodeKind(declParent.parent()!) === 'ambient_declaration'
+    const prefix = `${isDeclAmbient ? 'declare ' : ''}${kw} `
+
+    const nameNode = node.field('name')
+    if (nameNode && nodeKind(nameNode) !== 'identifier') {
+      return normalizeContractText(`${prefix}${name}`)
+    }
+
+    const start = node.range().start.index
+    const valueNode = node.field('value')
+    if (valueNode && TS_CALLABLE_VALUE_KINDS.has(nodeKind(valueNode))) {
+      const eqToken = node.children().find((c) => nodeKind(c) === '=')
+      const lhsEnd = eqToken ? eqToken.range().start.index : valueNode.range().start.index
+      const lhs = content.slice(start, lhsEnd).replace(/=\s*$/, '').trim()
+      const rhs = extractCallableExpressionHeader(valueNode, content).trim()
+      return normalizeContractText(`${prefix}${lhs} = ${rhs}`)
+    }
+    if (valueNode) {
+      const eqToken = node.children().find((c) => nodeKind(c) === '=')
+      const end = eqToken ? eqToken.range().start.index : valueNode.range().start.index
+      const lhs = content.slice(start, end).replace(/=\s*$/, '').trim()
+      return normalizeContractText(`${prefix}${lhs}`)
+    }
+    return normalizeContractText(`${prefix}${content.slice(start, node.range().end.index)}`)
+  }
+
+  if (k === 'enum_assignment') {
+    const nameNode = node.field('name')
+    return normalizeContractText(nameNode ? nameNode.text() : name)
+  }
+
+  if (k === 'property_identifier') {
+    return normalizeContractText(node.text())
+  }
+
+  if (k === 'pair' || k === 'property_definition') {
+    const keyNode = node.field('key')
+    const valueNode = node.field('value')
+    const keyText = keyNode ? keyNode.text().trim() : name
+    if (valueNode && TS_CALLABLE_VALUE_KINDS.has(nodeKind(valueNode))) {
+      const rhs = extractCallableExpressionHeader(valueNode, content).trim()
+      return normalizeContractText(`${keyText}: ${rhs}`)
+    }
+    return normalizeContractText(keyText)
+  }
+
+  if (k === 'assignment_expression') {
+    const left = node.field('left')
+    const right = node.field('right')
+    const leftText = left ? left.text().trim() : name
+    if (right && TS_CALLABLE_VALUE_KINDS.has(nodeKind(right))) {
+      const rhs = extractCallableExpressionHeader(right, content).trim()
+      return normalizeContractText(`${leftText} = ${rhs}`)
+    }
+    return normalizeContractText(leftText)
+  }
+
+  if (TS_CALLABLE_VALUE_KINDS.has(k)) {
+    return normalizeContractText(extractCallableExpressionHeader(node, content))
+  }
+
+  return undefined
+}
+
+/**
+ * Resolves the underlying callable AST node for a declaration node, if it represents a callable.
+ * @param node - Declaration AST node.
+ * @returns The callable node, or undefined when the symbol is not callable.
+ */
+function resolveCallableNode(node: SgNode): SgNode | undefined {
+  const k = nodeKind(node)
+  if (TS_CALLABLE_DECL_KINDS.has(k)) return node
+  if (
+    k === 'variable_declarator' ||
+    k === 'field_definition' ||
+    k === 'public_field_definition' ||
+    k === 'pair' ||
+    k === 'property_definition'
+  ) {
+    const value = node.field('value')
+    if (value && TS_CALLABLE_VALUE_KINDS.has(nodeKind(value))) return value
+  }
+  if (k === 'assignment_expression') {
+    const right = node.field('right')
+    if (right && TS_CALLABLE_VALUE_KINDS.has(nodeKind(right))) return right
+  }
+  return undefined
+}
+
+/**
+ * Extracts balanced `{...}` content starting at `openBraceIndex`.
+ * @param text - Line or string containing `{...}`.
+ * @param openBraceIndex - Index of the opening `{`.
+ * @returns Inner substring, or undefined if braces are unbalanced.
+ */
+function extractBalancedBraceContent(text: string, openBraceIndex: number): string | undefined {
+  if (text[openBraceIndex] !== '{') return undefined
+  let depth = 0
+  for (let i = openBraceIndex; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) {
+        return text.slice(openBraceIndex + 1, i)
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Splits a TypeScript type expression by a single-character top-level delimiter,
+ * respecting nested `<...>`, `(...)`, `{...}`, `[...]`, and `=>` arrows.
+ * @param text - Type expression text.
+ * @param delimiter - Single-character delimiter (e.g. `'|'`).
+ * @returns Trimmed non-empty segments.
+ */
+function splitTopLevelType(text: string, delimiter: string): string[] {
+  const parts: string[] = []
+  let angle = 0
+  let paren = 0
+  let brace = 0
+  let bracket = 0
+  let start = 0
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '=' && text[i + 1] === '>') {
+      i++
+      continue
+    }
+    if (ch === '<') angle++
+    else if (ch === '>' && angle > 0) angle--
+    else if (ch === '(') paren++
+    else if (ch === ')' && paren > 0) paren--
+    else if (ch === '{') brace++
+    else if (ch === '}' && brace > 0) brace--
+    else if (ch === '[') bracket++
+    else if (ch === ']' && bracket > 0) bracket--
+    else if (ch === delimiter && angle === 0 && paren === 0 && brace === 0 && bracket === 0) {
+      parts.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(text.slice(start).trim())
+  return parts.filter((part) => part.length > 0)
+}
+
+/**
+ * Strips matching outer parentheses from a type expression.
+ * @param text - Trimmed type expression.
+ * @returns Unwrapped expression.
+ */
+function stripOuterParens(text: string): string {
+  let current = text.trim()
+  while (current.startsWith('(') && current.endsWith(')')) {
+    let depth = 0
+    let wrapsEntire = true
+    for (let i = 0; i < current.length; i++) {
+      const ch = current[i]
+      if (ch === '(') depth++
+      else if (ch === ')') {
+        depth--
+        if (depth === 0 && i < current.length - 1) {
+          wrapsEntire = false
+          break
+        }
+      }
+    }
+    if (!wrapsEntire || depth !== 0) break
+    current = current.slice(1, -1).trim()
+  }
+  return current
+}
+
+/**
+ * Extracts the inner type argument of `Promise<Inner>` when `text` is a top-level `Promise<...>`.
+ * @param text - Trimmed type expression.
+ * @returns Inner type expression, or undefined when not a top-level `Promise<...>`.
+ */
+function unwrapPromiseType(text: string): string | undefined {
+  if (!text.startsWith('Promise<') || !text.endsWith('>')) return undefined
+  let depth = 0
+  for (let i = 'Promise'.length; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '=' && text[i + 1] === '>') {
+      i++
+      continue
+    }
+    if (ch === '<') depth++
+    else if (ch === '>') {
+      depth--
+      if (depth === 0) {
+        return i === text.length - 1 ? text.slice('Promise<'.length, i).trim() : undefined
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Strips trailing generic type arguments `<...>` from a simple or qualified type reference.
+ * @param text - Trimmed single type expression.
+ * @returns Base type name without generic arguments, or undefined if malformed.
+ */
+function stripTrailingTypeArgs(text: string): string | undefined {
+  const ltIdx = text.indexOf('<')
+  if (ltIdx === -1) return text
+  if (!text.endsWith('>')) return undefined
+  let depth = 0
+  for (let i = ltIdx; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '=' && text[i + 1] === '>') {
+      i++
+      continue
+    }
+    if (ch === '<') depth++
+    else if (ch === '>') {
+      depth--
+      if (depth === 0 && i < text.length - 1) return undefined
+    }
+  }
+  return depth === 0 ? text.slice(0, ltIdx).trim() : undefined
+}
+
+/**
+ * Extracts the unwrapped principal return type from a TypeScript type expression.
+ * Unwraps `Promise<T>` (`requiresUnwrap: true`), strips `| null` / `| undefined`
+ * (`requiresUnwrap: false`), and omits non-principal types (void, never, any, unknown,
+ * primitives, multi-branch unions, arrays/tuples/objects/functions).
+ * @param rawTypeText - Normalized return type expression text.
+ * @returns Principal type reference metadata, or undefined when no single principal exists.
+ */
+function extractTsReturnPrincipal(
+  rawTypeText: string,
+):
+  | { readonly typeName: string; readonly qualifier?: string; readonly requiresUnwrap: boolean }
+  | undefined {
+  let current = rawTypeText.trim()
+  let requiresUnwrap = false
+
+  for (let guard = 0; guard < 8; guard++) {
+    current = stripOuterParens(current)
+    if (current.length === 0) return undefined
+
+    const unionParts = splitTopLevelType(current, '|')
+    if (unionParts.length > 1) {
+      const nonNullable = unionParts.filter((part) => {
+        const cleaned = stripOuterParens(part)
+        return cleaned !== 'null' && cleaned !== 'undefined'
+      })
+      if (nonNullable.length !== 1) return undefined
+      current = nonNullable[0]!
+      continue
+    }
+
+    const promiseInner = unwrapPromiseType(current)
+    if (promiseInner !== undefined) {
+      requiresUnwrap = true
+      current = promiseInner
+      continue
+    }
+
+    break
+  }
+
+  current = stripOuterParens(current)
+  if (current.length === 0) return undefined
+  // Reject arrays, tuples, object types, function types, intersections, literals, type operators
+  if (
+    current.endsWith('[]') ||
+    current.startsWith('[') ||
+    current.startsWith('{') ||
+    current.includes('=>') ||
+    splitTopLevelType(current, '&').length > 1
+  ) {
+    return undefined
+  }
+
+  const base = stripTrailingTypeArgs(current)
+  if (base === undefined || base.length === 0) return undefined
+
+  const segments = base.split('.')
+  const typeName = segments[segments.length - 1]!
+  if (!/^[A-Za-z_$][\w$]*$/.test(typeName)) return undefined
+  if (TS_NON_PRINCIPAL_TYPES.has(typeName)) return undefined
+
+  if (segments.length > 1) {
+    const qualifierParts = segments.slice(0, -1)
+    if (!qualifierParts.every((seg) => /^[A-Za-z_$][\w$]*$/.test(seg))) return undefined
+    return {
+      typeName,
+      qualifier: qualifierParts.join('.'),
+      requiresUnwrap,
+    }
+  }
+
+  return { typeName, requiresUnwrap }
+}
+
+/**
+ * Extracts a JSDoc `@returns` / `@return` type expression from cleaned comment text.
+ * @param cleanedComment - Cleaned symbol comment text.
+ * @returns Normalized return type text, or undefined if absent.
+ */
+function extractJsDocReturnType(cleanedComment: string | undefined): string | undefined {
+  if (cleanedComment === undefined) return undefined
+  for (const line of cleanedComment.split('\n')) {
+    const match = /^\s*@returns?\s+\{/.exec(line)
+    if (!match) continue
+    const openIdx = line.indexOf('{', match.index)
+    const inner = extractBalancedBraceContent(line, openIdx)
+    const normalized = normalizeContractText(inner)
+    if (normalized !== undefined) return normalized
+  }
+  return undefined
+}
+
+/**
+ * Extracts JSDoc `@throws` / `@throw` / `@exception` type expressions from cleaned comment text.
+ * @param cleanedComment - Cleaned symbol comment text.
+ * @returns Ordered list of raw thrown type names.
+ */
+function extractJsDocThrowTypes(cleanedComment: string | undefined): string[] {
+  if (cleanedComment === undefined) return []
+  const results: string[] = []
+  for (const line of cleanedComment.split('\n')) {
+    const match = /^\s*@(?:throws?|exception)\s+\{/.exec(line)
+    if (!match) continue
+    const openIdx = line.indexOf('{', match.index)
+    const inner = extractBalancedBraceContent(line, openIdx)
+    if (inner === undefined) continue
+    for (const part of splitTopLevelType(inner, '|')) {
+      const cleaned = normalizeContractText(part)
+      if (cleaned !== undefined) results.push(cleaned)
+    }
+  }
+  return results
+}
+
+/**
+ * Splits a simple or qualified error type reference (`Error` or `ns.Error`) into name and qualifier.
+ * @param rawType - Raw type expression.
+ * @returns Parsed `typeName` and optional `qualifier`, or undefined when not a named type.
+ */
+function parseNamedTypeRef(
+  rawType: string,
+):
+  | { readonly typeName: string; readonly qualifier?: string; readonly displayName: string }
+  | undefined {
+  const base = stripTrailingTypeArgs(rawType.trim())
+  if (base === undefined || base.length === 0) return undefined
+  const segments = base.split('.')
+  const typeName = segments[segments.length - 1]!
+  if (!/^[A-Za-z_$][\w$]*$/.test(typeName)) return undefined
+  if (segments.length > 1) {
+    const qualifierParts = segments.slice(0, -1)
+    if (!qualifierParts.every((seg) => /^[A-Za-z_$][\w$]*$/.test(seg))) return undefined
+    const qualifier = qualifierParts.join('.')
+    return { typeName, qualifier, displayName: `${qualifier}.${typeName}` }
+  }
+  return { typeName, displayName: typeName }
+}
+
+/**
+ * Collects own-body `throw_statement` nodes inside a callable body without crossing into
+ * nested functions, methods, or classes.
+ * @param node - Current AST node inside the callable body.
+ * @param results - Accumulator of own-body `throw_statement` nodes.
+ */
+function collectOwnBodyThrows(node: SgNode, results: SgNode[]): void {
+  const k = nodeKind(node)
+  if (k === 'throw_statement') {
+    results.push(node)
+    return
+  }
+  for (const child of node.children()) {
+    if (TS_OWN_BODY_STOP_KINDS.has(nodeKind(child))) continue
+    collectOwnBodyThrows(child, results)
+  }
+}
+
+/**
+ * Unwraps outer `parenthesized_expression` nodes around an expression.
+ * @param node - Expression AST node.
+ * @returns Unwrapped expression node.
+ */
+function unwrapParensNode(node: SgNode): SgNode {
+  let current = node
+  while (nodeKind(current) === 'parenthesized_expression') {
+    const inner = current.children().find((c) => c.isNamed())
+    if (!inner) break
+    current = inner
+  }
+  return current
+}
+
+/**
+ * Extracts return contract fields and optional `ReturnPrincipalReferenceFact` for a callable node.
+ * Prefers native header return type over JSDoc `@returns`/`@return`.
+ * @param node - Symbol AST node.
+ * @param cleanedComment - Cleaned symbol comment.
+ * @param filePath - Workspace-prefixed file path.
+ * @returns Return contract fields and principal fact candidate (without `symbolId`).
+ */
+function extractReturnContract(
+  node: SgNode,
+  cleanedComment: string | undefined,
+  filePath: string,
+): {
+  readonly returnTypeText?: string | undefined
+  readonly returnTypeSupplement?: string | undefined
+  readonly principal?: Omit<ReturnPrincipalReferenceFact, 'symbolId'> | undefined
+} {
+  const callableNode = resolveCallableNode(node)
+  if (!callableNode) return {}
+
+  const returnTypeNode = callableNode.field('return_type')
+  if (returnTypeNode) {
+    const rawText = returnTypeNode.text().replace(/^\s*:\s*/, '')
+    const returnTypeText = normalizeContractText(rawText)
+    if (returnTypeText === undefined) return {}
+    const parsed = extractTsReturnPrincipal(returnTypeText)
+    return {
+      returnTypeText,
+      returnTypeSupplement: undefined,
+      ...(parsed !== undefined
+        ? {
+            principal: {
+              filePath,
+              typeName: parsed.typeName,
+              ...(parsed.qualifier !== undefined ? { qualifier: parsed.qualifier } : {}),
+              requiresUnwrap: parsed.requiresUnwrap,
+              location: locationOf(returnTypeNode, filePath),
+            },
+          }
+        : {}),
+    }
+  }
+
+  const jsDocReturn = extractJsDocReturnType(cleanedComment)
+  if (jsDocReturn !== undefined) {
+    const parsed = extractTsReturnPrincipal(jsDocReturn)
+    return {
+      returnTypeText: jsDocReturn,
+      returnTypeSupplement: jsDocReturn,
+      ...(parsed !== undefined
+        ? {
+            principal: {
+              filePath,
+              typeName: parsed.typeName,
+              ...(parsed.qualifier !== undefined ? { qualifier: parsed.qualifier } : {}),
+              requiresUnwrap: parsed.requiresUnwrap,
+              location: locationOf(node, filePath),
+            },
+          }
+        : {}),
+    }
+  }
+
+  return {}
+}
+
+/**
+ * Extracts throws contract fields and `ThrowTypeFact` candidates for a callable node.
+ * Combines own-body `throw new X(...)` and JSDoc `@throws` in canonical order (`body > documentation`),
+ * deduplicated, while ignoring rethrown `catch` variables.
+ * @param node - Symbol AST node.
+ * @param cleanedComment - Cleaned symbol comment.
+ * @param filePath - Workspace-prefixed file path.
+ * @returns Throws contract fields and throw fact candidates (without `sourceSymbolId`).
+ */
+function extractThrowsContract(
+  node: SgNode,
+  cleanedComment: string | undefined,
+  filePath: string,
+): {
+  readonly throwsText?: string | undefined
+  readonly throwsSupplement?: string | undefined
+  readonly throwFacts: readonly Omit<ThrowTypeFact, 'sourceSymbolId'>[]
+} {
+  const callableNode = resolveCallableNode(node)
+  if (!callableNode) return { throwFacts: [] }
+
+  const entries: Array<{ readonly displayName: string; readonly normalizedKey: string }> = []
+  const throwFacts: Array<Omit<ThrowTypeFact, 'sourceSymbolId'>> = []
+  const seenFactKey = new Set<string>()
+
+  const body = callableNode.field('body')
+  if (body) {
+    const throwStatements: SgNode[] = []
+    collectOwnBodyThrows(body, throwStatements)
+    for (const stmt of throwStatements) {
+      const rawOperand = stmt.children().find((c) => c.isNamed())
+      if (!rawOperand) continue
+      const operand = unwrapParensNode(rawOperand)
+      if (nodeKind(operand) === 'new_expression') {
+        const ctor = operand.field('constructor')
+        if (!ctor) continue
+        const parsed = parseNamedTypeRef(ctor.text())
+        if (!parsed) continue
+        entries.push({ displayName: parsed.displayName, normalizedKey: parsed.displayName })
+        const factKey = `body:${parsed.displayName}`
+        if (!seenFactKey.has(factKey)) {
+          seenFactKey.add(factKey)
+          throwFacts.push({
+            filePath,
+            typeName: parsed.typeName,
+            ...(parsed.qualifier !== undefined ? { qualifier: parsed.qualifier } : {}),
+            source: 'body',
+            location: locationOf(operand, filePath),
+          })
+        }
       }
     }
   }
 
-  const prev = target.prev()
-  if (prev && nodeKind(prev) === 'comment') {
-    return prev.text()
+  for (const docType of extractJsDocThrowTypes(cleanedComment)) {
+    const parsed = parseNamedTypeRef(docType)
+    if (!parsed) continue
+    entries.push({ displayName: parsed.displayName, normalizedKey: parsed.displayName })
+    const factKey = `doc:${parsed.displayName}`
+    if (!seenFactKey.has(factKey)) {
+      seenFactKey.add(factKey)
+      throwFacts.push({
+        filePath,
+        typeName: parsed.typeName,
+        ...(parsed.qualifier !== undefined ? { qualifier: parsed.qualifier } : {}),
+        source: 'documentation',
+        location: locationOf(node, filePath),
+      })
+    }
   }
-  return undefined
+
+  const throwsText = formatCanonicalThrows(entries)
+  return {
+    ...(throwsText !== undefined ? { throwsText, throwsSupplement: throwsText } : {}),
+    throwFacts,
+  }
+}
+
+/**
+ * Checks whether a call expression is directly awaited (`await call()` or `await (call())`).
+ * @param node - Call expression node.
+ * @returns True when the call site applies `await`.
+ */
+function isAwaitedCall(node: SgNode): boolean {
+  let parent = node.parent()
+  while (parent && nodeKind(parent) === 'parenthesized_expression') {
+    parent = parent.parent()
+  }
+  return parent !== null && nodeKind(parent) === 'await_expression'
+}
+
+/**
+ * Checks whether a call or `new` expression is the direct operand of a `throw` statement
+ * (including `throw new X(...)`, `throw factory()`, and `throw await factory()`).
+ * @param node - Call or construction expression node.
+ * @returns True when the node is the direct operand of a `throw_statement`.
+ */
+function isDirectThrowOperandCall(node: SgNode): boolean {
+  let parent = node.parent()
+  while (
+    parent &&
+    (nodeKind(parent) === 'parenthesized_expression' || nodeKind(parent) === 'await_expression')
+  ) {
+    parent = parent.parent()
+  }
+  return parent !== null && nodeKind(parent) === 'throw_statement'
+}
+
+/**
+ * Determines whether a `let` or `var` binding declared by `declaratorNode` is reassigned
+ * anywhere within its lexical/function scope.
+ * @param declaratorNode - The `variable_declarator` node.
+ * @param bindingName - Bound identifier name.
+ * @param declKeyword - Declaration keyword (`const`, `let`, or `var`).
+ * @returns True when the binding is reassigned (or mutated via `++`/`--`/for-in).
+ */
+function isBindingReassignedInScope(
+  declaratorNode: SgNode,
+  bindingName: string,
+  declKeyword: string,
+): boolean {
+  if (declKeyword === 'const') return false
+
+  const declNode = declaratorNode.parent()
+  let scopeNode = declNode?.parent() ?? null
+  while (scopeNode !== null) {
+    const k = nodeKind(scopeNode)
+    if (declKeyword === 'var') {
+      if (FUNCTION_SCOPE_KINDS.has(k) || k === 'program') break
+    } else {
+      if (
+        k === 'statement_block' ||
+        k === 'for_statement' ||
+        k === 'for_in_statement' ||
+        k === 'switch_body' ||
+        k === 'program'
+      ) {
+        break
+      }
+    }
+    scopeNode = scopeNode.parent()
+  }
+  if (scopeNode === null) return true
+
+  const declRange = declaratorNode.range()
+  const isSameNode = (n: SgNode): boolean =>
+    n.range().start.index === declRange.start.index && n.range().end.index === declRange.end.index
+
+  const walk = (current: SgNode): boolean => {
+    if (isSameNode(current)) return false
+    const k = nodeKind(current)
+    if (k === 'assignment_expression' || k === 'augmented_assignment_expression') {
+      const left = current.field('left')
+      if (left) {
+        const lk = nodeKind(left)
+        if (lk === 'identifier' && left.text().trim() === bindingName) return true
+        if (lk === 'object_pattern' || lk === 'array_pattern') {
+          const names = new Set<string>()
+          collectBoundNames(left, names)
+          if (names.has(bindingName)) return true
+        }
+      }
+    } else if (k === 'update_expression') {
+      const arg = current.field('argument')
+      if (arg && nodeKind(arg) === 'identifier' && arg.text().trim() === bindingName) {
+        return true
+      }
+    } else if (k === 'for_in_statement') {
+      const left = current.field('left')
+      if (left && nodeKind(left) === 'identifier' && left.text().trim() === bindingName) {
+        return true
+      }
+    }
+
+    for (const child of current.children()) {
+      if (walk(child)) return true
+    }
+    return false
+  }
+
+  return walk(scopeNode)
+}
+
+/**
+ * Returns the bound local identifier name if a call expression directly initializes a
+ * single-identifier `const`, or never-reassigned `let`/`var`, binding (excluding destructuring).
+ * @param callNode - Call expression AST node.
+ * @returns Binding name when proven never reassigned, or undefined.
+ */
+function extractAssignedBindingName(callNode: SgNode): string | undefined {
+  let expr: SgNode = callNode
+  let parent = expr.parent()
+  while (
+    parent &&
+    (nodeKind(parent) === 'parenthesized_expression' || nodeKind(parent) === 'await_expression')
+  ) {
+    expr = parent
+    parent = expr.parent()
+  }
+  if (!parent || nodeKind(parent) !== 'variable_declarator') return undefined
+
+  const valueNode = parent.field('value')
+  if (
+    !valueNode ||
+    valueNode.range().start.index !== expr.range().start.index ||
+    valueNode.range().end.index !== expr.range().end.index
+  ) {
+    return undefined
+  }
+
+  const nameNode = parent.field('name')
+  if (!nameNode || nodeKind(nameNode) !== 'identifier') return undefined
+
+  const bindingName = nameNode.text().trim()
+  if (bindingName.length === 0) return undefined
+
+  const declParent = parent.parent()
+  if (!declParent) return undefined
+  const declParentKind = nodeKind(declParent)
+  if (declParentKind !== 'lexical_declaration' && declParentKind !== 'variable_declaration') {
+    return undefined
+  }
+
+  const declKeyword = declParent.children()[0]?.text().trim() ?? ''
+  if (declKeyword !== 'const' && declKeyword !== 'let' && declKeyword !== 'var') {
+    return undefined
+  }
+
+  if (isBindingReassignedInScope(parent, bindingName, declKeyword)) {
+    return undefined
+  }
+
+  return bindingName
 }
 
 /**
@@ -577,6 +1541,7 @@ interface TsTypeDeclarationInfo {
 export const TS_MEMBER_NODE_KINDS: ReadonlySet<string> = new Set([
   'method_definition',
   'method_signature',
+  'abstract_method_signature',
   'property_signature',
   'field_definition',
   'public_field_definition',
@@ -601,7 +1566,9 @@ export interface TsDirectMemberEvidence {
  */
 export function typeScriptMemberSemantics(node: SgNode, name: string): MemberSemantics {
   if (name === 'constructor') return { kind: MemberKind.Constructor }
-  if (nodeKind(node) === 'method_signature') return { kind: MemberKind.Signature }
+  if (nodeKind(node) === 'method_signature' || nodeKind(node) === 'abstract_method_signature') {
+    return { kind: MemberKind.Signature }
+  }
   // Modifier keywords are parser tokens that precede the member name. A member merely named
   // `get`, `set`, or `static` has the name node first and no such token.
   const nameStart = node.field('name')?.range().start.index ?? Number.POSITIVE_INFINITY
@@ -1010,7 +1977,10 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       })
     }
     const root = sgRoot.root()
+    const fileDescription = extractTsFileDescription(root)
     const symbols: SymbolNode[] = []
+    const returnPrincipalFacts: ReturnPrincipalReferenceFact[] = []
+    const throwFacts: ThrowTypeFact[] = []
     const seenSymbol = new Set<string>()
     const exportedNames = new Set<string>()
     const exportBindings: TsExportBinding[] = []
@@ -1029,6 +1999,9 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       const col = node.range().start.column
       const key = `${kind}:${name}:${line}:${col}`
       if (seenSymbol.has(key)) return undefined
+      const declarationText = extractDeclarationText(node, kind, content, name)
+      const returnContract = extractReturnContract(node, comment, filePath)
+      const throwsContract = extractThrowsContract(node, comment, filePath)
       try {
         const symbol = createSymbolNode({
           name,
@@ -1045,9 +2018,34 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
             endColumn: selectionNode.range().end.column,
           },
           comment,
+          ...(declarationText !== undefined ? { declarationText } : {}),
+          ...(returnContract.returnTypeText !== undefined
+            ? { returnTypeText: returnContract.returnTypeText }
+            : {}),
+          ...(returnContract.returnTypeSupplement !== undefined
+            ? { returnTypeSupplement: returnContract.returnTypeSupplement }
+            : {}),
+          ...(throwsContract.throwsText !== undefined
+            ? { throwsText: throwsContract.throwsText }
+            : {}),
+          ...(throwsContract.throwsSupplement !== undefined
+            ? { throwsSupplement: throwsContract.throwsSupplement }
+            : {}),
         })
         seenSymbol.add(key)
         symbols.push(symbol)
+        if (returnContract.principal !== undefined) {
+          returnPrincipalFacts.push({
+            symbolId: symbol.id,
+            ...returnContract.principal,
+          })
+        }
+        for (const throwFact of throwsContract.throwFacts) {
+          throwFacts.push({
+            sourceSymbolId: symbol.id,
+            ...throwFact,
+          })
+        }
         return symbol
       } catch (error) {
         if (!(error instanceof RangeError)) throw error
@@ -1058,6 +2056,8 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
     const allNodes: SgNode[] = []
     const targetKinds = new Set([
       'function_declaration',
+      'generator_function_declaration',
+      'function_signature',
       'class_declaration',
       'abstract_class_declaration',
       'type_alias_declaration',
@@ -1076,7 +2076,8 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
 
     for (const node of allNodes) {
       switch (nodeKind(node)) {
-        case 'function_declaration': {
+        case 'function_declaration':
+        case 'generator_function_declaration': {
           const name = getName(node)
           if (name) {
             const sym = addSymbol(
@@ -1087,6 +2088,22 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
               extractComment(node),
             )
             if (sym && node.field('body') === null) {
+              signatureSymbolIds.add(sym.id)
+            }
+          }
+          break
+        }
+        case 'function_signature': {
+          const name = getName(node)
+          if (name) {
+            const sym = addSymbol(
+              name,
+              SymbolKind.Function,
+              node,
+              node.field('name'),
+              extractComment(node),
+            )
+            if (sym) {
               signatureSymbolIds.add(sym.id)
             }
           }
@@ -1115,7 +2132,8 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
           }
           break
         }
-        case 'method_signature': {
+        case 'method_signature':
+        case 'abstract_method_signature': {
           const name = getName(node)
           if (name) {
             const sym = addSymbol(
@@ -1184,7 +2202,11 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
           break
         }
         case 'export_statement': {
-          const decl = node.field('declaration')
+          const rawDecl = node.field('declaration')
+          const decl =
+            rawDecl && nodeKind(rawDecl) === 'ambient_declaration'
+              ? (rawDecl.children().find((c) => c.isNamed()) ?? rawDecl)
+              : rawDecl
           if (
             decl &&
             (nodeKind(decl) === 'lexical_declaration' || nodeKind(decl) === 'variable_declaration')
@@ -1244,7 +2266,11 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       const isDefaultExport = child
         .children()
         .some((candidate) => nodeKind(candidate) === 'default')
-      const decl = child.field('declaration')
+      const rawDecl = child.field('declaration')
+      const decl =
+        rawDecl && nodeKind(rawDecl) === 'ambient_declaration'
+          ? (rawDecl.children().find((c) => c.isNamed()) ?? rawDecl)
+          : rawDecl
       if (decl) {
         const name = getName(decl)
         if (isDefaultExport) {
@@ -1324,10 +2350,13 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
           : lang === Lang.Tsx
             ? 'tsx'
             : 'javascript',
+      ...(fileDescription !== undefined ? { fileDescription } : {}),
       symbols: withEnclosingTypeParents(symbols),
       imports,
       bindingFacts,
       callFacts,
+      ...(returnPrincipalFacts.length > 0 ? { returnPrincipalFacts } : {}),
+      ...(throwFacts.length > 0 ? { throwFacts } : {}),
       referenceFacts,
       parserState: {
         kind: 'typescript',
@@ -2570,6 +3599,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
     this.extractReturnTypeFacts(filePath, root, addFact)
     this.extractPropertyTypeFacts(filePath, root, addFact)
     this.extractConstructionAliasFacts(filePath, root, addFact)
+    this.extractCallInitializedBindingFacts(filePath, root, addFact)
     this.extractTypeAliasRhsFacts(filePath, root, addFact)
 
     return facts
@@ -2642,6 +3672,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         const key = `${CallForm.Constructor}:${receiverName ?? ''}:${name}:${location.line}:${location.column}`
         if (seen.has(key)) continue
         seen.add(key)
+        const isDirectThrowOperand = isDirectThrowOperandCall(node)
         facts.push({
           filePath,
           scopeId: filePath,
@@ -2652,6 +3683,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
           targetName: name,
           arity,
           location,
+          ...(isDirectThrowOperand ? { isDirectThrowOperand: true } : {}),
           metadata: undefined,
         })
       } else if (k === 'call_expression') {
@@ -2698,6 +3730,9 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         const key = `${form}:${receiverName ?? ''}:${name}:${location.line}:${location.column}`
         if (seen.has(key)) continue
         seen.add(key)
+        const unwrappedAtCallSite = isAwaitedCall(node)
+        const isDirectThrowOperand = isDirectThrowOperandCall(node)
+        const assignedBindingName = extractAssignedBindingName(node)
         facts.push({
           filePath,
           scopeId: filePath,
@@ -2708,6 +3743,9 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
           targetName: name,
           arity,
           location,
+          ...(unwrappedAtCallSite ? { unwrappedAtCallSite: true } : {}),
+          ...(isDirectThrowOperand ? { isDirectThrowOperand: true } : {}),
+          ...(assignedBindingName !== undefined ? { assignedBindingName } : {}),
           metadata: undefined,
         })
       }
@@ -2796,8 +3834,11 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       root,
       new Set([
         'function_declaration',
+        'generator_function_declaration',
+        'function_signature',
         'method_definition',
         'method_signature',
+        'abstract_method_signature',
         'arrow_function',
         'function_expression',
       ]),
@@ -2892,6 +3933,38 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         BindingSourceKind.ConstructorCall,
         targetName,
         locationOf(node, filePath),
+      )
+    }
+  }
+
+  /**
+   * Extracts call-initialized binding facts for single-identifier `const` or never-reassigned
+   * `let`/`var` bindings initialized by a call expression (excluding destructuring).
+   * @param filePath - Path of the file.
+   * @param root - SgNode root.
+   * @param addFact - Callback to add fact.
+   */
+  private extractCallInitializedBindingFacts(
+    filePath: string,
+    root: SgNode,
+    addFact: (
+      name: string,
+      sourceKind: BindingSourceKind,
+      targetName: string | undefined,
+      location: SourceLocation,
+      metadata?: Readonly<Record<string, unknown>>,
+    ) => void,
+  ): void {
+    const callNodes: SgNode[] = []
+    collectByKind(root, new Set(['call_expression']), callNodes)
+    for (const callNode of callNodes) {
+      const bindingName = extractAssignedBindingName(callNode)
+      if (bindingName === undefined) continue
+      addFact(
+        bindingName,
+        BindingSourceKind.CallInitialized,
+        undefined,
+        locationOf(callNode, filePath),
       )
     }
   }

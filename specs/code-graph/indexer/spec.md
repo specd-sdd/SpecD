@@ -474,6 +474,14 @@ A previously unresolved package import SHALL be reconsidered when its target bec
 
 To find the importers of a changed entry, the closure SHALL read only persisted steps, hydrated public bindings, and manifest facts prepared for the run. It MUST NOT scan every file to find them. A run that adds new code files (files an adapter analyzes, not documents, assets, or other non-code files) still re-extracts the existing code files that may contain previously unresolved imports (the addition-only fallback); that is how an import becomes resolvable when its target appears, and it is not a scan to find importers of a changed entry. A run that adds only non-code files MUST NOT trigger that fallback.
 
+### Requirement: Symbol contract indexing and cross-file principal resolution
+
+The indexer SHALL orchestrate symbol contract persistence and return-driven typing purely through the language-neutral `LanguageAdapter` contract and shared domain services — it MUST NOT branch on language identifiers, file extensions, or source syntax, and MUST NOT contain stub-specific merging logic.
+
+- **Pass 1 (per-file extraction and hydration)**: collect `FileNode.description`, cleaned comments, per-declaration contract text fields, unresolved return-principal reference facts, throw facts, and call-initialized binding facts from adapters for changed files, and hydrate persisted contract/principal facts for unchanged files without re-parsing them.
+- **Pass 2 (ordered cross-file resolution)**: before chunked relation building begins, run a cross-file pass that resolves all adapter-emitted principal return-type references to `returnPrincipalLogicalId` (and persists them onto the declarations), then during relation resolution resolve call-initialized bindings and call chains (bounded at depth 3 per routine) before resolving member calls on typed receivers and `throw factory()` calls. All `RETURNS` and `THROWS` relations SHALL flow through the shared resolution pipeline.
+- **Incremental equivalence**: `collectAffectedFileClosure` SHALL include `RETURNS` and `THROWS` via `SYMBOL_DEPENDENCY_RELATION_TYPES` and SHALL map persisted inference `resolution_steps` (including rejections) back to caller files (via `local_binding` `fromId` or symbol-to-file owner lookup). Adding, removing, or modifying a callee's return contract or moving a returned/thrown type SHALL produce the exact same persisted graph state on incremental indexing as on a clean full rebuild.
+
 ## Constraints
 
 - The `GraphStore` must be opened before calling the use case — the indexer does not manage store lifecycle

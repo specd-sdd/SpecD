@@ -1,5 +1,6 @@
 import {
   GraphStore,
+  type IncomingSymbolDependency,
   type IndexWriteSession,
   type IndexWriteSessionMetadata,
   type ImpactFrontierQuery,
@@ -715,12 +716,12 @@ export class SQLiteGraphStore extends GraphStore {
   }
 
   /**
-   * Retrieves all symbol callers across the graph.
+   * Retrieves all incoming symbol dependencies across `SYMBOL_DEPENDENCY_RELATION_TYPES`.
    *
-   * @returns Promise resolving to symbol-caller tuples.
+   * @returns Promise resolving to incoming symbol dependency rows.
    */
-  async getSymbolCallers(): Promise<Array<{ symbol: SymbolNode; callerFilePath: string }>> {
-    return this.client.sendRequest('getSymbolCallers', {})
+  async getIncomingSymbolDependencies(): Promise<IncomingSymbolDependency[]> {
+    return this.client.sendRequest('getIncomingSymbolDependencies', {})
   }
 
   /**

@@ -12,12 +12,15 @@
   ],
   "implementation": [
     {
-      "file": "sdk:src/orchestration/project-relative-path.ts",
-      "symbols": ["toProjectRelativePath", "splitWorkspaceIdentity"]
-    },
-    {
       "file": "sdk:src/orchestration/run-graph-search.ts",
       "symbols": ["runGraphSearch"]
+    },
+    {
+      "file": "sdk:test/orchestration/run-graph-search.spec.ts"
+    },
+    {
+      "file": "sdk:src/orchestration/_shared/graph-symbol-summary.ts",
+      "symbols": ["GraphSymbolSummary", "projectGraphSymbolSummary"]
     }
   ]
 }

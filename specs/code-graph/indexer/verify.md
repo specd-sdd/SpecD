@@ -1613,3 +1613,18 @@
 - **THEN** existing code files that may hold previously unresolved imports are re-extracted
 - **AND** an import whose target workspace file just appeared resolves and equals a clean rebuild
 - **AND** a run that adds only a non-code file (a document or an asset) does not trigger that re-extraction
+
+### Requirement: Symbol contract indexing and cross-file principal resolution
+
+#### Scenario: Incremental reindex after return contract change equals clean rebuild
+
+- **GIVEN** an indexed project where file A calls `const x = repo.load(id); x.archive()` and file B declares `repo.load` without a return type
+- **WHEN** file B is updated to declare `: Change` on `repo.load` and incremental indexing runs
+- **THEN** `collectAffectedFileClosure` re-processes file A via persisted inference `resolution_steps`
+- **AND** the resulting `returnPrincipalLogicalId`, `RETURNS`, and `CALLS` (`x.archive`) edges match a clean full rebuild identically
+
+#### Scenario: Cross-file principal resolution succeeds regardless of Pass 2 chunk ordering
+
+- **GIVEN** caller file A and callee file B placed in different Pass 2 indexing chunks
+- **WHEN** `IndexCodeGraph` indexes the workspace
+- **THEN** file B's `returnPrincipalLogicalId` is resolved before chunked relation building so file A's return-typed member call resolves deterministically

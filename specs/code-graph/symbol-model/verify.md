@@ -43,6 +43,13 @@
 - **AND** the Go node has neither field
 - **AND** namespace data does not change `FileNode` equality
 
+#### Scenario: FileNode carries optional description without embedding
+
+- **GIVEN** a `FileNode` created with `description: "Domain model"`
+- **WHEN** the file node is inspected and compared against another `FileNode` with the same `path` and a different `description`
+- **THEN** equality still holds based solely on `path`
+- **AND** `FileNode` exposes no `embedding` property
+
 ### Requirement: Spec node
 
 #### Scenario: SpecNode equality by specId
@@ -94,7 +101,7 @@
 
 - **GIVEN** a TypeScript file with `/** Computes the hash. */` immediately before `function computeHash()`
 - **WHEN** the symbol is extracted
-- **THEN** `comment` is `'/** Computes the hash. */'`
+- **THEN** `comment` is `'Computes the hash.'`
 
 #### Scenario: Symbol without comment
 
@@ -122,6 +129,12 @@
 - **GIVEN** a symbol extracted from a file with `projectRelativePath` `packages/core/src/index.ts`
 - **WHEN** the `SymbolNode` is created
 - **THEN** its `projectRelativePath` equals `packages/core/src/index.ts`
+
+#### Scenario: SymbolNode stores optional contract fields and cleaned comment
+
+- **GIVEN** a `SymbolNode` with `declarationText`, `returnTypeText`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`, and cleaned `comment`
+- **WHEN** `returnTypeText` is already present in `declarationText`
+- **THEN** `returnTypeSupplement` is `undefined` while `throwsSupplement` carries only thrown types not shown in `declarationText`
 
 ### Requirement: File analysis model
 
@@ -236,6 +249,12 @@
 - **WHEN** graph relations are built from archived traceability
 - **THEN** a `COVERS_SYMBOL` relation connects the spec node to that symbol node
 
+#### Scenario: Shared relation sets include RETURNS and THROWS
+
+- **WHEN** `SYMBOL_DEPENDENCY_RELATION_TYPES` and `SYMBOL_TRAVERSAL_RELATION_TYPES` are inspected
+- **THEN** `SYMBOL_DEPENDENCY_RELATION_TYPES` contains exactly `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS`
+- **AND** `SYMBOL_TRAVERSAL_RELATION_TYPES` contains those five plus `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES`
+
 ### Requirement: Relation value object
 
 #### Scenario: Relation equality by source, target, and type
@@ -345,6 +364,13 @@
 - **GIVEN** a parameter type annotation cannot be resolved to a known symbol
 - **WHEN** scoped binding resolution runs
 - **THEN** no persisted relation is emitted for that unresolved type
+
+#### Scenario: Return position emits RETURNS and direct throw construction emits THROWS without duplicates
+
+- **GIVEN** a resolved return-position type reference to `Change` and a resolved direct throw operand `new InvalidChangeError()`
+- **WHEN** scoped binding and call resolution emits relations
+- **THEN** a `RETURNS` relation (and no `USES_TYPE` relation for that return position) is emitted to `Change`
+- **AND** a `THROWS` relation (and no `CONSTRUCTS` relation for that throw operand) is emitted to `InvalidChangeError`
 
 ### Requirement: Qualified reference facts
 

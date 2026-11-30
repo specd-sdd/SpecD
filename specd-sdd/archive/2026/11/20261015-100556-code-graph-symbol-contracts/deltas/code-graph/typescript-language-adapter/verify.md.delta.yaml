@@ -1,0 +1,33 @@
+- op: added
+  description: 'Add TypeScript/JS symbol contract and file description verification scenarios'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Indexed TypeScript type-member association$'
+  content: |
+    ### Requirement: TypeScript and JavaScript symbol contracts and file descriptions
+
+    #### Scenario: Abstract method signature emitted as shape member with native declarationText
+
+    - **GIVEN** a TypeScript abstract class declaring `abstract load(id: string): Promise<Change>;`
+    - **WHEN** the TypeScript language adapter analyzes the file
+    - **THEN** `load` is emitted as `SymbolKind.Method` with `parentId` set to the abstract class and `DeclarationOccurrenceForm.Signature`
+    - **AND** `declarationText` is `"abstract load(id: string): Promise<Change>"` without trailing semicolon
+    - **AND** the principal return-type reference targets `Change` with `requiresUnwrap = true`
+
+    #### Scenario: Direct throw construction replaces CONSTRUCTS and awaits mark unwrap
+
+    - **GIVEN** a TypeScript async function that executes `const item = await repo.load(id); throw new NotFoundError(id);`
+    - **WHEN** the TypeScript language adapter analyzes the file
+    - **THEN** the `repo.load` call fact has `unwrappedAtCallSite = true` and emits a call-initialized binding fact for `item`
+    - **AND** `throw new NotFoundError(id)` is marked as a direct throw operand so resolution emits `THROWS` instead of `CONSTRUCTS`
+    - **AND** `throwsText` and `throwsSupplement` both contain `"NotFoundError"`
+
+    #### Scenario: TypeScript .d.ts keeps literal filePath surface
+
+    - **GIVEN** sibling files `helper.js` and `helper.d.ts` in the same workspace
+    - **WHEN** the TypeScript language adapter analyzes both files
+    - **THEN** each file retains its literal `filePath` as `surface` without merging declarations across files

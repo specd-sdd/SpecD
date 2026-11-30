@@ -1,0 +1,13 @@
+- op: added
+  description: 'Include declarationText in graph search output formats and CLI schema'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Semantic-first candidate lanes$'
+  content: |
+    ### Requirement: Declaration text in search output
+
+    `specd graph search` SHALL surface the flat `declarationText` field from `runGraphSearch` symbol summaries in `text`, `json`, and `toon` output formats (omitting or leaving it absent when `undefined`), and SHALL update its CLI output schema and `docs/cli/graph.md` documentation to reflect the explicit symbol summary shape with `declarationText` rather than raw `SymbolNode`.

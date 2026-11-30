@@ -42,6 +42,12 @@ The orchestration SHALL project canonical symbol locations to `projectRelativePa
 
 `runGraphHotspots` SHALL return pure structured data. Terminal tables, text formatting, and CLI omission notices remain in host presenters.
 
+### Requirement: Explicit stable symbol summary
+
+`runGraphHotspots` SHALL project each hotspot entry's `symbol` through an explicit, flat, stable symbol summary containing only today's fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`) instead of embedding the raw `SymbolNode`.
+
+None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into hotspot output.
+
 ## Spec Dependencies
 
 - [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access

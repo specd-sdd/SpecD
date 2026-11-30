@@ -12,7 +12,25 @@
   "implementation": [
     {
       "file": "code-graph:src/infrastructure/tree-sitter/typescript-language-adapter.ts",
-      "symbols": ["TypeScriptLanguageAdapter"]
+      "symbols": [
+        "TypeScriptLanguageAdapter",
+        "extractDeclarationText",
+        "extractAssignedBindingName",
+        "isBindingReassignedInScope",
+        "extractCallInitializedBindingFacts",
+        "extractReturnTypeFacts"
+      ]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/reference-fact-helpers.ts",
+      "symbols": ["withOwnerParents"]
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/typescript-language-adapter.spec.ts"
     }
   ],
   "optimizations": {

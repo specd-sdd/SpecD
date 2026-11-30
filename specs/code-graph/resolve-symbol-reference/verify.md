@@ -305,3 +305,31 @@
 - **GIVEN** `import:package` steps from TypeScript, Python, Go, and PHP files
 - **WHEN** each reference is resolved
 - **THEN** the resolver follows each step without a language branch
+
+### Requirement: Return principal resolution and return-driven binding typing
+
+#### Scenario: Call chain within depth 3 resolves and depth 4 stops with reason
+
+- **GIVEN** typed callees forming a 4-step chain `a().b().c().d()` inside one routine
+- **WHEN** return-driven typing runs
+- **THEN** steps 1 through 3 resolve their member calls deterministically
+- **AND** step 4 emits no edge and records `inference-depth-exceeded` in `resolution_steps`
+
+#### Scenario: Async callee requires call-site unwrap
+
+- **GIVEN** an async callee whose `returnPrincipalRequiresUnwrap` is `true`
+- **WHEN** one caller writes `const x = await repo.load(id); x.archive()` (`unwrappedAtCallSite = true`) and another omits `await` (`unwrappedAtCallSite = false`)
+- **THEN** the awaited binding resolves `x.archive()`
+- **AND** the non-awaited binding emits no `CALLS` edge and records `unwrap-required-missing`
+
+#### Scenario: Overload signatures govern principal and disagreeing overloads stay ambiguous
+
+- **GIVEN** an overloaded function whose `signature` occurrences disagree on their return principal (one returns `Alpha`, another returns `Beta`)
+- **WHEN** return-driven typing inspects the callee's logical symbol
+- **THEN** no binding type is inferred and `overload-return-mismatch` is recorded in `resolution_steps`
+
+#### Scenario: Direct throw factory call emits THROWS via return-driven typing
+
+- **GIVEN** a helper `createNotFound(): NotFoundError` and a caller executing `throw createNotFound()`
+- **WHEN** return-driven typing resolves the direct throw call
+- **THEN** a `THROWS` relation is emitted from the caller to `NotFoundError`

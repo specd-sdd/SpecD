@@ -12,25 +12,16 @@
   "implementation": [
     {
       "file": "code-graph:src/domain/ports/graph-store.ts",
-      "symbols": ["GraphStore"]
+      "symbols": ["GraphStore", "IncomingSymbolDependency"]
     },
     {
-      "file": "code-graph:test/helpers/in-memory-graph-store.ts",
-      "symbols": ["InMemoryGraphStore"]
+      "file": "code-graph:src/domain/ports/index.ts"
     },
     {
-      "file": "code-graph:test/domain/ports/graph-store.contract.ts",
-      "symbols": ["graphStoreContractTests"]
+      "file": "code-graph:test/helpers/in-memory-graph-store.ts"
     },
     {
-      "file": "code-graph:src/application/services/session-reference-store.ts",
-      "symbols": ["SessionReferenceStore"]
-    },
-    {
-      "file": "code-graph:src/domain/errors/graph-derivation-mismatch-error.ts"
-    },
-    {
-      "file": "code-graph:test/application/use-cases/search-code-graph.spec.ts"
+      "file": "code-graph:test/domain/ports/graph-store.contract.ts"
     }
   ],
   "optimizations": {

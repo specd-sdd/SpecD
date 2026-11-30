@@ -1,0 +1,129 @@
+--- spec.md ---
+# SDK Run Graph Hotspots
+
+## Purpose
+
+Provides a host-agnostic SDK orchestration function `runGraphHotspots` that ranks code graph symbols by coupling impact and projects symbol file locations to `projectRelativePath`. Hosts (CLI, MCP, IDE plugins) consume this orchestrator directly.
+
+## Requirements
+
+### Requirement: runGraphHotspots orchestration
+
+`runGraphHotspots(ctx: SdkHostContext, input?: RunGraphHotspotsInput): Promise<RunGraphHotspotsResult>` SHALL:
+
+1. Accept hotspot filtering options covering 100% of code-graph hotspot options:
+   - `workspace`: optional workspace name filter.
+   - `kinds`: optional array of symbol kinds.
+   - `file` or `filePath`: optional file path filter.
+   - `excludePaths`: optional array of path glob exclusions.
+   - `excludeWorkspaces`: optional array of workspace exclusions.
+   - `limit`: optional maximum entries to return (defaulting to 20).
+   - `minScore`: optional minimum coupling score threshold (defaulting to 1).
+   - `minRisk`: optional minimum risk level (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
+   - `includeImporterOnly`: optional boolean to include symbols whose score is derived only from file importers.
+   - `categories`: optional array of file categories (`source`, `test`, `ignored`).
+   - `includeTests`: optional boolean to include test files in analysis.
+   - `includeIgnored`: optional boolean to include ignored files in analysis.
+   - `provider`: optional pre-opened caller-owned `CodeGraphProvider`.
+2. When `input.provider` is omitted, open a transient provider using `withOpenGraphProvider(ctx, ...)`. When provided, execute on the supplied open provider directly.
+3. Forward all options to `provider.getHotspots(...)`.
+4. Project each hotspot entry's location to `projectRelativePath` using project configuration and workspace code roots (`ctx.kernel.project.getConfig.execute()`).
+5. Include derived `workspace` name, symbol payload, `score`, `directCallers`, `crossWorkspaceCallers`, `fileImporters`, and `riskLevel`.
+6. Return `RunGraphHotspotsResult` containing `totalSymbols`, `entries`, and `omittedCounts`.
+
+### Requirement: Elimination of displayPath
+
+`RunGraphHotspotsResult` entries SHALL expose `projectRelativePath` and SHALL NOT expose `displayPath`.
+
+### Requirement: Pure path projection
+
+The orchestration SHALL project canonical symbol locations to `projectRelativePath` using project and workspace configuration alone, without extra graph store queries.
+
+### Requirement: No presenter formatting
+
+`runGraphHotspots` SHALL return pure structured data. Terminal tables, text formatting, and CLI omission notices remain in host presenters.
+
+### Requirement: Explicit stable symbol summary
+
+`runGraphHotspots` SHALL project each hotspot entry's `symbol` through an explicit, flat, stable symbol summary containing only today's fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`) instead of embedding the raw `SymbolNode`.
+
+None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into hotspot output.
+
+## Spec Dependencies
+
+- [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access
+- [`sdk:with-open-graph-provider`](../with-open-graph-provider/spec.md) — provider lifecycle helper
+- [`core:config`](../../../../specs/core/config/spec.md) — project configuration and workspace code roots
+- [`code-graph:composition`](../../../../specs/code-graph/composition/spec.md) — code graph provider composition
+- [`code-graph:hotspots`](../../../../specs/code-graph/hotspots/spec.md) — hotspot ranking algorithm
+
+--- verify.md ---
+# Verification: SDK Run Graph Hotspots
+
+## Requirements
+
+### Requirement: runGraphHotspots orchestration
+
+#### Scenario: Hotspots ranked with transient provider
+
+- **GIVEN** an indexed project graph
+- **WHEN** `runGraphHotspots(ctx)` is executed without a caller-provided provider
+- **THEN** a transient provider is opened and `computeHotspots` is invoked
+- **AND** `totalSymbols`, `entries`, and `omittedCounts` are returned
+- **AND** the provider is cleanly closed after execution
+
+#### Scenario: Hotspots with caller-owned open provider
+
+- **GIVEN** an open caller-provided `CodeGraphProvider`
+- **WHEN** `runGraphHotspots(ctx, { provider })` is executed
+- **THEN** computation runs directly on the open provider without closing it
+
+#### Scenario: Entries include projectRelativePath and workspace
+
+- **GIVEN** hotspot results across workspaces
+- **WHEN** `runGraphHotspots` returns ranked entries
+- **THEN** each entry exposes `projectRelativePath` corresponding to the repository root
+- **AND** each entry exposes the owning `workspace` name
+
+#### Scenario: All hotspot options forwarded to provider
+
+- **GIVEN** hotspot options including `kinds`, `workspace`, `excludePaths`, `excludeWorkspaces`, `limit`, `minScore`, `minRisk`, `includeImporterOnly`, `categories`, `includeTests`, and `includeIgnored`
+- **WHEN** `runGraphHotspots(ctx, input)` is executed
+- **THEN** all options are forwarded to `provider.getHotspots(...)` without modification
+
+#### Scenario: Aliases file and filePath behave identically
+
+- **GIVEN** requests using either `file` or `filePath`
+- **WHEN** `runGraphHotspots` is executed
+- **THEN** both spellings map to the same `filePath` option on `provider.getHotspots(...)`
+
+### Requirement: Elimination of displayPath
+
+#### Scenario: displayPath is omitted from hotspot entries
+
+- **WHEN** `runGraphHotspots` returns ranked entries
+- **THEN** no entry contains `displayPath`
+
+### Requirement: Pure path projection
+
+#### Scenario: Hotspot projection uses configuration alone
+
+- **WHEN** hotspot symbol paths are mapped to `projectRelativePath`
+- **THEN** mapping derives from workspace code roots without extra provider lookups
+
+### Requirement: No presenter formatting
+
+#### Scenario: Pure structured data returned
+
+- **WHEN** `runGraphHotspots` completes
+- **THEN** output is a structured object with no table rendering, terminal padding, or omission notice strings
+
+### Requirement: Explicit stable symbol summary
+
+#### Scenario: Hotspot entry omits all new SymbolNode contract fields
+
+- **GIVEN** a hotspot symbol persisted with `declarationText`, `returnTypeText`, `throwsText`, and `returnPrincipalLogicalId`
+- **WHEN** `runGraphHotspots` returns hotspot entries
+- **THEN** each entry's `symbol` contains only the established summary fields and cleaned `comment`
+- **AND** none of the seven new contract fields are present on the returned object
+

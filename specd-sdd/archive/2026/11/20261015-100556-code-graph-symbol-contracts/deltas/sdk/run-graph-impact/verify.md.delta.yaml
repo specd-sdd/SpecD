@@ -1,0 +1,18 @@
+- op: added
+  description: 'Add verification scenario ensuring runGraphImpact projects explicit stable symbol summaries'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: No presenter formatting$'
+  content: |
+    ### Requirement: Explicit stable symbol summary
+
+    #### Scenario: Impact result omits all new SymbolNode contract fields across all symbol slots
+
+    - **GIVEN** symbols persisted with `declarationText`, `returnTypeText`, `throwsText`, and `returnPrincipalLogicalId`
+    - **WHEN** `runGraphImpact` returns ambiguous candidates, physical-only targets, or resolved symbol impact
+    - **THEN** every returned symbol object contains only the established summary fields and cleaned `comment`
+    - **AND** none of the seven new contract fields are present on any returned symbol object

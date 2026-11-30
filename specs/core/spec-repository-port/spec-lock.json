@@ -31,29 +31,29 @@
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:96ded22ba3b301aed6fe783884db8bb14af5c954fef8e70d0396b54da313dfc8",
-          "lastModified": "2026-07-25T11:53:31.128Z"
+          "hash": "sha256:cb152d0f146cb1793d3e67d875cd2ad86f7eed7bb20a4037aff5100947f3db7c",
+          "lastModified": "2026-11-13T16:47:27.498Z"
         },
         "verify.md": {
-          "hash": "sha256:3c75c026972938c761d61c797be48623a5be50a010fcc3c1bce003f8c4b35ae2",
-          "lastModified": "2026-07-25T11:53:31.128Z"
+          "hash": "sha256:bb41977202cd5cb86f2df5682183bce0069506a76312b6d12fddf3a400bfbcab",
+          "lastModified": "2026-11-13T16:47:27.498Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# SpecRepository Port\n\n## Rules\n- Extends `Repository`; immutable `workspace()`/`ownership()`/`isExternal()` from construction. One instance per workspace.\n- `get(name)` → `Spec|null` (no content): workspace, name, `artifacts[]` ({filename,lastModified}), `persistedStateStamp`, `generatedMetadataStamp`; helpers `filenames`/`hasArtifact`. No hashes/fingerprint.\n- `list(prefix?, options?)` → `ListResult<SpecListEntry>`; sort capability path asc; no default limit. Options: `includeSummary`, `includeMeta` (never hash on Meta).\n- `SpecListEntry` required: workspace, path, title (metadata title → last path segment). Summary: optimizedDescription → description → extract from spec.md. `includeMeta` adds artifacts/persistedStateMeta/generatedMetadataMeta without hash. include* = projection only; no extra I/O. Per-entry resolve errors swallowed.\n- `artifact`/`save` only schema-valid artifact filenames; `spec-lock.json` NOT via artifact API — use persisted-state ops. Path confinement to spec dir.\n- `save`: `readOnly` → `ReadOnlyWorkspaceError` before I/O; else conflict via `originalHash` → `ArtifactConflictError` unless `force`.\n- `delete` removes entire spec dir. `resolveFromPath` → `{specPath,specId}` | `{crossWorkspaceHint}` | null; relative needs `from`, pure.\n- `readMetadataSnapshot` kinds: present|missing|invalid — NOT freshness. `writeMetadataSnapshot` full replace with `expectedRevision` (null=create). Replaces old metadata()/saveMetadata(). No generate/freshness here.\n- Aggregate: `readPersistedState`/`writePersistedState` (atomic, expectedRevision); `persistedStateMeta`/`generatedMetadataMeta` (hash opt-in); `specFingerprint` = hash of sorted JSON {artifacts contentHashes, persistedStateHash or `__absent__`}; `artifactMeta`. No raw SpecLockData; no separate `persistedStateHash` method. `metadata.json` not fingerprint input.\n- `search(query)` → SpecSearchResult[] (spec, score, matches{filename,line,snippet≤120}); score desc.\n- Abstract class; abstract storage methods listed in full spec. `count()` = list.meta.total from index. `reindex()` rebuilds `{configPath}/tmp/fs-cache/specs/<workspace>/`. FS adapters expose absolute `specsPath`.\n\n## Constraints\n- Single workspace, immutable binding.\n- get/list never load artifact content; search may.\n- ArtifactConflictError sole concurrency error for save/writePersistedState/writeMetadataSnapshot.\n- writeMetadataSnapshot NOT readOnly-guarded (cache vs canonical ownership distinct); save/writePersistedState ARE.\n- Reads always allowed on readOnly.\n- No direct sidecar access by app logic; no validate-cache helpers; no freshness classification on port.\n- list includeMeta NEVER returns hashes.",
+      "value": "# SpecRepository Port\n\n## Rules\n- Extends `Repository`; immutable `workspace()`/`ownership()`/`isExternal()` from construction. One instance per workspace.\n- `get(name)` → `Spec|null` (no content): workspace, name, `artifacts[]` ({filename,lastModified}), `persistedStateStamp`, `generatedMetadataStamp`; helpers `filenames`/`hasArtifact`. No hashes/fingerprint.\n- `list(prefix?, options?)` → `ListResult<SpecListEntry>`; sort capability path asc; no default limit. Options: `includeSummary`, `includeMeta` (never hash on Meta).\n- `SpecListEntry` required: workspace, path, title (metadata title → last path segment). Summary: optimizedDescription → description → extract from spec.md. `includeMeta` adds artifacts/persistedStateMeta/generatedMetadataMeta without hash. include* = projection only; no extra I/O. Per-entry resolve errors swallowed.\n- `artifact`/`save` only schema-valid artifact filenames; `spec-lock.json` NOT via artifact API — use persisted-state ops. Path confinement to spec dir.\n- `save`: `readOnly` → `ReadOnlyWorkspaceError` before I/O; else conflict via `originalHash` → `ArtifactConflictError` unless `force`.\n- `delete` removes entire spec dir. `resolveFromPath` → `{specPath,specId}` | `{crossWorkspaceHint}` | null; relative needs `from`, pure.\n- `readMetadataSnapshot` kinds: present|missing|invalid — NOT freshness. `writeMetadataSnapshot` full replace with `expectedRevision` (null=create). Replaces old metadata()/saveMetadata(). No generate/freshness here.\n- Aggregate: `readPersistedState`/`writePersistedState` (atomic, expectedRevision); `persistedStateMeta`/`generatedMetadataMeta` (hash opt-in); `specFingerprint` = hash of sorted JSON {artifacts contentHashes, persistedStateHash or `__absent__`}; `artifactMeta`. No raw SpecLockData; no separate `persistedStateHash` method. `metadata.json` not fingerprint input.\n- `readPersistedState(spec, options?)`: default strict — bare/empty/malformed `dependsOn` → `InvalidSpecLockError`. `options.lenientDependsOn: true` returns invalid `dependsOn` as stored; other fields still strict. For dependency-repair mutations (`remove`/`set`/`clear` of `core:update-persisted-spec-deps`). Read never rewrites sidecar. `writePersistedState` compares `expectedRevision` via lenient read (revision only), so invalid-`dependsOn` lock can be replaced.\n- `search(query)` → SpecSearchResult[] (spec, score, matches{filename,line,snippet≤120}); score desc.\n- Abstract class; abstract storage methods listed in full spec. `count()` = list.meta.total from index. `reindex()` rebuilds `{configPath}/tmp/fs-cache/specs/<workspace>/`. FS adapters expose absolute `specsPath`.\n\n## Constraints\n- Single workspace, immutable binding.\n- get/list never load artifact content; search may.\n- ArtifactConflictError sole concurrency error for save/writePersistedState/writeMetadataSnapshot.\n- writeMetadataSnapshot NOT readOnly-guarded (cache vs canonical ownership distinct); save/writePersistedState ARE.\n- Reads always allowed on readOnly.\n- No direct sidecar access by app logic; no validate-cache helpers; no freshness classification on port.\n- list includeMeta NEVER returns hashes.\n- No separate `persistedStateHash` method; use `persistedStateMeta(spec, { includeHash: true })?.hash`.\n",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:96ded22ba3b301aed6fe783884db8bb14af5c954fef8e70d0396b54da313dfc8",
-          "lastModified": "2026-07-25T11:53:31.128Z"
+          "hash": "sha256:cb152d0f146cb1793d3e67d875cd2ad86f7eed7bb20a4037aff5100947f3db7c",
+          "lastModified": "2026-11-13T16:47:27.498Z"
         },
         "verify.md": {
-          "hash": "sha256:3c75c026972938c761d61c797be48623a5be50a010fcc3c1bce003f8c4b35ae2",
-          "lastModified": "2026-07-25T11:53:31.128Z"
+          "hash": "sha256:bb41977202cd5cb86f2df5682183bce0069506a76312b6d12fddf3a400bfbcab",
+          "lastModified": "2026-11-13T16:47:27.498Z"
         }
       }
     }

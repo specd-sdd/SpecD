@@ -105,8 +105,8 @@ Unlike `upsertFile` which replaces all data for a file, `addRelations` is purely
 
 - **`getFile(path: string): Promise<FileNode | undefined>`** — retrieve a file node by canonical workspace-prefixed path
 - **`getSymbol(id: string): Promise<SymbolNode | undefined>`** — retrieve a symbol by id
-- **`getCallers(symbolId: string): Promise<Relation[]>`** — all incoming symbol dependency relations where `target` matches. At minimum this includes `CALLS`, `CONSTRUCTS`, and `USES_TYPE`.
-- **`getCallees(symbolId: string): Promise<Relation[]>`** — all outgoing symbol dependency relations where `source` matches. At minimum this includes `CALLS`, `CONSTRUCTS`, and `USES_TYPE`.
+- **`getCallers(symbolId: string): Promise<Relation[]>`** — all incoming symbol dependency relations where `target` matches. At minimum this includes `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS`.
+- **`getCallees(symbolId: string): Promise<Relation[]>`** — all outgoing symbol dependency relations where `source` matches. At minimum this includes `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS`.
 - **`getImporters(filePath: string): Promise<Relation[]>`** — all `IMPORTS` relations where `target` matches
 - **`getImportees(filePath: string): Promise<Relation[]>`** — all `IMPORTS` relations where `source` matches
 - **`getExtenders(symbolId: string): Promise<Relation[]>`** — all `EXTENDS` relations where `target` matches
@@ -152,7 +152,7 @@ The contract SHALL remain backend-neutral: it defines predicate and result seman
   is requested.
 
 These operations MUST support `CALLS`, `CONSTRUCTS`, `USES_TYPE`,
-`EXTENDS`, `IMPLEMENTS`, and `OVERRIDES`. Inputs SHALL be deduplicated
+`RETURNS`, `THROWS`, `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES`. Inputs SHALL be deduplicated
 without changing observable meaning. Unknown symbol ids SHALL be omitted.
 Results MUST be deterministic across backends: symbols ordered by requested id
 order and relations ordered by source, type, then target. Empty symbol-id or
@@ -362,6 +362,37 @@ The store SHALL persist one monotonic `knownStaleSinceLastIndex` latch per works
 `GraphStore` SHALL expose a backend-neutral bulk indexing session that begins once, accepts bounded file, document, spec, symbol, semantic-fact, observation, and relation chunks, commits once, and rebuilds semantic and source-content search indexes once after commit.
 
 Relation endpoint validation and hierarchy/method lookup SHALL have batch operations. Implementations MUST NOT issue existence or hierarchy queries shaped as one Store call per relation. Equivalent relations SHALL be deduplicated across chunks before persistence, and a failed session MUST NOT expose a partially committed generation.
+
+### Requirement: Symbol contract and file description persistence
+
+All existing `GraphStore` write operations (`upsertFile`, bulk file/symbol upserts) SHALL persist `FileNode.description` and the seven optional `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) along with cleaned `SymbolNode.comment`, and SHALL NOT persist or expose `FileNode.embedding`.
+
+All existing `GraphStore` read operations (`getFilesByPaths`, `findFilesByProjectRelativePath`, `getSymbolsByIds`, `findSymbols`, and search reads) SHALL return the persisted `description` and symbol contract fields. No new outline or detail-specific read methods SHALL be added to `GraphStore`.
+
+When `findSymbols` is filtered by `filePath`, it SHALL return symbols in deterministic order: construct start `line` ascending, construct start `column` ascending, then `id` ascending.
+
+`RETURNS` and `THROWS` relations SHALL be accepted with the same endpoint validation rules as `CALLS`, `CONSTRUCTS`, and `USES_TYPE` (physical symbol source → physical symbol or `public_bindings` target), driven by the shared `SYMBOL_DEPENDENCY_RELATION_TYPES` vocabulary from `code-graph:symbol-model`.
+
+### Requirement: Incoming symbol dependencies query
+
+`GraphStore` SHALL replace `getSymbolCallers()` with `getIncomingSymbolDependencies()`, returning one row per incoming relation whose type belongs to `SYMBOL_DEPENDENCY_RELATION_TYPES` (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`).
+
+Each returned row SHALL include:
+
+- **`symbol`** (`SymbolNode`) — the target symbol (with its contract fields)
+- **`dependentSymbolId`** (`string`) — the physical symbol ID of the dependent source symbol
+- **`dependentLogicalId`** (`string | undefined`) — the nullable `LogicalSymbol.id` mapped to `dependentSymbolId`, when one exists
+- **`dependentFilePath`** (`string`) — the workspace-prefixed file path of the dependent symbol
+
+`GraphStore` SHALL only perform the join; risk-unit deduplication and cross-workspace aggregation SHALL remain in the domain hotspot service.
+
+### Requirement: Contract-aware symbol search
+
+Symbol full-text search SHALL index `declarationText`, `returnTypeSupplement`, and `throwsSupplement` alongside symbol name/binding text and `comment` so queries match signatures, documented return types, and thrown error types without double-counting tokens already present in `declarationText`.
+
+`FileNode.description` SHALL NOT be indexed in symbol FTS (file-level content search already covers file headers).
+
+Ranking SHALL preserve primary-identity and name-match semantic tiers ahead of textual `bm25` relevance so symbols named like the query always outrank symbols that merely mention the query in a signature or supplement.
 
 ## Constraints
 

@@ -99,7 +99,7 @@ specd graph search <query> [options]
 
 In JSON and TOON formats, all file paths are exposed as `projectRelativePath` (relative to the repository project root containing `specd.yaml`). Legacy properties (`configRelativePath`) have been removed:
 
-- **Symbols:** `declaration.location.projectRelativePath`, `symbol.projectRelativePath`, `logicalTarget.projectRelativePath`, `publicBindings[].projectRelativePath`.
+- **Symbols:** `declaration.location.projectRelativePath`, `symbol.projectRelativePath`, `logicalTarget.projectRelativePath`, `publicBindings[].projectRelativePath`. Symbol hits use a flat, TOON-friendly summary (`GraphSearchSymbolSummary`) that includes optional `declarationText` (the normalized native declaration header) and cleaned `comment`, without exposing internal contract fields (`returnTypeText`, `throwsText`, `returnPrincipalLogicalId`, etc.).
 - **Files:** `file.projectRelativePath`.
 - **Documents:** `document.projectRelativePath`.
 

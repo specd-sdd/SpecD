@@ -6,6 +6,10 @@ import { RelationType } from '../../../src/domain/value-objects/relation-type.js
 import { SymbolKind } from '../../../src/domain/value-objects/symbol-kind.js'
 import { DEFAULT_HOTSPOT_KINDS } from '../../../src/domain/value-objects/hotspot-result.js'
 import { createSymbolNode } from '../../../src/domain/value-objects/symbol-node.js'
+import {
+  createLogicalSymbol,
+  DeclarationOccurrenceForm,
+} from '../../../src/domain/value-objects/symbol-reference.js'
 import { InMemoryGraphStore } from '../../helpers/in-memory-graph-store.js'
 
 function sym(name: string, filePath: string, line: number, kind: SymbolKind = SymbolKind.Function) {
@@ -581,5 +585,147 @@ describe('computeHotspots', () => {
 
     const withAll = await computeHotspots(store, { includeTests: true, includeIgnored: true })
     expect(withAll.omittedCounts).toEqual({ tests: 0, ignored: 0 })
+  })
+
+  describe('symbol contracts', () => {
+    function declOcc(
+      symbol: ReturnType<typeof createSymbolNode>,
+      logicalId: string,
+    ): {
+      readonly logicalId: string
+      readonly symbolId: string
+      readonly location: {
+        readonly filePath: string
+        readonly line: number
+        readonly column: number
+        readonly endLine: number
+        readonly endColumn: number
+      }
+      readonly kind: SymbolKind
+      readonly form: typeof DeclarationOccurrenceForm.Definition
+    } {
+      return {
+        logicalId,
+        symbolId: symbol.id,
+        location: {
+          filePath: symbol.filePath,
+          line: symbol.line,
+          column: symbol.column,
+          endLine: symbol.endLine,
+          endColumn: symbol.endColumn,
+        },
+        kind: symbol.kind,
+        form: DeclarationOccurrenceForm.Definition,
+      }
+    }
+
+    it('counts a dependent linked by CALLS+RETURNS (and overload siblings) once', async () => {
+      const change = sym('Change', 'ws-a:change.ts', 1, SymbolKind.Class)
+      const serviceA = sym('serviceA', 'ws-a:service.ts', 1)
+      const serviceAOverload = sym('serviceA', 'ws-a:service.ts', 10)
+
+      await store.upsertFile(file('ws-a:change.ts'), [change], [])
+      await store.upsertFile(
+        file('ws-a:service.ts'),
+        [serviceA, serviceAOverload],
+        [
+          createRelation({ source: serviceA.id, target: change.id, type: RelationType.Calls }),
+          createRelation({ source: serviceA.id, target: change.id, type: RelationType.Returns }),
+          createRelation({
+            source: serviceAOverload.id,
+            target: change.id,
+            type: RelationType.Calls,
+          }),
+        ],
+      )
+
+      const serviceLogical = createLogicalSymbol({
+        workspace: 'ws-a',
+        surface: 'ws-a:service.ts',
+        name: 'serviceA',
+        space: 'value',
+      })
+      await store.replaceReferenceFacts({
+        logicalSymbols: [serviceLogical],
+        declarations: [
+          {
+            logicalSymbolId: serviceLogical.id,
+            declaration: declOcc(serviceA, serviceLogical.id),
+          },
+          {
+            logicalSymbolId: serviceLogical.id,
+            declaration: declOcc(serviceAOverload, serviceLogical.id),
+          },
+        ],
+        steps: [],
+        publicBindings: [],
+        localBindings: [],
+        coverage: [],
+      })
+
+      const result = await computeHotspots(store, { minRisk: 'LOW' })
+      const entry = result.entries.find((candidate) => candidate.symbol.name === 'Change')
+      expect(entry?.directCallers).toBe(1)
+    })
+
+    it('counts a cross-workspace risk unit once when any linking row is cross-workspace', async () => {
+      const change = sym('Change', 'ws-a:change.ts', 1, SymbolKind.Class)
+      const sameWsDecl = sym('serviceA', 'ws-a:service.ts', 1)
+      const crossWsDecl = sym('serviceA', 'ws-b:service.ts', 1)
+
+      await store.upsertFile(file('ws-a:change.ts'), [change], [])
+      await store.upsertFile(
+        file('ws-a:service.ts'),
+        [sameWsDecl],
+        [
+          createRelation({
+            source: sameWsDecl.id,
+            target: change.id,
+            type: RelationType.Calls,
+          }),
+        ],
+      )
+      await store.upsertFile(
+        file('ws-b:service.ts', 'ws-b'),
+        [crossWsDecl],
+        [
+          createRelation({
+            source: crossWsDecl.id,
+            target: change.id,
+            type: RelationType.Returns,
+          }),
+        ],
+      )
+
+      const serviceLogical = createLogicalSymbol({
+        workspace: 'ws-a',
+        surface: 'service',
+        name: 'serviceA',
+        space: 'value',
+      })
+      await store.replaceReferenceFacts({
+        logicalSymbols: [serviceLogical],
+        declarations: [
+          {
+            logicalSymbolId: serviceLogical.id,
+            declaration: declOcc(sameWsDecl, serviceLogical.id),
+          },
+          {
+            logicalSymbolId: serviceLogical.id,
+            declaration: declOcc(crossWsDecl, serviceLogical.id),
+          },
+        ],
+        steps: [],
+        publicBindings: [],
+        localBindings: [],
+        coverage: [],
+      })
+
+      const result = await computeHotspots(store, { minRisk: 'LOW' })
+      const entry = result.entries.find((candidate) => candidate.symbol.name === 'Change')
+      // directCallers counts same-workspace risk units; the mixed unit is marked cross-workspace once
+      expect(entry?.directCallers).toBe(0)
+      expect(entry?.crossWorkspaceCallers).toBe(1)
+    })
   })
 })

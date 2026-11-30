@@ -11,7 +11,6 @@ import {
   type ResolutionStep,
   type RiskLevel,
   SpecNotFoundError as GraphSpecNotFoundError,
-  type SymbolNode,
   type SymbolResolutionResult,
   type DeclarationOccurrence,
   type PhysicalDependencyEvidence,
@@ -24,6 +23,10 @@ import { SpecdError, type SpecdConfig } from '@specd/core'
 import { type SdkHostContext } from '../composition/host-context.js'
 import { withOpenGraphProvider } from '../composition/with-open-graph-provider.js'
 import { splitWorkspaceIdentity, toProjectRelativePath } from './project-relative-path.js'
+import {
+  projectGraphSymbolSummary,
+  type GraphSymbolSummary,
+} from './_shared/graph-symbol-summary.js'
 
 /** Direction for impact graph traversals. */
 export type GraphImpactDirection =
@@ -185,7 +188,7 @@ export interface SymbolAmbiguousImpactResult {
   readonly symbol: string
   readonly totalCandidates: number
   readonly candidates: readonly {
-    readonly symbol: SymbolNode
+    readonly symbol: GraphSymbolSummary
     readonly projectRelativePath: string
   }[]
 }
@@ -249,7 +252,7 @@ export interface ProjectedLogicalAffectedTarget {
 /** Physical-only affected target projected with project-relative paths. */
 export interface ProjectedPhysicalOnlyAffectedTarget {
   readonly kind: 'physical-only'
-  readonly declaration: SymbolNode
+  readonly declaration: GraphSymbolSummary
   readonly projectRelativePath: string
   readonly depth: number
   readonly evidence: readonly ProjectedPhysicalDependencyEvidence[]
@@ -273,7 +276,7 @@ export interface ResolvedSymbolImpactResult {
   /** Contributing declarations projected with projectRelativePath. */
   readonly declarations: readonly ProjectedImpactDeclarationOccurrence[]
   /** @deprecated Read declarations[0] or resolvedTarget; retained for backwards compatibility. */
-  readonly symbol: SymbolNode
+  readonly symbol: GraphSymbolSummary
   readonly projectRelativePath: string
   readonly riskLevel: RiskLevel
   readonly directDepsCount: number
@@ -726,11 +729,13 @@ export async function runGraphImpact(
             return sym === undefined
               ? null
               : {
-                  symbol: sym,
+                  symbol: projectGraphSymbolSummary(sym, sym.projectRelativePath),
                   projectRelativePath: sym.projectRelativePath,
                 }
           })
-          .filter((c): c is { symbol: SymbolNode; projectRelativePath: string } => c !== null)
+          .filter(
+            (c): c is { symbol: GraphSymbolSummary; projectRelativePath: string } => c !== null,
+          )
 
         return {
           kind: 'symbol',
@@ -773,7 +778,7 @@ export async function runGraphImpact(
         result.resolvedTarget.logicalSymbol === undefined
           ? await provider.getSymbol(first.symbolId)
           : undefined
-      const sym: SymbolNode = {
+      const sym: GraphSymbolSummary = {
         id: first.symbolId,
         name:
           result.resolvedTarget.kind === 'logical-target' ||
@@ -820,13 +825,11 @@ export async function runGraphImpact(
               ),
             }
           } else {
+            const projectedRelPath = toProjectRelativePath(config, target.declaration.filePath)
             return {
               kind: 'physical-only',
-              declaration: {
-                ...target.declaration,
-                projectRelativePath: toProjectRelativePath(config, target.declaration.filePath),
-              },
-              projectRelativePath: toProjectRelativePath(config, target.declaration.filePath),
+              declaration: projectGraphSymbolSummary(target.declaration, projectedRelPath),
+              projectRelativePath: projectedRelPath,
               depth: target.depth,
               evidence: target.evidence.map((evidence) =>
                 projectPhysicalEvidence(config, evidence),

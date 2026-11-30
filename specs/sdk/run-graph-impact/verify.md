@@ -122,3 +122,12 @@
 
 - **WHEN** `runGraphImpact` completes
 - **THEN** the output contains structured impact statistics, targets, and affected lists without text trees or ANSI styling
+
+### Requirement: Explicit stable symbol summary
+
+#### Scenario: Impact result omits all new SymbolNode contract fields across all symbol slots
+
+- **GIVEN** symbols persisted with `declarationText`, `returnTypeText`, `throwsText`, and `returnPrincipalLogicalId`
+- **WHEN** `runGraphImpact` returns ambiguous candidates, physical-only targets, or resolved symbol impact
+- **THEN** every returned symbol object contains only the established summary fields and cleaned `comment`
+- **AND** none of the seven new contract fields are present on any returned symbol object

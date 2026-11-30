@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+let contractWorkspaceSeq = 0
 import { ResolveSymbolReference } from '../../../src/application/use-cases/resolve-symbol-reference.js'
+import { IndexCodeGraph } from '../../../src/application/use-cases/index-code-graph.js'
+import { emptyResolutionManifestSource } from '../../../src/application/ports/resolution-manifest-source.js'
+import { emptyRepositoryRootSource } from '../../../src/application/ports/repository-root-source.js'
+import { NodeWorkspaceAccessibilitySource } from '../../../src/infrastructure/fs/node-workspace-accessibility-source.js'
 import { SymbolKind } from '../../../src/domain/value-objects/symbol-kind.js'
 import { type SymbolNode } from '../../../src/domain/value-objects/symbol-node.js'
 import { type FileNode } from '../../../src/domain/value-objects/file-node.js'
@@ -17,7 +26,11 @@ import {
   type ResolutionHealth,
 } from '../../../src/domain/value-objects/symbol-reference.js'
 import { IndexCoverageStatus } from '../../../src/domain/value-objects/index-session.js'
+import { type IndexOptions } from '../../../src/domain/value-objects/index-options.js'
+import { RelationType } from '../../../src/domain/value-objects/relation-type.js'
+import { RETURN_INFERENCE_REASONS } from '../../../src/domain/value-objects/call-fact.js'
 import { InMemoryGraphStore } from '../../helpers/in-memory-graph-store.js'
+import { makeMockSpecRepository } from '../../helpers/make-mock-spec-repository.js'
 import { AdapterRegistry } from '../../../src/infrastructure/tree-sitter/adapter-registry.js'
 import { GoLanguageAdapter } from '../../../src/infrastructure/tree-sitter/go-language-adapter.js'
 import { PhpLanguageAdapter } from '../../../src/infrastructure/tree-sitter/php-language-adapter.js'
@@ -1607,5 +1620,311 @@ describe('ResolveSymbolReference', () => {
     })
     expect(storedResult.status).toBe('resolved')
     expect(storedResult.target?.id).toBe(member.id)
+  })
+})
+
+describe('symbol contracts', () => {
+  let tempDir: string
+  let store: InMemoryGraphStore
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'specd-resolve-contracts-'))
+    store = new InMemoryGraphStore(tempDir)
+    await store.open()
+  })
+
+  afterEach(async () => {
+    await store.close()
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  function writeWorkspace(files: Record<string, string>): { wsDir: string; name: string } {
+    contractWorkspaceSeq += 1
+    const name = `ws${String(contractWorkspaceSeq)}`
+    const wsDir = join(tempDir, name)
+    rmSync(wsDir, { recursive: true, force: true })
+    for (const [relPath, content] of Object.entries(files)) {
+      const fullPath = join(wsDir, relPath)
+      mkdirSync(dirname(fullPath), { recursive: true })
+      writeFileSync(fullPath, content)
+    }
+    return { wsDir, name }
+  }
+
+  async function indexTypeScript(files: Record<string, string>): Promise<string> {
+    const { wsDir, name } = writeWorkspace(files)
+    const registry = new AdapterRegistry()
+    registry.register(new TypeScriptLanguageAdapter())
+    const indexer = new IndexCodeGraph(
+      store,
+      registry,
+      emptyResolutionManifestSource,
+      emptyRepositoryRootSource,
+      new NodeWorkspaceAccessibilitySource(),
+    )
+    const options: IndexOptions = {
+      projectRoot: tempDir,
+      vcsRoot: tempDir,
+      workspaces: [
+        {
+          name,
+          prefix: null,
+          codeRoot: wsDir,
+          specRepo: makeMockSpecRepository(),
+          ownership: 'owned',
+          isExternal: false,
+        },
+      ],
+      graphConfig: { includePaths: [], workspaces: new Map() },
+    }
+    await indexer.execute(options)
+    return name
+  }
+
+  it('resolves depth 1–3 return-driven chains and records inference-depth-exceeded at depth 4', async () => {
+    await indexTypeScript({
+      'src/chain.ts': `
+export class C {
+  finish(): void {}
+}
+export class B {
+  next(): C { return new C() }
+}
+export class A {
+  next(): B { return new B() }
+}
+export function start(): A { return new A() }
+
+export function run(): void {
+  const a = start();
+  const b = a.next();
+  const c = b.next();
+  c.finish();
+}
+`,
+    })
+
+    const finish = (await store.findSymbols({ name: 'finish' }))[0]
+    expect(finish).toBeDefined()
+    const calls = store
+      .allRelationsForTest()
+      .filter((relation) => relation.type === RelationType.Calls)
+    expect(calls.some((relation) => relation.target === finish!.id)).toBe(true)
+    expect(
+      (await store.getAllReferenceFacts()).steps.some(
+        (step) => step.kind === RETURN_INFERENCE_REASONS.DepthExceeded,
+      ),
+    ).toBe(false)
+
+    // Reset and index a 4-step assignment chain that exceeds the depth budget.
+    await store.clear()
+    await indexTypeScript({
+      'src/deep.ts': `
+export class D {
+  finish(): void {}
+}
+export class C {
+  next(): D { return new D() }
+}
+export class B {
+  next(): C { return new C() }
+}
+export class A {
+  next(): B { return new B() }
+}
+export function start(): A { return new A() }
+
+export function run(): void {
+  const a = start();
+  const b = a.next();
+  const c = b.next();
+  const d = c.next();
+  d.finish();
+}
+`,
+    })
+
+    expect(
+      (await store.getAllReferenceFacts()).steps.some(
+        (step) => step.kind === RETURN_INFERENCE_REASONS.DepthExceeded,
+      ),
+    ).toBe(true)
+    const deepFinish = (await store.findSymbols({ name: 'finish' }))[0]
+    const deepCalls = store
+      .allRelationsForTest()
+      .filter((relation) => relation.type === RelationType.Calls)
+    expect(deepCalls.some((relation) => relation.target === deepFinish!.id)).toBe(false)
+  })
+
+  it('awaits unwrap-required principals and rejects missing unwrap', async () => {
+    await indexTypeScript({
+      'src/repo.ts': `
+export class Change {
+  archive(): void {}
+}
+export class Repo {
+  async load(id: string): Promise<Change> {
+    return new Change();
+  }
+}
+export async function awaited(repo: Repo): Promise<void> {
+  const x = await repo.load('1');
+  x.archive();
+}
+export async function missing(repo: Repo): Promise<void> {
+  const y = repo.load('1');
+  y.archive();
+}
+`,
+    })
+
+    const archive = (await store.findSymbols({ name: 'archive' }))[0]
+    expect(archive).toBeDefined()
+    const calls = store
+      .allRelationsForTest()
+      .filter((relation) => relation.type === RelationType.Calls && relation.target === archive!.id)
+    expect(calls.length).toBeGreaterThanOrEqual(1)
+
+    const steps = (await store.getAllReferenceFacts()).steps
+    expect(steps.some((step) => step.kind === RETURN_INFERENCE_REASONS.UnwrapRequiredMissing)).toBe(
+      true,
+    )
+  })
+
+  it('accepts unanimous overload signatures and records overload-return-mismatch when they disagree', async () => {
+    await indexTypeScript({
+      'src/overloads.ts': `
+export class Alpha { tag(): void {} }
+export class Beta { tag(): void {} }
+export function same(input: string): Alpha;
+export function same(input: number): Alpha;
+export function same(input: string | number): Alpha {
+  return new Alpha();
+}
+export function mixed(input: string): Alpha;
+export function mixed(input: number): Beta;
+export function mixed(input: string | number): Alpha | Beta {
+  return typeof input === 'string' ? new Alpha() : new Beta();
+}
+export function runSame(): void {
+  const x = same('a');
+  x.tag();
+}
+export function runMixed(): void {
+  const y = mixed('a');
+  y.tag();
+}
+`,
+    })
+
+    const steps = (await store.getAllReferenceFacts()).steps
+    const alphaTag = (await store.findSymbols({ name: 'tag' })).find((symbol) =>
+      symbol.parentId?.includes(':class:Alpha:'),
+    )
+    const betaTag = (await store.findSymbols({ name: 'tag' })).find((symbol) =>
+      symbol.parentId?.includes(':class:Beta:'),
+    )
+    const calls = store
+      .allRelationsForTest()
+      .filter((relation) => relation.type === RelationType.Calls)
+
+    // Unanimous overload should type `x.tag()` to Alpha.tag
+    expect(alphaTag).toBeDefined()
+    expect(calls.some((relation) => relation.target === alphaTag!.id)).toBe(true)
+
+    // Disagreeing overload signatures must not invent a binding type for `y.tag()`
+    expect(betaTag).toBeDefined()
+    expect(calls.some((relation) => relation.target === betaTag!.id)).toBe(false)
+    expect(
+      steps.some((step) => step.kind === RETURN_INFERENCE_REASONS.OverloadReturnMismatch),
+    ).toBe(true)
+  })
+
+  it('emits THROWS for throw factory() via return-driven typing', async () => {
+    await indexTypeScript({
+      'src/throw-factory.ts': `
+export class NotFoundError extends Error {}
+export function createNotFound(): NotFoundError {
+  return new NotFoundError();
+}
+export function boom(): void {
+  throw createNotFound();
+}
+`,
+    })
+
+    const notFound = (await store.findSymbols({ name: 'NotFoundError' }))[0]
+    const boom = (await store.findSymbols({ name: 'boom' }))[0]
+    expect(notFound).toBeDefined()
+    expect(boom).toBeDefined()
+    const throws = store
+      .allRelationsForTest()
+      .filter(
+        (relation) =>
+          relation.type === RelationType.Throws &&
+          relation.source === boom!.id &&
+          relation.target === notFound!.id,
+      )
+    expect(throws).toHaveLength(1)
+  })
+
+  it('emits THROWS for throw new NotFoundError without CONSTRUCTS for that operand', async () => {
+    await indexTypeScript({
+      'src/throw-new.ts': `
+export class NotFoundError extends Error {}
+export function boom(id: string): void {
+  throw new NotFoundError(id);
+}
+`,
+    })
+
+    const notFound = (await store.findSymbols({ name: 'NotFoundError' }))[0]
+    const boom = (await store.findSymbols({ name: 'boom' }))[0]
+    expect(notFound).toBeDefined()
+    expect(boom).toBeDefined()
+    const relations = store.allRelationsForTest().filter((relation) => relation.source === boom!.id)
+    expect(
+      relations.filter(
+        (relation) => relation.type === RelationType.Throws && relation.target === notFound!.id,
+      ),
+    ).toHaveLength(1)
+    expect(
+      relations.every(
+        (relation) =>
+          !(relation.type === RelationType.Constructs && relation.target === notFound!.id),
+      ),
+    ).toBe(true)
+  })
+
+  it('resolves return-typed member calls by owner, not same-file name bias', async () => {
+    await indexTypeScript({
+      'src/owners.ts': `
+export class Alpha {
+  archive(): string { return 'alpha'; }
+}
+export class Beta {
+  archive(): string { return 'beta'; }
+}
+export class Repo {
+  load(): Alpha { return new Alpha(); }
+}
+export function run(repo: Repo): void {
+  const x = repo.load();
+  x.archive();
+}
+`,
+    })
+
+    const archives = await store.findSymbols({ name: 'archive' })
+    const alphaArchive = archives.find((symbol) => symbol.parentId?.includes(':class:Alpha:'))
+    const betaArchive = archives.find((symbol) => symbol.parentId?.includes(':class:Beta:'))
+    expect(alphaArchive).toBeDefined()
+    expect(betaArchive).toBeDefined()
+
+    const calls = store
+      .allRelationsForTest()
+      .filter((relation) => relation.type === RelationType.Calls)
+    expect(calls.some((relation) => relation.target === alphaArchive!.id)).toBe(true)
+    expect(calls.some((relation) => relation.target === betaArchive!.id)).toBe(false)
   })
 })

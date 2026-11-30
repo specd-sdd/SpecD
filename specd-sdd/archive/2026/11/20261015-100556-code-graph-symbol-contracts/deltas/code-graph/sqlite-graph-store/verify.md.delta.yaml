@@ -1,0 +1,82 @@
+- op: added
+  description: 'Add SQLite v17 schema, FTS weights, and recovery verification scenarios'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Reference schema upgrade$'
+  content: |
+    ### Requirement: Symbol contract schema v17 and weighted FTS
+
+    #### Scenario: Schema v17 persists contract columns without files.embedding and rejects v16 stores
+
+    - **GIVEN** a freshly opened `SQLiteGraphStore`
+    - **WHEN** the SQLite schema is inspected
+    - **THEN** `SQLITE_SCHEMA_VERSION` is `17`
+    - **AND** `files` contains `description` and does NOT contain `embedding`
+    - **AND** `symbols` contains all seven contract columns
+    - **AND** opening a schema v16 database surfaces `GRAPH_STORAGE_RECOVERY_REQUIRED`
+
+    #### Scenario: Weighted symbol FTS ranks declaration matches above supplement-only matches
+
+    - **GIVEN** one symbol mentioning `"ArchiveError"` in `declarationText` and another mentioning `"ArchiveError"` only in `throwsSupplement`
+    - **WHEN** `searchSymbols` executes a textual FTS query for `"ArchiveError"`
+    - **THEN** both symbols match and the `declarationText` match scores higher than the supplement-only match
+
+- op: modified
+  description: 'Align Version 15 rejection recreate target with live schema v17'
+  selector:
+    type: section
+    matches: '^Scenario: Version 15 database is rejected after the bump$'
+  content: |
+    - **GIVEN** a database persisted with schema version 15
+    - **WHEN** the public store is opened for an ordinary read
+    - **THEN** it fails with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE`
+    - **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+    - **AND** `graph index` recreates derived storage as version 17 and rotates `storage.epoch`
+
+- op: removed
+  description: 'Remove contradictory Version 15 opens without rebuild scenario (live contract rejects ≠17)'
+  selector:
+    type: section
+    matches: '^Scenario: Version 15 opens without rebuild$'
+
+- op: modified
+  description: 'Align unsupported-schema window with live schema version 17'
+  selector:
+    type: section
+    matches: '^Scenario: Unsupported schema versions are incompatible$'
+  content: |
+    - **GIVEN** `meta.schemaVersion` is any value other than 17
+    - **WHEN** the store opens
+    - **THEN** the public error is `GraphStorageRecoveryRequiredError` with recovery reason `SCHEMA_INCOMPATIBLE`
+    - **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+    - **AND** no rows are read from the incompatible store
+    - **AND** no `ALTER TABLE` is executed
+
+- op: modified
+  description: 'Align schema 14 rebuild target with live schema version 17'
+  selector:
+    type: section
+    matches: '^Scenario: SQLite schema 14 rebuilds safely as 15$'
+  rename: 'Scenario: SQLite schema 14 rebuilds safely as 17'
+  content: |
+    - **GIVEN** `meta.schemaVersion` is 14 and the reference schema expects 17
+    - **WHEN** a normal read and then `graph index` are attempted
+    - **THEN** the read rejects with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE` without empty recreation
+    - **AND** indexing rotates the storage epoch, rebuilds fields and search indexes, and opens schema 17
+    - **AND** no in-place `ALTER TABLE` migration is executed
+
+- op: modified
+  description: 'Align missing-column Version 15 open path with public ≠17 recovery + recreate as 17'
+  selector:
+    type: section
+    matches: '^Scenario: Version 15 database missing a required column is recreated$'
+  content: |
+    - **GIVEN** a database persisted as schema version 15 whose `local_bindings` table lacks `start_line`
+    - **WHEN** the adapter opens it
+    - **THEN** open fails with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE`
+    - **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+    - **AND** `graph index`, with or without `--force`, recreates the database as version 17 and completes without a raw SQLite error

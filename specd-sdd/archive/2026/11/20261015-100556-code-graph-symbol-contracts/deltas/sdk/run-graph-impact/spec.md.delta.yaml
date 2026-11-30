@@ -1,0 +1,15 @@
+- op: added
+  description: 'Replace embedded SymbolNode occurrences with explicit stable symbol summary in runGraphImpact'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: No presenter formatting$'
+  content: |
+    ### Requirement: Explicit stable symbol summary
+
+    `runGraphImpact` SHALL project all symbol objects in its result (`candidates[].symbol`, `ProjectedPhysicalOnlyAffectedTarget.declaration`, and the deprecated `ResolvedSymbolImpactResult.symbol`) through an explicit, flat, stable symbol summary containing only today's fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`) instead of embedding raw `SymbolNode`.
+
+    None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into impact output.

@@ -328,6 +328,104 @@ describe('scoped binding environment', () => {
     ])
   })
 
+  it('maps BindingSourceKind.ReturnType to RelationType.Returns without USES_TYPE for the same ref', () => {
+    const source = createSymbolNode({
+      name: 'load',
+      kind: SymbolKind.Function,
+      filePath,
+      line: 1,
+      column: 0,
+      endLine: 4,
+      endColumn: 1,
+    })
+    const change = createSymbolNode({
+      name: 'Change',
+      kind: SymbolKind.Class,
+      filePath,
+      line: 6,
+      column: 0,
+    })
+    const returnFact: BindingFact = {
+      ...fact('Change', 'Change', filePath),
+      sourceKind: BindingSourceKind.ReturnType,
+      location: location(2),
+    }
+    const symbols = [source, change]
+    const symbolLookup = lookup(symbols)
+    const analysis = mockAnalysis({ symbols, facts: [returnFact] })
+    const environment = buildScopedBindingEnvironment({
+      analysis,
+      importMap: new Map(),
+      symbolLookup,
+    })
+
+    const resolved = resolveDependencyFacts({ environment, analysis, symbolLookup })
+
+    expect(resolved).toEqual([
+      expect.objectContaining({
+        sourceSymbolId: source.id,
+        targetSymbolId: change.id,
+        relationType: RelationType.Returns,
+      }),
+    ])
+    expect(resolved.every((dependency) => dependency.relationType !== RelationType.UsesType)).toBe(
+      true,
+    )
+  })
+
+  it('maps isDirectThrowOperand constructor to THROWS without CONSTRUCTS', () => {
+    const source = createSymbolNode({
+      name: 'boom',
+      kind: SymbolKind.Function,
+      filePath,
+      line: 1,
+      column: 0,
+      endLine: 4,
+      endColumn: 1,
+    })
+    const error = createSymbolNode({
+      name: 'NotFoundError',
+      kind: SymbolKind.Class,
+      filePath,
+      line: 6,
+      column: 0,
+    })
+    const callFact: CallFact = {
+      filePath,
+      scopeId: filePath,
+      callerSymbolId: source.id,
+      form: CallForm.Constructor,
+      name: 'NotFoundError',
+      receiverName: undefined,
+      targetName: 'NotFoundError',
+      arity: undefined,
+      location: location(2),
+      metadata: undefined,
+      isDirectThrowOperand: true,
+    }
+    const symbols = [source, error]
+    const symbolLookup = lookup(symbols)
+    const analysis = mockAnalysis({ symbols, callFacts: [callFact] })
+    const environment = buildScopedBindingEnvironment({
+      analysis,
+      importMap: new Map(),
+      symbolLookup,
+    })
+
+    const resolved = resolveDependencyFacts({ environment, analysis, symbolLookup })
+
+    expect(resolved).toEqual([
+      expect.objectContaining({
+        sourceSymbolId: source.id,
+        targetSymbolId: error.id,
+        relationType: RelationType.Throws,
+      }),
+    ])
+    expect(
+      resolved.every((dependency) => dependency.relationType !== RelationType.Constructs),
+    ).toBe(true)
+  })
+
   it('drops self-relations from resolved dependency facts', () => {
     const selfSymbol = createSymbolNode({
       name: 'TemplateExpander',

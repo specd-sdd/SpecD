@@ -15,11 +15,11 @@ A `FileNode` SHALL represent a single source file in the workspace. It contains:
 - **`language`** (`string`) — language identifier (e.g. `typescript`, `python`). Determined by the language adapter at index time.
 - **`contentHash`** (`string`) — hash of the file's content at last index. Used for incremental diffing.
 - **`workspace`** (`string`) — the workspace name this file belongs to (e.g. `core`, `cli`, `default`).
-- **`embedding`** (`Float32Array | undefined`) — optional vector embedding for semantic search. Deferred to v2+.
+- **`description`** (`string | undefined`) — optional cleaned file-level documentation extracted by the language adapter (e.g. module docstring, `@fileoverview` block, package doc). Absent when the file has no file-level documentation.
 
 Two `FileNode` values are equal if and only if their `path` fields match (since `path` includes the workspace name prefix and remains the canonical graph identity). `projectRelativePath` exists for user-facing lookup and diagnostics; it MUST NOT replace the canonical workspace-prefixed path in persisted relations or symbol identifiers.
 
-A `FileNode` additionally carries two optional fields reported by the language adapter in the file analysis. **`namespace`** (`string | undefined`) is the namespace the file declares (for example a PHP namespace); it is stored so that a file hydrated from the store without re-analysis still contributes its qualified names. **`namespaceSeparator`** (`string | undefined`) is the separator that joins `namespace` and a symbol name into a qualified name (for example `\` for PHP, `.` for Python). Both are absent when the file declares no namespace, and `namespaceSeparator` is present if and only if `namespace` is present. They do not take part in `FileNode` equality.
+A `FileNode` additionally carries two optional fields reported by the language adapter in the file analysis. **`namespace`** (`string | undefined`) is the namespace the file declares (for example a PHP namespace); it is stored so that a file hydrated from the store without re-analysis still contributes its qualified names. **`namespaceSeparator`** (`string | undefined`) is the separator that joins `namespace` and a symbol name into a qualified name (for example `\` for PHP, `.` for Python). Both are absent when the file declares no namespace, and `namespaceSeparator` is present if and only if `namespace` is present. Neither `description` nor namespace fields take part in `FileNode` equality.
 
 ### Requirement: Spec node
 
@@ -50,7 +50,17 @@ A `SymbolNode` SHALL represent a named code construct extracted from a file. It 
 - **`endLine`** (`number`) — 1-based end line of the complete syntactic construct.
 - **`endColumn`** (`number`) — 0-based exclusive end column of the complete syntactic construct.
 - **`selectionRange`** (`SourceRange`) — exact range of the declared name or equivalent addressable selection.
-- **`comment`** (`string | undefined`) — the raw comment text.
+- **`parentId`** (`string | undefined`) — optional physical symbol ID of the enclosing container or routine.
+- **`comment`** (`string | undefined`) — optional cleaned documentation comment text with language comment delimiters stripped column-aware while preserving internal formatting such as markdown lists.
+- **`declarationText`** (`string | undefined`) — optional normalized declaration header of the **declarator** in the language's native syntax (whitespace and newlines collapsed to single spaces, no body, no trailing delimiter, no annotations/decorators, no initializer values for variables or properties). Module-visibility keywords such as `export` / `export default` (and language equivalents that wrap the declarator) MUST NOT appear in `declarationText`; exportability is a separate public-binding / consumer concern (e.g. file-outline), not part of the signature string.
+- **`returnTypeText`** (`string | undefined`) — optional complete return type text from the highest-precedence source within the declaration's own file (`header > annotation > documentation`), normalized as written.
+- **`returnTypeSupplement`** (`string | undefined`) — optional return type text populated if and only if `returnTypeText` is present and not already shown in `declarationText`. MUST NOT duplicate text already present in `declarationText`.
+- **`throwsText`** (`string | undefined`) — optional canonical comma-space-joined (`", "`) list of exceptional error types the symbol can raise (header clause, own-body `throw`/`raise`, annotations, documentation), deduplicated by adapter-normalized type name. Errors-as-values belong to `returnTypeText`, never `throwsText`.
+- **`throwsSupplement`** (`string | undefined`) — optional subset of `throwsText` not already shown in `declarationText`, preserving canonical order. MUST NOT duplicate entries already present in `declarationText`.
+- **`returnPrincipalLogicalId`** (`string | undefined`) — optional `LogicalSymbol.id` of the single indexed type obtained by a caller on the success path after the language's standard unwrapping; absent when unresolved, built-in, top-type, void, or ambiguous.
+- **`returnPrincipalRequiresUnwrap`** (`boolean | undefined`) — optional flag indicating whether obtaining the return principal requires an explicit unwrap operator at the call site (e.g. `await`, `?`); nullable unions do not require explicit unwrapping.
+
+All new contract fields are additive and optional. Contract fields describe the physical declaration from sources in its own file only; consumers MUST NOT parse `declarationText` to recover structured contract information.
 
 `SourceRange` SHALL contain 1-based `startLine`/`endLine` and 0-based `startColumn`/exclusive `endColumn`. The complete construct range SHALL be non-empty, SHALL contain `selectionRange`, and SHALL be suitable for extracting the whole declaration or body from the indexed content. `line` and `column` remain aliases of the construct range start for compatibility and symbol-id construction.
 
@@ -121,11 +131,12 @@ The graph SHALL support a `document` category for textual non-code nodes.
 
 No other values are permitted. Language adapters MUST map language-specific constructs to one of these kinds or skip the construct entirely.
 
-The semantic contract for state declarations SHALL be normalized across all supported languages as follows:
+The semantic contract for state and shape-member declarations SHALL be normalized across all supported languages as follows:
 
 - State declared at file or module scope SHALL be assigned `SymbolKind.Variable` with `parentId` undefined.
 - State declared local to a routine (function or method body) SHALL be assigned `SymbolKind.Variable` with `parentId` set to the enclosing routine's symbol ID.
-- State encapsulated within a type or container construct (class, interface, struct, protocol, or enum) SHALL be assigned `SymbolKind.Property` with `parentId` set to the enclosing container's symbol ID.
+- State encapsulated within a type or container construct (class, interface, struct, type alias, protocol, or enum — including interface property signatures and enum members) SHALL be assigned `SymbolKind.Property` with `parentId` set to the enclosing container's symbol ID.
+- Interface method signatures and abstract method signatures SHALL be assigned `SymbolKind.Method` with `parentId` set to the enclosing container's symbol ID and `DeclarationOccurrenceForm.Signature`.
 
 ### Requirement: Relation types
 
@@ -137,7 +148,9 @@ Relations between nodes SHALL be represented as typed edges. Each relation has a
 | `DEFINES`       | File   | Symbol | File contains the symbol's declaration                                | v2    |
 | `CALLS`         | Symbol | Symbol | Source symbol invokes target symbol                                   | v2    |
 | `CONSTRUCTS`    | Symbol | Symbol | Source symbol constructs or instantiates target type                  | v2    |
-| `USES_TYPE`     | Symbol | Symbol | Source symbol references target type in a static signature or binding | v2    |
+| `USES_TYPE`     | Symbol | Symbol | Source symbol references target type in a non-return static position  | v2    |
+| `RETURNS`       | Symbol | Symbol | Source symbol references target type in its return contract           | v2    |
+| `THROWS`        | Symbol | Symbol | Source symbol can raise target error type as exceptional control flow | v2    |
 | `EXPORTS`       | File   | Symbol | File exports the symbol as public API                                 | v2    |
 | `DEPENDS_ON`    | Spec   | Spec   | Spec depends on target spec                                           | v1.5  |
 | `COVERS_FILE`   | Spec   | File   | Spec has a file-level implementation link to the target file          | v2+   |
@@ -145,6 +158,11 @@ Relations between nodes SHALL be represented as typed edges. Each relation has a
 | `EXTENDS`       | Symbol | Symbol | Source type extends or inherits from target type                      | v2    |
 | `IMPLEMENTS`    | Symbol | Symbol | Source type fulfills or implements target contract/type               | v2    |
 | `OVERRIDES`     | Symbol | Symbol | Source method overrides or concretely fulfills target one             | v2    |
+
+The symbol model SHALL export two canonical, immutable shared relation-type sets so traversal, hotspots, storage, and incremental closure never duplicate hardcoded lists:
+
+- **`SYMBOL_DEPENDENCY_RELATION_TYPES`**: `[CALLS, CONSTRUCTS, USES_TYPE, RETURNS, THROWS]`.
+- **`SYMBOL_TRAVERSAL_RELATION_TYPES`** (symbol dependencies plus hierarchy): `[CALLS, CONSTRUCTS, USES_TYPE, RETURNS, THROWS, EXTENDS, IMPLEMENTS, OVERRIDES]`.
 
 ### Requirement: Relation value object
 
@@ -190,16 +208,18 @@ The symbol model SHALL define immutable, language-agnostic value objects for det
 The shared model SHALL represent:
 
 - **Scope ownership**: file, class/type, method, function, and block scopes when the adapter can identify them deterministically.
-- **Binding facts**: source-location-aware facts that bind a visible name or receiver to a declared, constructed, imported, inherited, framework-managed, or otherwise deterministic target type or symbol candidate.
-- **Binding source kind**: local, parameter, property/field, class-managed, inherited, file/global, imported type, framework-managed, constructor call, and alias-from-known-binding.
-- **Call facts**: source-location-aware facts for free calls, member calls, static calls, and constructor calls, including the enclosing caller symbol when known.
-- **Resolution metadata**: deterministic reason strings and optional confidence or diagnostic metadata that explain why a binding or call candidate was accepted or dropped.
+- **Binding facts**: source-location-aware facts that bind a visible name or receiver to a declared, constructed, imported, inherited, framework-managed, call-initialized (for never-reassigned single-initializer bindings), or otherwise deterministic target type or symbol candidate.
+- **Binding source kind**: local, parameter, property/field, return type, class-managed, inherited, file/global, imported type, framework-managed, constructor call, call-initialized, and alias-from-known-binding.
+- **Call facts**: source-location-aware facts for free calls, member calls, static calls, and constructor calls, including the enclosing caller symbol when known, an optional `unwrappedAtCallSite` boolean indicating whether the call site applies the language's explicit unwrap operator, and an optional direct-throw indicator when the call or construction is the direct operand of a throw/raise statement.
+- **Return principal reference facts**: optional adapter-emitted, language-neutral reference to the unwrapped principal return type of a declaration together with `requiresUnwrap: boolean`, without requiring the resolver to know language wrapper syntax or top-type names.
+- **Throw type facts**: source-location-aware facts recording error type references raised from header clauses, own-body throw/raise statements, annotations, or documentation.
+- **Resolution metadata**: deterministic reason strings and optional confidence or diagnostic metadata that explain why a binding, principal, or call candidate was accepted or dropped.
 
-Binding facts and call facts MUST be immutable value objects with `readonly` properties. They MUST use workspace-prefixed file paths and symbol IDs when they reference graph entities.
+Binding facts, call facts, return principal reference facts, and throw type facts MUST be immutable value objects with `readonly` properties. They MUST use workspace-prefixed file paths and symbol IDs when they reference graph entities.
 
 **Cycle Detection**: The scoped binding environment resolution SHALL implement cycle detection when traversing the scope hierarchy (e.g., following `parentId` links). If a circular reference is detected, the traversal MUST be aborted to prevent infinite loops, and no resolution result SHALL be returned for that lookup.
 
-The first iteration SHALL remain conservative. It MUST NOT model arbitrary runtime state, reflection, runtime container identifiers, interprocedural propagation, or whole-program data flow.
+Resolution SHALL remain conservative. It MUST NOT model arbitrary runtime state, reflection, runtime container identifiers, body-inferred return types, or whole-program data flow; return-driven local binding typing is bounded to declared or documented callee principals within a single routine up to depth 3.
 
 ### Requirement: Scoped binding relation output
 
@@ -207,17 +227,17 @@ Scoped binding and call resolution SHALL emit deterministic graph relations usin
 
 - `IMPORTS` for file-level dependencies that resolve to files.
 - `CALLS` for deterministic invocations from one symbol to another callable symbol.
-- `CONSTRUCTS` for deterministic constructor or constructor-like instantiation from an enclosing symbol to the constructed class/type symbol.
-- `USES_TYPE` for deterministic type references from an enclosing symbol to a referenced type, interface, enum, or class symbol.
+- `CONSTRUCTS` for deterministic constructor or constructor-like instantiation from an enclosing symbol to the constructed class/type symbol when NOT the direct operand of a throw/raise expression.
+- `USES_TYPE` for deterministic non-return type references from an enclosing symbol to a referenced type, interface, enum, or class symbol (parameters, properties/fields, constructor injection, imported type annotations).
+- `RETURNS` for deterministic return-position type references from a symbol to a referenced type symbol; `RETURNS` replaces `USES_TYPE` for return positions so no duplicate `USES_TYPE` edge is emitted for the same return reference.
+- `THROWS` for deterministic error-type references from a symbol to an error type raised by its header clause, own-body throw/raise, annotations, or documentation; when a construction expression is the direct operand of a throw/raise, `THROWS` replaces `CONSTRUCTS` so no duplicate `CONSTRUCTS` edge is emitted for that throw operand.
 - `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` for deterministic hierarchy and method-fulfillment relationships.
 
-Constructor injection, typed parameters, typed return values, typed properties/fields, and imported type annotations SHALL emit `USES_TYPE` when the referenced type symbol resolves deterministically.
-
-Constructor calls such as `new ClassName()` and language-equivalent constructor-like expressions SHALL emit `CONSTRUCTS` when the constructed target resolves deterministically.
+Constructor calls such as `new ClassName()` and language-equivalent constructor-like expressions outside a direct throw operand SHALL emit `CONSTRUCTS` when the constructed target resolves deterministically.
 
 Scoped binding and call resolution SHALL NOT persist symbol-to-symbol dependency relations where the source symbol id and target symbol id are identical. Self-relations do not represent external blast radius and MUST be dropped before graph persistence.
 
-Unresolved binding facts and call facts SHALL NOT create speculative graph edges. They MAY be preserved as non-persisted diagnostics or debug metadata for tests and troubleshooting.
+Unresolved binding facts, return principal facts, throw facts, and call facts SHALL NOT create speculative graph edges. They MAY be preserved as non-persisted diagnostics or persisted resolution steps with rejection reasons.
 
 ### Requirement: Qualified reference facts
 
@@ -304,7 +324,7 @@ A local binding SHALL preserve lexical scope and source range. Distinct aliases,
 
 ### Requirement: Evidence-preserving semantic projection
 
-Physical `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` relations SHALL remain the authoritative dependency evidence. A semantic projection MAY aggregate or deduplicate results by logical identity, but it MUST retain every physical declaration, relation, and source location that justifies the projected result.
+Physical `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`, `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` relations SHALL remain the authoritative dependency evidence. A semantic projection MAY aggregate or deduplicate results by logical identity, but it MUST retain every physical declaration, relation, and source location that justifies the projected result.
 
 Physical declarations without a logical mapping SHALL remain representable in semantic query results as declaration-only evidence. Counts and risk summaries MUST identify whether their unit is physical occurrences, unique logical targets, or both; one field MUST NOT silently mix those units.
 
@@ -320,10 +340,9 @@ The model SHALL represent persisted per-file/package indexing coverage and failu
 - `SymbolKind` is a closed enum — adding a new kind requires a spec change
 - `RelationType` is a closed set — adding a new type requires a spec change
 - Depends on `@specd/core` as a runtime dependency
-- `embedding` on `FileNode` is deferred to v2+ — adapters MUST NOT populate it until the embedding pipeline is implemented
 - `COVERS` relations are deferred to v2+ — the type exists in the model but is not populated by any v1.5/v2 process
 - `DEPENDS_ON` relations are populated by the indexer in v1.5, reading from `.specd-metadata.yaml` or `spec.md`
-- `CONSTRUCTS` and `USES_TYPE` are first-class persisted relations in v2 and are part of the base graph vocabulary for supported languages
+- `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS` are first-class persisted relations in v2 and are part of the base graph vocabulary for supported languages
 - `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` are first-class persisted relations in v2 and are part of the base graph vocabulary for supported languages
 
 ## Examples
@@ -332,47 +351,34 @@ The model SHALL represent persisted per-file/package indexing coverage and failu
 // FileNode — path includes workspace prefix
 const file: FileNode = {
   path: 'core:src/domain/entities/change.ts',
+  projectRelativePath: 'packages/core/src/domain/entities/change.ts',
   language: 'typescript',
   contentHash: 'sha256:abc123...',
   workspace: 'core',
-  embedding: undefined,
+  description: 'Change domain entity and lifecycle transitions.',
 }
 
 // SymbolNode — id and filePath include workspace prefix
 const symbol: SymbolNode = {
-  id: 'core:src/domain/entities/change.ts:function:createChange:42',
+  id: 'core:src/domain/entities/change.ts:function:createChange:42:0',
   name: 'createChange',
   kind: SymbolKind.Function,
   filePath: 'core:src/domain/entities/change.ts',
+  projectRelativePath: 'packages/core/src/domain/entities/change.ts',
   line: 42,
   column: 0,
-  comment: '/** Creates a new Change entity from the given parameters. */',
-}
-
-// SpecNode — includes description, content, workspace
-const spec: SpecNode = {
-  specId: 'core:change',
-  path: 'specs/core/change',
-  title: 'Change',
-  description: 'Without a single entity that owns spec work...',
-  contentHash: 'sha256:def456...',
-  content: '# Change\n\n## Purpose\n...',
-  dependsOn: ['core:config', 'core:storage'],
-  workspace: 'core',
-}
-
-// Relation
-const relation: Relation = {
-  source: 'src/commands/create.ts',
-  target: 'src/domain/entities/change.ts',
-  type: RelationType.IMPORTS,
-}
-
-// Spec dependency relation
-const specRelation: Relation = {
-  source: 'core:change',
-  target: 'core:config',
-  type: RelationType.DEPENDS_ON,
+  endLine: 58,
+  endColumn: 1,
+  selectionRange: { startLine: 42, startColumn: 16, endLine: 42, endColumn: 28 },
+  parentId: undefined,
+  comment: 'Creates a new Change entity from the given parameters.',
+  declarationText: 'function createChange(input: CreateChangeInput): Change',
+  returnTypeText: 'Change',
+  returnTypeSupplement: undefined,
+  throwsText: 'InvalidChangeError',
+  throwsSupplement: 'InvalidChangeError',
+  returnPrincipalLogicalId: 'logical|2|...',
+  returnPrincipalRequiresUnwrap: false,
 }
 ```
 

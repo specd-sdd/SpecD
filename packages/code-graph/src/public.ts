@@ -102,7 +102,11 @@ export { type SourceRange, type SymbolNode } from './domain/value-objects/symbol
 export { type SpecNode } from './domain/value-objects/spec-node.js'
 export { type Relation } from './domain/value-objects/relation.js'
 export { SymbolKind } from './domain/value-objects/symbol-kind.js'
-export { RelationType } from './domain/value-objects/relation-type.js'
+export {
+  RelationType,
+  SYMBOL_DEPENDENCY_RELATION_TYPES,
+  SYMBOL_TRAVERSAL_RELATION_TYPES,
+} from './domain/value-objects/relation-type.js'
 export { type SymbolQuery } from './domain/value-objects/symbol-query.js'
 export { type GraphStatistics } from './domain/value-objects/graph-statistics.js'
 export {
@@ -176,7 +180,11 @@ export {
 } from './domain/value-objects/binding-fact.js'
 export {
   CallForm,
+  RETURN_INFERENCE_REASONS,
   type CallFact,
+  type ReturnPrincipalReferenceFact,
+  type ThrowTypeFact,
+  type ReturnInferenceReason,
   type ResolvedDependency,
 } from './domain/value-objects/call-fact.js'
 export {

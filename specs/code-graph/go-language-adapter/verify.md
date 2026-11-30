@@ -452,3 +452,21 @@
 - **THEN** the unknown result is memoized without recursion failure
 - **AND** no concrete type is claimed to implement either interface
 - **AND** no member-level `OVERRIDES` relation is emitted
+
+### Requirement: Go symbol contracts and file descriptions
+
+#### Scenario: Go package comment, multiple return results, and no throws for panic
+
+- **GIVEN** a Go file with a `// Package repo ...` doc comment and a method `func (r *Repo) Load(id string) (*Change, error)` whose body calls `panic("boom")`
+- **WHEN** the Go language adapter analyzes the file
+- **THEN** `FileNode.description` equals the cleaned package comment
+- **AND** `declarationText` preserves the receiver and `(*Change, error)` verbatim with `returnTypeSupplement = undefined`
+- **AND** return-position type references are emitted as `BindingSourceKind.ReturnType`
+- **AND** the principal return-type reference selects `Change` (first non-`error` result) with `requiresUnwrap = false`
+- **AND** `throwsText` and `throwsSupplement` remain `undefined`
+
+#### Scenario: Go multi-value assignment types the non-error binding
+
+- **GIVEN** a Go function executing `ch, err := repo.Load(id)` where `ch` is never reassigned
+- **WHEN** the Go language adapter analyzes the file
+- **THEN** a call-initialized binding fact is emitted for `ch` targeting `repo.Load`

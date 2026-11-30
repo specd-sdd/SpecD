@@ -138,7 +138,14 @@ JSON/TOON output schema:
       score: number
       matchTier: string
       matchReasons: string[]
-      hits: Array<{ symbol: SymbolNode & { projectRelativePath: string }, score, startLine, endLine, snippet? }>
+      hits: Array<{
+        symbol: {
+          id, name, kind, filePath, projectRelativePath,
+          line, column, endLine, endColumn, selectionRange, parentId?, comment?,
+          declarationText?: string
+        },
+        score, startLine, endLine, snippet?
+      }>
     }>
     files: Array<{
       workspace: string
@@ -301,6 +308,9 @@ Exclude examples:
                     const workspace =
                       splitWorkspaceIdentity(firstHit.symbol.filePath)?.workspace ?? ''
                     lines.push(`  [${workspace}] ${firstHit.symbol.kind} ${firstHit.symbol.name}`)
+                    if (firstHit.symbol.declarationText !== undefined) {
+                      lines.push(`    ${firstHit.symbol.declarationText}`)
+                    }
                     lines.push(
                       `    ${firstHit.symbol.projectRelativePath}:${String(firstHit.symbol.line)}:${String(firstHit.symbol.column)}`,
                     )
@@ -310,6 +320,9 @@ Exclude examples:
                         ? '  [legacy] (unknown)'
                         : `  [${target.workspace}] ${target.space} ${target.name}`,
                     )
+                    if (firstHit?.symbol.declarationText !== undefined) {
+                      lines.push(`    ${firstHit.symbol.declarationText}`)
+                    }
                   }
                   if (target !== null) {
                     for (const binding of group.matchedPublicBindings) {

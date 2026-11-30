@@ -26,6 +26,7 @@ import {
 } from '../../domain/value-objects/symbol-reference.js'
 import { type IndexCoverage } from '../../domain/value-objects/index-session.js'
 import {
+  type IncomingSymbolDependency,
   type IndexWriteSessionMetadata,
   type ImpactFrontierQuery,
   type ImpactFrontierResult,
@@ -181,10 +182,10 @@ export interface SQLiteWorkerOperationMap {
   getOverriddenTargets: { payload: { symbolId: string }; result: Relation[] }
   /** Retrieves exported symbols from file. */
   getExportedSymbols: { payload: { filePath: string }; result: SymbolNode[] }
-  /** Retrieves all symbol callers. */
-  getSymbolCallers: {
+  /** Retrieves all incoming symbol dependencies. */
+  getIncomingSymbolDependencies: {
     payload: Record<string, never>
-    result: Array<{ symbol: SymbolNode; callerFilePath: string }>
+    result: IncomingSymbolDependency[]
   }
   /** Retrieves importer counts per file. */
   getFileImporterCounts: {

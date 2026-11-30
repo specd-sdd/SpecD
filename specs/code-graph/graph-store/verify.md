@@ -699,3 +699,41 @@
 - **WHEN** endpoint validation, hierarchy lookup, or persistence fails during a bulk session
 - **THEN** no partial generation becomes readable
 - **AND** validation and lookup are not issued as one Store call per relation
+
+### Requirement: Symbol contract and file description persistence
+
+#### Scenario: Existing reads round-trip file description and all seven symbol contract fields
+
+- **GIVEN** a file with `description` and symbols with all seven contract fields upserted into `GraphStore`
+- **WHEN** the file and symbols are fetched via `getFilesByPaths`, `getSymbolsByIds`, and `findSymbols({ filePath })`
+- **THEN** `description` and all seven contract fields round-trip losslessly
+- **AND** `findSymbols({ filePath })` returns symbols ordered by `line ASC, column ASC, id ASC`
+
+#### Scenario: RETURNS and THROWS follow symbol-dependency endpoint validation
+
+- **GIVEN** `RETURNS` and `THROWS` relations targeting an indexed symbol or a `public_bindings` entry
+- **WHEN** the relations are inserted into `GraphStore`
+- **THEN** they are persisted identically to `CALLS`, `CONSTRUCTS`, and `USES_TYPE`
+
+### Requirement: Incoming symbol dependencies query
+
+#### Scenario: getIncomingSymbolDependencies returns dependent identity across all five dependency relation types
+
+- **GIVEN** a target symbol with incoming `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS` relations from both logical-mapped and physical-only symbols
+- **WHEN** `getIncomingSymbolDependencies()` is called
+- **THEN** one row per incoming dependency relation is returned with `symbol`, `dependentSymbolId`, nullable `dependentLogicalId`, and `dependentFilePath`
+
+### Requirement: Contract-aware symbol search
+
+#### Scenario: Exact symbol name outranks signature-only match
+
+- **GIVEN** a symbol named `Change` and another symbol `loadRecord` whose `declarationText` returns `Promise<Change>`
+- **WHEN** symbol search runs for `"Change"`
+- **THEN** both symbols are returned
+- **AND** `Change` ranks strictly ahead of `loadRecord`
+
+#### Scenario: File description does not pollute symbol search
+
+- **GIVEN** a file whose `description` contains a unique token `"quantum-ledger"` that appears in no symbol name, comment, or contract
+- **WHEN** symbol search runs for `"quantum-ledger"`
+- **THEN** no symbol from that file is returned by symbol search

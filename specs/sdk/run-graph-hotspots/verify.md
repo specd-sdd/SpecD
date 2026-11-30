@@ -57,3 +57,12 @@
 
 - **WHEN** `runGraphHotspots` completes
 - **THEN** output is a structured object with no table rendering, terminal padding, or omission notice strings
+
+### Requirement: Explicit stable symbol summary
+
+#### Scenario: Hotspot entry omits all new SymbolNode contract fields
+
+- **GIVEN** a hotspot symbol persisted with `declarationText`, `returnTypeText`, `throwsText`, and `returnPrincipalLogicalId`
+- **WHEN** `runGraphHotspots` returns hotspot entries
+- **THEN** each entry's `symbol` contains only the established summary fields and cleaned `comment`
+- **AND** none of the seven new contract fields are present on the returned object

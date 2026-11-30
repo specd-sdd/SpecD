@@ -1,0 +1,27 @@
+- op: added
+  description: 'Add PHP symbol contract, PHPDoc supplement, and namespace-qualified throws deduplication scenarios'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Bounded PHP member classification and compact state$'
+  content: |
+    ### Requirement: PHP symbol contracts and file descriptions
+
+    #### Scenario: PHPDoc @return supplement and namespace-qualified @throws deduplication
+
+    - **GIVEN** a PHP file with a header PHPDoc block and a method without native return type annotated with `@return ?Change` and `@throws \App\Domain\NotFoundError` whose body executes `throw new NotFoundError()` where `NotFoundError` is imported from `App\Domain\NotFoundError`
+    - **WHEN** the PHP language adapter analyzes the file
+    - **THEN** `FileNode.description` equals the cleaned header PHPDoc
+    - **AND** `returnTypeText` and `returnTypeSupplement` both equal `"?Change"` with principal targeting `Change` and `requiresUnwrap = false`
+    - **AND** `throwsText` deduplicates `\App\Domain\NotFoundError` and `NotFoundError` into a single entry
+    - **AND** `throw new NotFoundError()` emits a direct throw fact so `THROWS` replaces `CONSTRUCTS`
+
+    #### Scenario: Nullable and null-union return types emit ReturnType for Change
+
+    - **GIVEN** declarations with native return types `?Change` and `Change|null`
+    - **WHEN** the PHP language adapter emits return-position binding facts
+    - **THEN** each `BindingSourceKind.ReturnType` fact targets the terminal identifier `Change`
+    - **AND** neither fact uses the whole annotation (`?Change` or `Change|null`) as its sole unresolved target

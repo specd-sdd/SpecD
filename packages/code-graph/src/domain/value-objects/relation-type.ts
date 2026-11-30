@@ -4,6 +4,8 @@ export const RelationType = {
   Calls: 'CALLS',
   Constructs: 'CONSTRUCTS',
   UsesType: 'USES_TYPE',
+  Returns: 'RETURNS',
+  Throws: 'THROWS',
   Exports: 'EXPORTS',
   DependsOn: 'DEPENDS_ON',
   CoversFile: 'COVERS_FILE',
@@ -17,6 +19,29 @@ export const RelationType = {
  * Union type of all valid relation type string literals.
  */
 export type RelationType = (typeof RelationType)[keyof typeof RelationType]
+
+/**
+ * Canonical immutable set of symbol-to-symbol dependency relation types.
+ * Shared across hotspots, storage endpoint validation, and incremental closure.
+ */
+export const SYMBOL_DEPENDENCY_RELATION_TYPES: readonly RelationType[] = Object.freeze([
+  RelationType.Calls,
+  RelationType.Constructs,
+  RelationType.UsesType,
+  RelationType.Returns,
+  RelationType.Throws,
+])
+
+/**
+ * Canonical immutable set of symbol dependency plus hierarchy relation types.
+ * Shared across upstream, downstream, and impact traversal.
+ */
+export const SYMBOL_TRAVERSAL_RELATION_TYPES: readonly RelationType[] = Object.freeze([
+  ...SYMBOL_DEPENDENCY_RELATION_TYPES,
+  RelationType.Extends,
+  RelationType.Implements,
+  RelationType.Overrides,
+])
 
 const RELATION_TYPE_VALUES = new Set<string>(Object.values(RelationType))
 

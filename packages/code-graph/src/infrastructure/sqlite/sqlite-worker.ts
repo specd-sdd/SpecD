@@ -360,8 +360,8 @@ export async function handleMessage(
         result = database.getExportedSymbols(p.filePath)
         break
       }
-      case 'getSymbolCallers': {
-        result = database.getSymbolCallers()
+      case 'getIncomingSymbolDependencies': {
+        result = database.getIncomingSymbolDependencies()
         break
       }
       case 'getFileImporterCounts': {

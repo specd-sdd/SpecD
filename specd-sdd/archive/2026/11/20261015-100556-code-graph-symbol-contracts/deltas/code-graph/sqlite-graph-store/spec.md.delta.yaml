@@ -1,0 +1,51 @@
+- op: modified
+  description: 'Bump reference schema current version to 17; keep v15/v16 as history'
+  selector:
+    type: section
+    matches: '^Requirement: Reference schema upgrade$'
+  content: |
+    SQLite SHALL persist the logical-symbol, declaration, member-semantics, symbol-space, binding, provenance, coverage, construct-range, selection-range, and declaration-occurrence-form fields required by `GraphStore`. Structured lookup columns SHALL be indexed. Serialized canonical ids MUST NOT be parsed or substring-ranked to implement semantic lookup. Canonical ids remain unique external identities; backend-local integer row keys MAY be used for physical joins when provider-visible ids do not change.
+
+    The reference schema version MUST be **17**. `SQLITE_SCHEMA_VERSION` MUST be 17. `CREATE TABLE IF NOT EXISTS` does not alter an existing database, so opening a persisted version 16 or older database MUST trigger `GRAPH_STORAGE_RECOVERY_REQUIRED` (public `GraphStorageRecoveryRequiredError` with recovery reason `SCHEMA_INCOMPATIBLE`); the low-level `GraphSchemaIncompatibleError` MAY be retained as internal cause or diagnostic evidence but MUST NOT replace the public recovery wrapper. `graph index` SHALL recreate derived storage as version 17, rotate `storage.epoch`, and rebuild search indexes before readiness. Versions other than 17 MUST be rejected through the same public recovery contract. The implementation MUST NOT mix rows from different schema versions or use an in-place `ALTER TABLE` migration.
+
+    In schema version 15:
+
+    - `files` SHALL persist `project_relative_path` and omit `config_relative_path`.
+    - `documents` SHALL persist `project_relative_path` and omit `config_relative_path`.
+    - `symbols` SHALL persist `project_relative_path`.
+    - `logical_declarations` SHALL persist the declaration `occurrence_form` used to distinguish signature, implementation, and other physical occurrence roles without changing logical identity. A physical-only declaration has no `logical_declarations` row and therefore persists no occurrence form; it remains navigable by physical symbol ID and range.
+
+    In schema version 16, `files` SHALL additionally persist the nullable `namespace` and `namespace_separator` of the file analysis. Upserting a file writes both from the analysis; reading a file returns both so an unchanged file can be hydrated into a later run without re-analysis.
+
+    In schema version 17, SQLite SHALL add the symbol contract columns, file `description`, remove `embedding`, and extend `symbol_fts` as defined in Requirement: Symbol contract schema v17 and weighted FTS.
+
+    `logical_symbols` SHALL keep `member_kind`, `member_dispatch`, `member_accessor`, `native_kind`, and `qualified_name`. `qualified_name` stores the generic dotted owner path and MUST have an equality index. `idx_logical_symbols_member_lookup` SHALL use the member-semantics columns. `id`, `workspace`, `surface`, `name`, `space`, and `owner_id` stay. Stored `id` text MUST use the versioned canonical encoding.
+
+    `public_bindings`, `resolution_steps`, `symbols.parent_id`, `symbols.search_text`, the non-form columns of `logical_declarations`, `index_coverage`, and `relations` MUST keep their current columns. New re-export bindings and resolution steps are new rows. Schema version 17 extends `files`, `symbols`, and `symbol_fts` as defined in Requirement: Symbol contract schema v17 and weighted FTS. `symbol_fts.search_text` MAY still contain a qualified spelling for discovery. It MUST NOT be the exact-match key. `symbols.search_text` remains the expanded bare name.
+
+    `local_bindings` SHALL keep its current columns and additionally persist the binding's source range as `start_line`, `start_column`, `end_line`, and `end_column`. A local binding's identity MUST include its scope and source range, so shadowed bindings that share a name within one scope remain distinct rows. These columns belong to schema version 15; no separate version is created for them.
+
+    SQLite SHALL maintain the substring-capable source-content index and bounded short-query fallback required by the abstract store. Reverse coverage and traversal batch reads SHALL use set-based predicates and deterministic ordering.
+
+    Indexed-input observations, freshness latches, VCS evidence, and compact unchanged-file facts SHALL remain persisted. One indexing run SHALL use one transaction, set-based endpoint validation, bounded writes, one commit, and one semantic and content index rebuild. Inserts, selects, and the worker row shape MUST use the version 17 columns in the same revision.
+
+- op: added
+  description: 'Add SQLite v17 schema for symbol contracts, file description, embedding removal, and weighted symbol FTS'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Reference schema upgrade$'
+  content: |
+    ### Requirement: Symbol contract schema v17 and weighted FTS
+
+    `SQLiteGraphStore` SHALL bump `SQLITE_SCHEMA_VERSION` from **16 to 17** and apply the following physical schema changes without adding new tables:
+
+    - **`files` table**: add nullable `description TEXT` column; remove `embedding BLOB` column and all embedding serialization/deserialization logic.
+    - **`symbols` table**: add seven nullable columns: `declaration_text TEXT`, `return_type_text TEXT`, `return_type_supplement TEXT`, `throws_text TEXT`, `throws_supplement TEXT`, `return_principal_logical_id TEXT`, and `return_principal_requires_unwrap INTEGER`.
+    - **`relations` validation and queries**: replace hardcoded `SYMBOL_DEPENDENCY_RELATION_TYPES` and `relationEndpointsExist` copies with the shared `SYMBOL_DEPENDENCY_RELATION_TYPES` vocabulary from `code-graph:symbol-model` so `RETURNS` and `THROWS` participate identically in endpoint validation, `getIncomingSymbolDependencies`, and `findDirectlyAffectedFiles`.
+    - **Deterministic `findSymbols` ordering**: when filtered by `file_path`, `findSymbols` SHALL order rows by `line ASC, column ASC, id ASC`.
+    - **`symbol_fts` virtual table**: extend `symbol_fts` to `(id UNINDEXED, search_text, declaration_text, comment, return_type_supplement, throws_supplement, tokenize = 'porter')`, populated in `rebuildFtsIndexesInTransaction` and queried with weighted `bm25(symbol_fts, ...)` where `search_text` weight > `declaration_text` weight > `comment` weight = `return_type_supplement` weight = `throws_supplement` weight.
+    - **Recovery**: opening a schema v16 (or older) database SHALL trigger the existing `GRAPH_STORAGE_RECOVERY_REQUIRED` incompatible-schema recovery and reindex path.

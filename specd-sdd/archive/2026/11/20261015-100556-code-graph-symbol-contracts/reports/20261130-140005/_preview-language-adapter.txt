@@ -1,0 +1,1930 @@
+--- spec.md ---
+# Language Adapter
+
+## Purpose
+
+Different programming languages have fundamentally different syntax for functions, classes, imports, and calls. The code graph needs a pluggable abstraction that extracts symbols and relations from source files without coupling the indexer to any specific language's grammar. Language adapters encapsulate Tree-sitter-based parsing behind a uniform interface, with TypeScript as the built-in adapter.
+
+## Requirements
+
+### Requirement: LanguageAdapter interface
+
+`LanguageAdapter` SHALL be an interface (not an abstract class, since adapters are stateless and have no shared state to inherit). It consists of a **required core** and **optional facets**.
+
+The required core is:
+
+- **`languages(): string[]`** — returns the language identifiers this adapter handles (e.g. `['typescript', 'tsx', 'javascript', 'jsx']`)
+- **`extensions(): Record<string, string>`** — returns the file extension to language ID mapping (e.g. `{ '.ts': 'typescript', '.tsx': 'tsx' }`). The adapter registry uses this to resolve files to adapters — no hardcoded extension map.
+- **`resolutionManifests(): readonly string[]`** — returns the exact basenames of the manifests this adapter reads for package identity or import resolution. The method is required, synchronous, and MUST NOT perform I/O. An adapter that reads no resolution manifest MUST return an empty array. Values MUST be exact filenames, not globs or directory paths.
+- **`analyzeFile(filePath: string, content: string, context: AdapterAnalyzeContext): FileAnalysisDraft`** — parses the file content once and returns the complete compact analysis required by indexing for that file, including symbols, imports, deterministic binding facts, deterministic call facts, namespace data when relevant, and optional compact parser-specific state.
+- **`resolveImports(analysis: FileAnalysis, context: ImportResolutionContext): ResolvedImports`** — resolves the file's previously extracted import declarations, qualified names, aliases, and deterministic file targets using the shared session lookups instead of re-reading or re-parsing file content. `ResolvedImports` carries the import map, the file-level imports, the resolution steps that explain each cross-file import, and the diagnostics for imports that stayed unresolved.
+- **`buildRelations(analysis: FileAnalysis, context: RelationBuildContext): readonly Relation[]`** — builds deterministic graph relations for the file from the stored analysis facts and resolved import information. For code-file dependencies, adapters SHOULD emit concrete relations (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, hierarchy relations) when targets are resolvable. File-level `IMPORTS` relations are derived by the indexer from the resolved imports returned by `resolveImports()`; an adapter MAY emit `IMPORTS` only for loader-style dependencies that only the adapter can prove; `DEPENDS_ON` remains reserved for spec-level dependency edges.
+
+The optional facets are readonly properties of the adapter. A facet is declared by being present; the facets are:
+
+- **`packageResolution`** — package identity, specifier matching, and the package entry surface (see "Package resolution facet").
+- **`relativeImportResolution`** — relative module specifier to candidate files (see "Relative import resolution facet").
+- **`qualifiedNameResolution`** — qualified-name construction and qualified-name to file mapping (see "Qualified-name resolution facet").
+- **`symbolReferenceSyntax`** — parse and render of human and native symbol references (see "Symbol reference syntax facet").
+- **`reExportLinking`** — linking of re-export routes into public bindings (see "Re-export linking facet").
+
+The existing `capabilities()` and `declarationPolicy()` declarations are separate from facets. `capabilities()` states which semantic categories the adapter can prove (see "Resolver capability declaration"); facets state which resolution services the adapter provides. A facet MUST NOT be used to declare a semantic capability, and a capability flag MUST NOT be used to declare a facet.
+
+All adapter and facet methods MUST be synchronous and deterministic with respect to the provided arguments and shared session context. They receive content as a string during analysis, not a file path to read, and they MUST NOT perform side effects outside the indexing session. Adapters MAY read and update compact run-scoped adapter cache state only through the `IndexSession` API exposed by the provided contexts. The only methods allowed to perform I/O are the ones this spec names explicitly as such.
+
+The default TypeScript adapter MUST return `['package.json']` from `resolutionManifests()`.
+
+### Requirement: Adapter facet model
+
+A **facet** is a cohesive group of resolution services that an adapter provides only when it supports them. It is an object exposed as an optional readonly property of the adapter. Every required member of a facet MUST be provided (optional hook members are permitted ONLY where explicitly declared by that facet's specification, such as `packageResolution.normalizeIdentity?`). An adapter that cannot provide every required member of a facet MUST NOT expose that facet.
+
+Presence of a facet is the adapter's declaration that it supports the capability behind it. The indexer, the resolver, and other consumers MUST decide what to do from the presence of the facet property and MUST NOT probe for individual required methods. A consumer MUST NOT branch on a language identifier, a file extension, or a manifest name to compensate for an absent facet.
+
+When a facet is absent:
+
+- the behaviour that depends on it SHALL NOT run for that adapter;
+- no error SHALL be raised and no heuristic fallback SHALL replace it;
+- the affected items SHALL stay unresolved, and the run result SHALL list the adapter once (by its first declared language identifier, sorted) in `importDiagnostics.adaptersWithoutPackageResolution` when the missing facet is `packageResolution`. That listing is not a resolution failure and is never counted in `importDiagnostics.total`.
+
+A facet that is present but throws while being used SHALL NOT stop the run. A failure inside per-file resolution is recorded for that file by the indexer's error isolation. A failure inside `identity`, `prepare`, or `link` is recorded as a non-fatal indexing diagnostic, any package identities claimed solely by that adapter in earlier workspaces are dropped from the run's package registry, and the adapter is treated as if it did not provide `packageResolution` for the rest of the run, including the other workspaces; such an adapter is also listed in `importDiagnostics.adaptersWithoutPackageResolution`.
+
+A failure of `packageResolution` SHALL disable only package-addressed behaviour. It MUST NOT disable the same adapter's `reExportLinking` facet for relative routes: relative barrel re-exports SHALL still be linked, and only routes that need package data stay unresolved. Facets are isolated from each other, and one facet being treated as absent MUST NOT make another facet of the same adapter absent.
+
+Facets are part of the public adapter contract. Each facet's members, argument and result types, purity, and I/O allowance are fixed by this spec. A new facet is added by a change to this spec; consumers MUST NOT rely on an adapter-specific extension.
+
+Adding a new language SHALL require only a new adapter that implements the required core and any facets it supports. It MUST NOT require a change to the indexer, the index session, the resolver, or the graph stores.
+
+### Requirement: Package resolution facet
+
+The `packageResolution` facet SHALL let the indexer connect a package specifier used in one workspace to the files that the target package publishes, isolated by package ecosystem and anchored to canonical package manifests. It has these members:
+
+- **`ecosystem: PackageEcosystem`** — read-only ecosystem identifier declared by the facet (for example `'npm'`, `'pypi'`, `'composer'`, `'go'`). Consumers MUST read this property and MUST NOT infer the ecosystem from language ids; multiple languages sharing a package ecosystem (such as TypeScript and JavaScript) declare the same ecosystem `'npm'`.
+- **`normalizeIdentity?(identity: string): string`** — optional pure normalization function mapping a raw package identity to its canonical comparison key within `ecosystem` (for example Python PEP 503 lowercasing and collapsing `[-_.]+` to `-`). When omitted, exact string identity is used.
+- **`identity(codeRoot: string, repoRoot?: string, report?: (message: string) => void): PackageIdentityClaim | undefined`** — searches at and above `codeRoot`, bounded by `repoRoot`, for the language's package manifest and returns `{ name, packageRoot, manifestPath }`, where `packageRoot` and `manifestPath` are canonical paths of the matched manifest directory and file, or `undefined` when none is found. An optional `report` callback receives non-fatal diagnostic messages when a manifest on the walk lacks the identity field. This method MAY perform I/O. It is called once per workspace before Pass 1 completes.
+- **`prepare(context: PackagePreparationContext): void`** — prepares, for every configured workspace, the data that `matchSpecifier` and `entrySurface` need and stores it as compact immutable data in the run-scoped session. It MAY read manifests (I/O is allowed here and in `identity`). It MAY do nothing when the adapter derives everything from the package registry, the matched package, its workspaces, and the indexed file set; such an adapter still provides the member. Within one `prepare` call each manifest of a workspace MUST be read at most once, and only the compact data that `matchSpecifier` and `entrySurface` need MUST be kept, never the whole parsed manifest. `identity` MAY read the same manifest. `PackagePreparationContext` carries the `IndexSession`, the list of workspaces (`name`, `codeRoot`, optional `repoRoot`, and optional `packageOverride`: `false | { ecosystem, name }` from `workspaces.<name>.graph.package` when configured), and the project root. The indexer calls it once per run, after all workspaces have been analyzed and before any import is resolved, and it MUST NOT be called again during Pass 2.
+- **`matchSpecifier(specifier: string, knownPackages: readonly string[], session: IndexSession): string | undefined`** — returns which known package identity a non-relative specifier refers to, using the language's matching rules (for example the longest known prefix). `knownPackages` contains ONLY identities registered for this facet's `ecosystem`. It depends only on its arguments and on the data `prepare` stored in the session, performs no I/O, and has no side effects. Languages whose specifiers are not named after the package (for example PHP, where a qualified name belongs to the package whose autoload prefix matches it) read the prepared data through `session`.
+- **`entrySurface(request: PackageEntryRequest): readonly PackageEntry[]`** — returns the ordered candidate entries through which the matched package publishes the requested specifier. A `PackageEntry` has a workspace-prefixed `filePath` and the public `surface` id under which that file's exports are stored (for most languages the file itself; for Go, the package). `PackageEntryRequest` carries the full `specifier` (including any subpath), the matched `packageName`, the canonical `packageRoot` of the resolved manifest, the sorted list of claiming `workspaces: readonly string[]` that share that manifest, and the `IndexSession`. It reads only the data stored by `prepare`; it MUST NOT perform I/O. It returns an empty array when the package publishes nothing for that specifier. The indexer discards entries whose file is not an indexed file.
+
+The facet MUST derive entry files only from the language's package manifest and layout rules. It MUST NOT search symbols by name. The shared helper discards entries classified as tests, so a test file is never a package entry whether or not the facet returned it.
+
+Every manifest basename the facet reads MUST appear in `resolutionManifests()`, and `resolutionManifests()` MUST NOT name a file the adapter does not read for package identity or import resolution.
+
+Each adapter reads its language's manifest as follows:
+
+| Language   | Ecosystem  | Manifest file    | Identity field   |
+| ---------- | ---------- | ---------------- | ---------------- |
+| TypeScript | `npm`      | `package.json`   | `name`           |
+| Python     | `pypi`     | `pyproject.toml` | `[project].name` |
+| Go         | `go`       | `go.mod`         | `module`         |
+| PHP        | `composer` | `composer.json`  | `name`           |
+
+Three roots are distinct and MUST NOT be confused:
+
+- the **project root** is the directory of the project configuration; it anchors configuration, graph storage, and project-relative paths, and it is never a boundary for package resolution;
+- the **code root** of a workspace is the directory holding that workspace's code; it MAY be inside the project root or outside it (for example a workspace that lives in another repository);
+- the **package root** of a workspace is the directory of the manifest that gives the workspace its package identity.
+
+The package root SHALL be found by one search shared by `identity` and `prepare`, so both always use the same manifest. The search starts at the canonical code root (symbolic links resolved, no trailing separator) and walks up to the first usable manifest. It stops at the repository root that contains the code root; it MUST NOT walk past the repository root and MUST NOT reach the filesystem root. When no repository root is provided (the code root is not inside a VCS repository), the search inspects only the code root itself. A manifest that cannot be read, cannot be parsed, or lacks the identity field does not yield an identity; it is skipped with a non-fatal diagnostic and the walk continues within the bound.
+
+### Requirement: Relative import resolution facet
+
+The `relativeImportResolution` facet SHALL map a relative module specifier to candidate files using the language's extension and index-file conventions. It has one member:
+
+- **`resolve(fromFile: string, specifier: string): string | readonly string[]`** — returns one candidate file id or several, relative to the importing file. It is pure and MUST NOT perform I/O. It does not choose among candidates; the caller keeps only candidates that are indexed files.
+
+An adapter whose language has no relative imports MUST NOT provide this facet.
+
+### Requirement: Qualified-name resolution facet
+
+The `qualifiedNameResolution` facet SHALL support languages whose imports and loaders are addressed by namespace-qualified names. It has these members:
+
+- **`build(namespace: string, symbolName: string): string`** — builds the language's canonical qualified name. It is pure.
+- **`resolveToPath(qualifiedName: string, codeRoot: string, session: IndexSession): string | undefined`** — maps a qualified name to a source file path using only metadata already prepared in the run-scoped session. It MUST NOT read the filesystem, and it is synchronous and deterministic.
+
+Metadata such as PSR-4 maps MUST come from compact state prepared during analysis or by the `packageResolution.prepare` step. An adapter that has no qualified-name addressing MUST NOT provide this facet.
+
+### Requirement: Symbol reference syntax facet
+
+The `symbolReferenceSyntax` facet SHALL let a consumer accept and display human-written symbol references in the adapter's language. It has these members:
+
+- **`parse(text: string): ParsedSymbolReference`** — parses supported human and native member-reference syntax into structured owner-then-member selectors. It returns zero, one, or many explicit candidates. Dynamic or ambiguous syntax stays unresolved. It is pure.
+- **`render(symbol: LogicalSymbol, ownerPath: readonly string[]): { generic: string; native?: string }`** — renders a generic spelling and an optional language-native spelling from a structured logical member. `ownerPath` lists the owner names from the root to the immediate owner. It is pure.
+
+A consumer needing human-reference parsing for a language whose adapter does not provide this facet SHALL treat the reference as unresolved.
+
+### Requirement: Re-export linking facet
+
+The `reExportLinking` facet SHALL turn re-export routes found during analysis into public bindings and resolution steps. It has one member:
+
+- **`link(context: ReExportLinkContext): ReExportLinkResult`** — receives the `IndexSession` and a `resolvePackageEntries(importerWorkspace: string, specifier: string): PackageEntryResolution` helper scoped to the adapter's ecosystem and backed by the manifest-aware package registry (replacing the legacy flat `packageToWorkspace` map), plus the prepared manifest facts in `session`, and returns the public bindings and resolution steps to add. It MUST NOT perform I/O.
+
+The indexer SHALL run every present `reExportLinking` facet after all workspaces have completed Pass 1 and before any import is resolved in Pass 2. Import resolution MUST therefore see the final public bindings of every entry surface, including bindings reached through barrel chains and other workspaces. Linking MUST depend only on facts available after Pass 1 and the prepared manifest facts.
+
+### Requirement: Package import resolution context
+
+`ImportResolutionContext` SHALL expose the data and the shared helpers an adapter needs to resolve non-relative imports without implementing the lookup itself:
+
+- the list of workspaces (`name`, `codeRoot`, optional `repoRoot`, and optional `packageOverride`) — the legacy flat `packageToWorkspace` map is removed;
+- **`packageEntryFiles(specifier: string): PackageEntryResolution`** — bound to the importing adapter and the importing file's workspace; uses the importing adapter's `packageResolution` facet (restricted to its declared `ecosystem`) to match the specifier to a known package, disambiguate any real same-ecosystem collision by importer workspace or ancestor `codeRoot` proximity, obtain its `entrySurface` across the manifest's claiming workspaces, and return the entries whose file is indexed;
+- **`resolvePackageExport(request: PackageExportRequest): PackageExportResolution`** — for an exported name and the symbol spaces to consider, reads the public bindings stored under the surfaces of the entries that `packageEntryFiles` returned and resolves the name to a logical target. The adapter passes every space the import could address (for example `value` and `type` for a plain named import, `type` only for a type-only import).
+
+`resolvePackageExport` SHALL resolve a name only when every binding found in every requested space and every entry leads to the same logical target. A binding without a target is ignored by this check. When nothing exports the name, when a same-ecosystem package collision cannot be disambiguated for the importer, or when the bindings lead to different targets, the result is unresolved with a reason. The reasons are: `facet-absent`, `package-unknown`, `ambiguous-package`, `no-entry-surface`, `not-exported`, and `ambiguous`. The result for a resolved name carries the target logical id, the entry file, and the public binding id used.
+
+An adapter SHALL resolve a package-specifier import by calling these helpers. It MUST NOT search symbols by name in the target workspace, and it MUST NOT choose the first or a unique same-name symbol. The helpers are implemented generically by the indexer and contain no language-specific logic.
+
+`ResolvedImports` SHALL include a `steps` entry of kind `import:package` for each resolved package import, from the importing file's local binding id to the public binding id, and a diagnostics entry with the reason for each package import that stayed unresolved, including `package-unknown` and `ambiguous-package`. The indexer SHALL persist the steps and SHALL NOT persist the diagnostics. `package-unknown` is not a failure: an import of a package that no workspace declares in the adapter's ecosystem is an external dependency, and the indexer only counts it in `externalPackageImports`, excluding it from the failure total, the per-reason counts, and the samples. `ambiguous-package` IS a resolution failure and SHALL be counted and sampled in `importDiagnostics`.
+
+### Requirement: Full-file analysis contract
+
+Each built-in language adapter SHALL emit a complete compact `FileAnalysisDraft` for every indexed file in a single `analyzeFile` call.
+
+The draft MUST include every deterministic analysis fact the adapter needs later in the run for import resolution and relation building. Adapters MUST NOT require the indexer to call separate symbol, import, binding, or call extraction entry points for the same file.
+
+The draft MAY include compact per-file parser-specific state when that state avoids repeated deterministic work in Pass 2, but it MUST remain serializable in memory-friendly plain data structures and MUST NOT retain AST nodes, parser trees, or other heavyweight parser-runtime objects.
+
+Parser-owned resources that must outlive the synchronous parse call only until the file's analysis is finished are governed by Requirement: Parser-owned resource registration, not by the draft.
+
+### Requirement: Parser-owned resource registration
+
+An adapter whose parsing library holds native, WASM, or otherwise explicitly managed memory SHALL register the parser-owned resources it creates while analysing a file in the parser-resource scope exposed by the `IndexSession`, together with a disposal function when its library requires explicit release. The registration SHALL happen inside `analyzeFile`, immediately after the content is parsed and before any traversal of the parse result, so that the resource is released at the end of the file's epoch even when the analysis throws. Every built-in adapter (TypeScript, Python, Go, and PHP) SHALL follow this rule, and each of their specs states it for that adapter. It MUST NOT keep those resources in adapter-private session state, in adapter-instance fields, or in any collection that outlives the file's analysis.
+
+An adapter whose library needs no retention or release SHALL register nothing. The registration contract MUST be independent of any specific parsing library, so a new adapter built on a different parser library SHALL satisfy it without a change to the indexer, the index session, the resolver, or the graph stores.
+
+Everything that remains after `analyzeFile` returns SHALL be plain data that does not reference a registered resource.
+
+### Requirement: Parser-authoritative structural fact extraction
+
+When the configured parser represents a source construct, an adapter SHALL derive the construct's declaration role, call or construction form, import, binding, type reference, hierarchy relation, owner, scope, caller, arguments, and source range from typed parser nodes, named fields, ancestry, and parser coordinates. Raw-source regular expressions or substring scans MUST NOT independently decide that such a structural or semantic fact exists.
+
+A regular expression MAY parse an auxiliary manifest for which the adapter has no configured syntax tree, normalize or tokenize text already isolated by an authoritative parser node, or support an explicitly documented grammar-compatibility case. Such use MUST NOT escape the parser node's range or manufacture a declaration, owner, caller, call, import, or dependency that parser evidence cannot prove. Framework-specific rules MAY recognize known APIs and literal conventions, but SHALL inspect parser-proven call nodes and arguments rather than rediscovering call syntax in the whole source string.
+
+Unsupported, erroneous, ambiguous, or runtime-only syntax SHALL yield no graph fact or an explicit unresolved fact as defined by the relevant value-object contract. Textual proximity MUST NOT be used to guess missing structural evidence.
+
+A syntactically valid import or loader whose target cannot be resolved MAY remain as unresolved analysis evidence, but it MUST NOT emit a persisted dependency relation to the first syntactic candidate, a raw specifier, or another guessed target. Imported hierarchy evidence SHALL follow the same rule: every persisted hierarchy relation MUST have one matching shared hierarchy reference fact carrying the parser-derived range, resolution provenance, and resolved target.
+
+Filesystem-derived resolution metadata, including manifests and package maps, SHALL be prepared in the run-scoped adapter session before per-file relation analysis. Pass 2 relation extraction MUST consume immutable session data and MUST NOT perform metadata filesystem I/O or rely on mutable adapter-instance caches shared across sessions.
+
+Every built-in and newly registered first-party adapter SHALL maintain tests covering its structural-text boundary. The tests MUST prove that comments, string and template contents, multiline syntax, optional or chained syntax, nested expressions, and same-line constructs cannot create lookalike graph facts, while legitimate auxiliary-metadata parsing remains supported.
+
+### Requirement: Unified built-in adapter migration
+
+The built-in TypeScript/JavaScript, PHP, Python, and Go adapters SHALL all implement the unified `analyzeFile` / `resolveImports` / `buildRelations` contract within the same change.
+
+The code graph MUST NOT retain a parallel legacy adapter-extraction path once this contract is introduced. The indexer, adapter registry, provider wiring, and tests SHALL treat the unified contract as the only supported built-in adapter interface.
+
+### Requirement: Language detection
+
+File-to-language mapping SHALL be determined by file extension. Each adapter declares its supported extensions through `extensions()`, and the adapter registry builds the mapping dynamically when adapters are registered. Files with unrecognized extensions SHALL be silently skipped: no error is thrown and no `FileNode` is created.
+
+The general contract MUST NOT hardcode one built-in language's extensions or grammar behavior. Each built-in adapter's supported languages, extensions, syntax coverage, resolution semantics, hierarchy rules, and unsupported boundary SHALL be defined by its specific language-adapter spec.
+
+### Requirement: Import declaration extraction
+
+`LanguageAdapter.analyzeFile(filePath: string, content: string, context: AdapterAnalyzeContext): FileAnalysisDraft` SHALL include structured import declarations for the analyzed file as part of the returned draft.
+
+`ImportDeclaration` is a value object with:
+
+- **`localName`** (`string`) — the name used locally in the importing file (may differ from original via aliasing)
+- **`originalName`** (`string`) — the name as declared in the source module
+- **`specifier`** (`string`) — the raw import specifier string (e.g. `'./utils.js'`, `'@specd/core'`, `'os'`)
+- **`isRelative`** (`boolean`) — true if the specifier is relative to the importing file (starts with `.` for all built-in adapters that use relative imports)
+
+Each adapter parses imports using its language's syntax:
+
+| Language   | Import syntax                           | isRelative      |
+| ---------- | --------------------------------------- | --------------- |
+| TypeScript | `import { X } from 'specifier'`         | starts with `.` |
+| Python     | `from module import X`, `import module` | starts with `.` |
+| Go         | `import "pkg"`, `import alias "pkg"`    | always `false`  |
+| PHP        | `use Namespace\Class`                   | always `false`  |
+
+The adapter only parses syntax during `analyzeFile` — specifier resolution is handled later by `resolveImports()` during Pass 2.
+
+### Requirement: Call resolution
+
+For `CALLS` relations, the adapter MUST extract deterministic call facts during `analyzeFile()` and convert them into persisted `CALLS` relations during `buildRelations()` using the resolved import information and shared session lookups.
+
+- **Caller**: the innermost enclosing function, method, or arrow function containing the call expression. Calls at module top level are silently dropped.
+- **Callee**: resolved through deterministic local symbols, resolved imports, receiver bindings, or other statically known candidates available through the shared session and adapter facts.
+
+Calls to identifiers that cannot be resolved deterministically (e.g. unresolved global built-ins, ambiguous member expressions, dynamic expressions) SHALL be silently dropped — no relation is created, no error is thrown.
+
+### Requirement: Qualified reference resolution
+
+An adapter that emits `qualifiedReferenceFacts` (see `code-graph:symbol-model`) SHALL resolve them in `resolveImports()`, where `ImportResolutionContext` exposes the shared package import helpers, and SHALL build the relations in `buildRelations()` from the targets that `resolveImports()` returned. It MUST NOT search symbols by name.
+
+A qualified reference fact resolves only when all of these hold:
+
+- its `qualifier` is a namespace name bound by a resolved package import of the same file, as defined by the adapter's own specification;
+- no lexical binding in scope at the reference shadows that name;
+- `resolvePackageExport` resolves `name` for the import's specifier, using the symbol spaces the adapter derives from the fact `kind`.
+
+`ResolvedImports` SHALL carry an optional `qualifiedTargets` map from the identity of a qualified reference fact to the symbol id of its resolved target. An absent map is equivalent to an empty one, so adapters that resolve no qualified references are unchanged.
+
+A resolved fact SHALL produce `CALLS` for kind `call`, `CONSTRUCTS` for kind `construct`, and `USES_TYPE` for kind `type`, targeting the logical target returned by the helper, and SHALL contribute the resolution step returned by the helper when the step's `fromId` is a retained local binding of the file; a namespace without such a binding contributes no step, because the indexer drops steps with an unknown `fromId`. The relation MUST be deduplicated with relations from other facts for the same source and target.
+
+A fact that does not resolve SHALL be silently dropped: no relation, no guessed target, and no error. Resolution failures of the helper (`package-unknown`, `no-entry-surface`, `not-exported`, `ambiguous`) MUST NOT be reported as indexing failures for a qualified reference. A fact whose `sourceSymbolId` is absent SHALL NOT produce a relation, whatever its kind. A relation of a given kind SHALL be built at most once for the same source and target, however many facts support it.
+
+### Requirement: Semantic caller containment
+
+A `CallFact.callerSymbolId` SHALL identify the innermost language-approved executable declaration whose complete parser-derived range contains the call expression. Containment MUST compare both line and column coordinates using the shared half-open range convention, including when declarations and calls occur on the same line.
+
+A declaration that merely starts before the call MUST NOT be selected. Variables, properties, types, containers, or unrelated preceding declarations MUST NOT become callers unless the language-specific adapter contract explicitly classifies that declaration as an executable callable container.
+
+Caller selection SHALL be implemented through one shared containment policy used by built-in adapters and the scoped-binding fallback. An adapter MUST NOT retain a private nearest-preceding, line-only caller selector. When no supported containing caller can be proven, the call SHALL remain caller-unresolved and MUST NOT produce a speculative source relation.
+
+### Requirement: Scoped binding fact extraction
+
+`LanguageAdapter.analyzeFile()` SHALL expose deterministic scoped binding facts and call facts through the returned `FileAnalysisDraft`. Built-in adapters for TypeScript/TSX/JavaScript/JSX, Python, Go, and PHP MUST emit these facts for the deterministic cases defined by this spec.
+
+Adapter-owned fact extraction SHALL include language-specific syntax and semantics only. Shared scope lookup, shadowing, receiver binding, and cross-language candidate filtering belong to the common code-graph pipeline, not to adapter-local full environment implementations.
+
+Adapters SHALL extract deterministic facts for:
+
+- lexical ownership of container scopes (classes, interfaces, structs, protocols, enums) and routine scopes (functions, methods), maintaining an active scope stack that pops enclosing scopes when AST traversal moves past the construct's end line
+- typed parameters, including constructor parameters and constructor parameter properties where applicable
+- typed properties and fields
+- explicit construction expressions such as `new X()` or language-equivalent constructor calls that can produce `CONSTRUCTS`
+- receiver identities such as `this`, `self`, `cls`, `parent`, `super`, and language equivalents when deterministic
+- local aliases whose source binding is already deterministic
+- imported or referenced type names that can produce `USES_TYPE` or affect receiver resolution
+- framework-managed bindings that the adapter can identify through deterministic, registry-based rules
+
+Adapters MUST silently drop binding facts whose target depends on runtime-only values, reflection, container identifiers, monkey patching, non-literal dynamic expressions, or whole-program data flow.
+
+### Requirement: Built-in multi-language dependency coverage
+
+Every registered built-in adapter SHALL implement the shared analysis, import-resolution, relation-building, reference-fact, range, coverage, and capability contracts. The adapter-specific specs are authoritative for the deterministic syntax and semantic boundary of each language:
+
+- `code-graph:typescript-language-adapter`
+- `code-graph:python-language-adapter`
+- `code-graph:go-language-adapter`
+- `code-graph:php-language-adapter`
+
+Generic indexing or resolution code MUST NOT add language-name branches to compensate for facts omitted by a built-in adapter. A language-specific capability absent from its facts SHALL remain unsupported coverage.
+
+### Requirement: Detectable dependency boundary
+
+A dependency, type target, constructor target, or call target SHALL be considered detectable only when the adapter and shared resolver can identify it from source text, imports, manifest-backed package identity, qualified-name maps, or deterministic framework rules without executing project code.
+
+Safe static cases and deterministic dynamic cases MAY emit graph relations, including `IMPORTS`, `CALLS`, `CONSTRUCTS`, `USES_TYPE`, and hierarchy relations. Heuristic dynamic cases MUST NOT emit graph relations unless the resolver records enough deterministic evidence to avoid false positives.
+
+Unresolved binding facts, unresolved imports, ambiguous receivers, runtime service identifiers, reflection, monkey patching, and interprocedural alias flow SHALL be dropped from persisted graph output. Implementations MAY expose them through non-persisted diagnostics or test-only debug output.
+
+### Requirement: Hierarchy extraction
+
+Adapters SHALL extract hierarchy relations when the language exposes them deterministically.
+
+Rules:
+
+- Emit `EXTENDS` when a type declaration inherits from another resolvable type.
+- Emit `IMPLEMENTS` when a type declaration fulfills a resolvable contract or interface-like declaration.
+- Emit `OVERRIDES` when a method declaration can be matched deterministically to a base or contract method it replaces or fulfills.
+- Adapters for already supported languages MAY normalize inheritance-adjacent constructs into `EXTENDS`, `IMPLEMENTS`, or `OVERRIDES` when that preserves useful impact, hotspot, and code-understanding semantics.
+- Constructs that cannot be normalized without materially distorting their meaning MUST be dropped in this iteration rather than introducing a new base relation type.
+- Unresolvable hierarchy targets are silently dropped.
+
+### Requirement: Package identity extraction
+
+Package identity SHALL be provided by `packageResolution.identity`, defined in "Package resolution facet", or overridden per workspace via `workspaces.<name>.graph.package`. An adapter that does not provide the facet has no package identity, and cross-workspace resolution for its workspaces stays unresolved.
+
+The indexer calls `identity` for each workspace's `codeRoot` (unless suppressed by `graph.package: false` or overridden for that adapter's ecosystem by `graph.package: { ecosystem, name }`) to build an ecosystem-namespaced, manifest-backed package registry. This enables cross-workspace import resolution without coupling the indexer to any language's package system.
+
+The indexer SHALL ask every adapter that provides `packageResolution` for an identity of each workspace, not only the first adapter that answers, so a workspace that holds several manifests (for example `package.json` and `composer.json`) keeps one identity per ecosystem. Claims are keyed by `(ecosystem, normalizedName)` where `normalizedName` comes from the facet's `normalizeIdentity` (or exact name when omitted), and grouped by canonical `manifestPath`:
+
+- Multiple workspaces resolving to the **same canonical `manifestPath`** form a single multi-workspace package and MUST NOT be reported as a collision.
+- Same package names in **different ecosystems** (for example `npm` vs `pypi`) are isolated by ecosystem and MUST NOT collide.
+- Multiple **distinct canonical `manifestPath`s** claiming the same `(ecosystem, normalizedName)` constitute a real collision: the indexer SHALL report a diagnostic naming the ecosystem, package name, and conflicting workspaces/manifests, and SHALL retain all conflicting manifests in the registry so that imports can be disambiguated by importer workspace or ancestor proximity or reported as `ambiguous-package` rather than silently erased.
+
+The indexer SHALL map identities and prepare manifests for every configured workspace, including the workspaces that a partial run does not index. A workspace whose code root is not accessible (for example a repository that is not cloned on this machine) SHALL be skipped with a diagnostic entry in `IndexResult.diagnostics`, its packages stay external, and it MUST NOT fail the run.
+
+For Python, the identity field is the `name` key inside the `[project]` table only. A `name` key in any other table, including `[tool.poetry]`, MUST NOT be used. Double-quoted and single-quoted TOML strings MUST both match. When `[project].name` is absent, that file MUST NOT yield an identity and the search MUST continue to the next manifest on the walk.
+
+`identity` and `prepare` perform I/O (they read manifest files from disk). `resolutionManifests()` MUST NOT perform that I/O.
+
+### Requirement: Import specifier resolution
+
+Import and qualified-name resolution often need project-wide file and symbol existence checks.
+
+Adapters SHALL resolve imports and dynamic file targets through the shared `IndexSession` indexes and the helpers exposed by `ImportResolutionContext` rather than by scanning all symbols or re-reading the filesystem during Pass 2.
+
+- `packageResolution.matchSpecifier` and `packageResolution.entrySurface` resolve a package specifier to entry files; the context helpers resolve the exported name.
+- `qualifiedNameResolution.resolveToPath` resolves qualified names (like PHP namespaces) to source file paths when the language supports deterministic mapping.
+- `relativeImportResolution.resolve` produces the candidate files of a relative specifier.
+- `resolveImports` combines raw import declarations, the facets above, and parser-specific deterministic rules into resolved import targets.
+
+Any metadata needed during Pass 2 (for example PSR-4 maps or package `exports`) MUST come from compact state prepared by `packageResolution.prepare` or during analysis. Pass 2 MUST NOT probe the filesystem for per-import existence checks.
+
+The PHP adapter in particular MUST use the shared session's common file and symbol lookups for CakePHP, CodeIgniter, and namespace-driven resolution so dynamic path resolution does not regress into O(N) scans of all workspace symbols.
+
+### Requirement: Tree-sitter query patterns
+
+The specific Tree-sitter / ast-grep query patterns used by each adapter are internal implementation details. They MUST NOT be part of the public API or exposed through the `LanguageAdapter` interface. Adapters are free to change their internal query patterns without breaking consumers.
+
+### Requirement: Adapter registry
+
+An `AdapterRegistry` SHALL map language identifiers to `LanguageAdapter` instances. It provides:
+
+- **`register(adapter: LanguageAdapter): void`** — validates the adapter, then registers it for all languages it declares and all file extensions from `adapter.extensions()`
+- **`getAdapter(languageId: string): LanguageAdapter | undefined`** — returns the adapter for a language, or `undefined` if none registered
+- **`getAdapterForFile(filePath: string): LanguageAdapter | undefined`** — resolves extension → language → adapter using the dynamically built extension map
+- **`getLanguageForFile(filePath: string): string | undefined`** — resolves extension → language identifier (e.g. `'typescript'`, `'python'`), or `undefined` if no adapter handles the extension
+- **`getAdapters(): LanguageAdapter[]`** — returns all unique registered adapters
+
+The extension-to-language map is built dynamically from registered adapters — there is no hardcoded extension list in the registry. Adding a new language requires only registering a new adapter.
+
+Adapters SHALL be registered via `register()`. Built-in adapters (such as TypeScript, Python, Go, and PHP) are registered into the registry through composition providers.
+
+`LanguageAdapter` is public API and adapters may be written outside this repository, so `register()` SHALL validate the adapter before changing any registry state. Registration MUST fail with a `SpecdError` carrying the code `INVALID_LANGUAGE_ADAPTER`, and MUST leave the registry unchanged, when:
+
+- a required core member is missing or is not a function;
+- `languages()` does not return an array of non-empty strings with at least one identifier, or `extensions()` does not return an object whose keys are extensions and whose values are strings, or maps an extension to a language the adapter does not declare;
+- `resolutionManifests()` does not return an array of exact, non-empty basenames (a value containing a path separator or a glob character is invalid);
+- a facet property is present but is not an object providing every required method member of that facet as a function;
+- `packageResolution` is present but its `ecosystem` property is not a non-empty trimmed string, or its optional `normalizeIdentity` property is defined (`!== undefined`) and is not a function.
+
+The error message SHALL name the offending adapter language, the failed rule, and the missing or invalid member.
+
+Registering an adapter for a language that is already registered SHALL replace the adapter previously registered for that language: the later registration wins, so a third-party adapter can substitute a built-in one. Replacement is per language. The extension mappings the new adapter declares overwrite earlier mappings of the same extension. An earlier adapter keeps every language the new adapter does not declare, and an adapter that no longer serves any language SHALL NOT be returned by `getAdapters()`, so no consumer consults it. Registering the same adapter instance again changes nothing.
+
+### Requirement: Resolver capability declaration
+
+Every adapter SHALL declare the semantic categories it can deterministically prove: declarations, members, public/local bindings, hierarchy, and build-context selection. A capability flag MUST be true only when the adapter emits enough shared facts and ordered provenance for the generic resolver to prove that category. A graph relation emitted only for impact traversal does not by itself satisfy the corresponding resolver capability.
+
+Capability flags describe what the adapter can prove. They are distinct from facets, which describe the resolution services the adapter provides (see "Adapter facet model").
+
+Missing capability support SHALL be recorded as unsupported coverage rather than guessed by the generic resolver. Emitted facts SHALL use the shared logical-symbol, binding, symbol-space, member-form, source-range, hierarchy, provenance-step, and coverage vocabulary. Adapter-specific syntax MUST NOT leak into generic resolver branches.
+
+### Requirement: Built-in adapter specialization
+
+The general language-adapter spec SHALL define the shared port, phase boundaries, fact vocabulary, determinism, capability truthfulness, and common failure behavior. Each built-in adapter SHALL have one complete specific spec defining its languages and extensions, parsed declarations, ranges, imports and exports, logical ownership, member forms and symbol spaces, scoped facts, hierarchy and provenance, package/build context, relations, and unsupported boundary.
+
+A specific adapter spec MAY impose stricter language semantics than this general contract but MUST NOT weaken shared safety or determinism. When implementation changes a built-in adapter's observable syntax or semantic coverage, its specific spec SHALL change with it.
+
+### Requirement: Logical declaring-owner facts
+
+An adapter that advertises member support SHALL derive a member's declaring owner from language syntax and map it to a logical owner identity before constructing the member identity. Raw parser-node identifiers and optional syntax-level parent fields MUST NOT be used as logical owner identities. Top-level declarations SHALL have no owner, and same-name members under different logical owners MUST remain distinct.
+
+### Requirement: Member semantics and declaration parent
+
+An adapter that proves a member SHALL emit `MemberSemantics` (`kind`, `dispatch`, `accessor`, and `nativeKind` only when the grammar proves it) on the logical member. It MUST NOT emit the retired single-axis member form.
+
+The same adapter SHALL set `parentId` on declaration occurrences according to lexical hierarchy:
+
+- Member methods and properties enclosed within a container type (class, interface, struct, protocol, enum) SHALL have `parentId` set to the enclosing container's symbol ID.
+- Local variables and nested functions enclosed within a routine body (function, method) SHALL have `parentId` set to the enclosing routine's symbol ID.
+- Top-level declarations at file or module scope SHALL omit `parentId`.
+
+The adapter MUST enforce strict scope boundaries when assigning `parentId`. As line numbers advance during AST processing, any scope whose `endLine` is strictly less than the candidate symbol's declaration line MUST be popped from the active scope stack, preventing trailing sibling or top-level declarations from inheriting stale parent IDs. The indexer MUST NOT recompute parent IDs from a hardcoded language list.
+
+### Requirement: Human reference parse and render
+
+The `symbolReferenceSyntax` facet SHALL parse supported human and native member-reference syntax into structured owner-then-member selectors, and SHALL render a generic spelling plus an optional language-native spelling from a structured logical member. Parsing MUST return zero, one, or many explicit candidates. Dynamic or ambiguous syntax MUST stay unresolved.
+
+Canonical and already-structured requests MUST NOT be parsed as human text. The adapter MUST NOT split a reference on `.` inside the shared domain. `resolutionManifests()` MUST remain the adapter-sourced fingerprint input and MUST NOT perform I/O.
+
+### Requirement: Re-export public bindings
+
+The adapter SHALL resolve each re-export specifier through its `reExportLinking` facet and emit the public bindings and resolution steps that are stored.
+
+A relative specifier SHALL resolve to a source file in the importing workspace through `relativeImportResolution`. A non-relative package specifier SHALL resolve through `packageResolution` using the same entry surface that ordinary package imports use. For TypeScript, `package.json` `name` plus `exports` or `main`, including `.js` to the indexed source extension, is that map. `@specd/code-graph` MUST resolve through `exports["."]` to the indexed source of `dist/public.js`. `@specd/code-graph/internal` MUST resolve through the `./internal` export to the indexed source of `dist/index.js`.
+
+The emitted binding SHALL use the re-exporting file as `surface` and the logical id already published by the entry file as `targetId`, including when that id belongs to another workspace. The adapter MUST NOT choose the first symbol of that name anywhere in the target workspace. A specifier that does not resolve to exactly one indexed entry file MUST NOT produce a guessed binding.
+
+The indexer SHALL persist those facts. It MUST NOT read `package.json`, `exports`, `main`, or a TypeScript re-export route, and it MUST NOT copy bindings itself.
+
+### Requirement: Hierarchy evidence consistency
+
+An adapter that advertises `hierarchy: true` SHALL emit shared hierarchy facts and ordered provenance steps sufficient for `ResolveSymbolReference` to traverse from a child owner to an ancestor, embedded, composed, or contract owner and subsequently query a requested member under that owner. It SHALL keep those facts semantically consistent with persisted `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` relations.
+
+Empty hierarchy/provenance output for source containing supported, resolvable hierarchy syntax is a capability violation. Unsupported precedence, build alternatives, or dynamic hierarchy semantics SHALL instead produce explicit unsupported or unresolved coverage; they MUST NOT be guessed.
+
+### Requirement: Complete symbol source ranges
+
+Every built-in adapter SHALL emit, for each symbol, the complete syntactic construct range and exact declared-name `selectionRange` using the shared half-open source-range convention. The selection range MUST be contained by the construct range.
+
+Adapters SHALL derive these ranges from parsed syntax before parser artifacts are released. They MUST NOT approximate a construct end from the next symbol or from line-oriented regular expressions when the parser exposes the authoritative node range. A candidate without trustworthy complete and selection ranges SHALL be omitted and its capability gap reported rather than emitted with misleading coordinates.
+
+### Requirement: Declaration classification policy
+
+Every language adapter SHALL define a deterministic policy that classifies each supported declaration role as one of: logical target with physical declaration, lexical binding, physical-only declaration, or unsupported/no graph declaration. Classification MUST consider syntax role, lexical scope, visibility, owner, and language semantics; broad `SymbolKind` alone is insufficient.
+
+Adapters SHALL establish canonical logical owners before constructing owned logical identities. Same-name declarations under distinct owners or competing lexical scopes MUST remain distinct. Declarations SHALL share a logical identity only when the language-specific policy proves that they form one semantic target.
+
+### Requirement: Cross-language semantic conformance suite
+
+Every built-in adapter and every newly registered first-party language adapter MUST pass a reusable contract suite covering:
+
+- authoritative construct and selection ranges and exact caller containment;
+- same-line, multiline, nested, and unresolved caller cases;
+- logical owner creation before member identity;
+- same-name declarations in distinct owners and lexical scopes;
+- supported merged or overload declaration groups, or explicit absence of such grouping;
+- physical declarations without logical identity;
+- logical resolution retaining all declaration occurrences;
+- logical coverage lookup after physical impact traversal; and
+- unresolved imports producing no guessed relation and imported hierarchy relations retaining matching provenance; and
+- per-file relation analysis performing no filesystem metadata reads after session preparation; and
+- identity-sensitive incremental indexing producing the same semantic graph as a clean rebuild.
+
+Language-specific specs SHALL add scenarios for semantics that the generic suite cannot express. A new adapter MUST NOT be considered conformant solely because it implements the `LanguageAdapter` TypeScript interface.
+
+### Requirement: Adding a language adapter
+
+A new language adapter SHALL be added by completing these steps, in order, without changing the indexer, the index session, the resolver, or the graph stores:
+
+1. Implement the required core: `languages`, `extensions`, `resolutionManifests`, `analyzeFile`, `resolveImports`, `buildRelations`.
+2. Declare `capabilities()` and `declarationPolicy()` truthfully for the semantic categories the adapter can prove.
+3. Provide each facet the language supports, with every member of the facet. Skip a facet when the language has no equivalent concept; do not provide a partial facet.
+4. List every manifest the facets read in `resolutionManifests()`, and nothing else.
+5. Register the adapter. Fix every `INVALID_LANGUAGE_ADAPTER` error before continuing.
+6. Pass the cross-language semantic conformance suite and the facet scenarios in this spec's verification.
+7. Write the adapter's specific spec and add it to the list of built-in adapter specs when it is built in.
+
+The same guide, restated for readers without access to the specs, SHALL be published in `docs/code-graph/language-adapters.md`. The spec and the page MUST state the same rules.
+
+### Requirement: Bounded per-file structural analysis
+
+A language adapter SHALL derive parser-backed facts with work bounded by the source structures and semantic candidates that must be inspected. When several declarations or references require the same owner, scope, node classification, or callable ordering, the adapter or shared helper SHALL build that structural evidence once per file, owner, scope, or policy and reuse it.
+
+Member classification MUST NOT recursively traverse an unchanged owning type subtree once per member. Lexical-shadowing resolution MUST NOT traverse an unchanged enclosing scope body once per reference. Shared callable-containment resolution MUST NOT filter and sort the complete symbol collection independently for each call position.
+
+File-local indexes SHALL use parser-authoritative declaration identity and explicit scope or owner boundaries. They MUST NOT replace parser evidence with source-line regular expressions, name-only association, nearest-preceding heuristics, or bindings collected from nested lexical scopes.
+
+For identical content and equivalent session context, optimization SHALL preserve symbol identities and ordering, construct and selection ranges, declaration parents, imports, binding facts, call facts, public bindings, member semantics, hierarchy evidence, coverage, diagnostics, and persisted relations. Ambiguous or unsupported syntax MUST remain unresolved rather than becoming a guessed fact.
+
+Complexity verification SHALL use deterministic evidence that repeated structures are indexed or summarized once. Wall-clock timing MAY supplement that evidence but MUST NOT be the sole conformance criterion.
+
+### Requirement: File description and comment cleaning
+
+Language adapters SHALL be the sole producers of `FileNode.description` and cleaned `SymbolNode.comment` text from the parse tree without regex re-scanning of parser-visible syntax.
+
+File description extraction SHALL follow this language-agnostic precedence rule:
+
+1. Language-defined module documentation wins when the language has one (e.g. Python module docstring, Go package comment).
+2. Otherwise, a header documentation block explicitly tagged with `@fileoverview`, `@file`, `@module`, or `@package` SHALL be extracted as the description even when the block also contains license lines; only the tagged description text SHALL be retained and license lines SHALL be excluded.
+3. An untagged header block containing license markers (`SPDX-License-Identifier`, a line starting with `Copyright`, `All rights reserved`, or `Licensed under`) SHALL be skipped and the next header block considered.
+4. An untagged, license-free header block not attached to the first declaration (separated by at least one blank line) SHALL be extracted as the description.
+5. A doc comment directly preceding the first declaration belongs to that declaration and MUST NOT be used as `FileNode.description`.
+6. Otherwise `FileNode.description` SHALL be `undefined`.
+
+Adapters SHALL strip comment delimiters column-aware when producing `SymbolNode.comment` and `FileNode.description`: single-line markers (`//`, `#`) plus at most one following space; Python docstrings dedented without quotes; block comments lose `/*`, `/**`, `*/`, and a leading `*` column only when every non-empty interior line has it, preserving inner formatting such as markdown bullet lists.
+
+### Requirement: Symbol contract extraction
+
+Language adapters SHALL be the sole producers of per-declaration contract text (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`) and shape-member declarations from the parse tree, using only sources within the declaration's own file.
+
+- **`declarationText`** SHALL be the normalized declaration header in the language's native syntax (whitespace and newlines collapsed to single spaces, no body, no trailing delimiter, no annotations/decorators, no initializer values for variables or properties). Adapters MUST NOT rewrite headers into a synthetic cross-language grammar.
+- **`returnTypeText`** SHALL capture the complete return type from the highest-precedence source in the declaration's own file (`declaration header > annotation > documentation`). When the declaration header carries a return type, lower-precedence sources SHALL be ignored.
+- **`returnTypeSupplement`** SHALL equal `returnTypeText` if and only if the declaration header does not already show it; otherwise `undefined`.
+- **`throwsText`** SHALL list exceptional error types the symbol can raise from its own declaration or body (header throws clause, own-body `throw`/`raise`, annotations, documentation), joined with `", "` in canonical order (`header clause > own-body first appearance > annotations > documentation`) and deduplicated by adapter-normalized type name. Errors-as-values belong to `returnTypeText`, never `throwsText`.
+- **`throwsSupplement`** SHALL contain the subset of `throwsText` not already shown in `declarationText`, preserving canonical order, or `undefined` when empty.
+- **Shape members**: adapters SHALL emit properties/fields of classes, interfaces, structs, type aliases, and enums as `SymbolKind.Property`, and interface and abstract method signatures as `SymbolKind.Method` with `DeclarationOccurrenceForm.Signature`, all with `parentId` set to their container.
+
+### Requirement: Return principal, throw, and call-initialized binding facts
+
+Language adapters SHALL emit language-neutral facts through the common `FileAnalysisDraft` contract so the indexer and resolver never branch on language or inspect source text:
+
+- **Return-position type references**: adapters SHALL emit `BindingSourceKind.ReturnType` (or equivalent shared return-position facts) for return-position type references so the shared resolution pipeline emits `RETURNS` rather than `USES_TYPE`.
+- **Principal return-type reference**: for each declaration with a declared or documented return type, the adapter SHALL emit the unwrapped principal type reference (stripping language wrappers such as `Promise`/`Future`/`Task`, nullable unions, or selecting the language's primary success result) together with `requiresUnwrap: boolean` (`true` only when callers must apply an explicit unwrap operator such as `await` or `?`; `false` for nullable unions). When the return type is absent, void, built-in/primitive, or a language top type (`any`, `unknown`, `mixed`, `interface{}`), the adapter SHALL omit the principal reference.
+- **Throw facts**: adapters SHALL emit throw-type reference facts for every source contributing to `throwsText` (header clause, own-body `throw`/`raise` construction or bare type reference, annotations, documentation) and mark direct throw-operand constructions or factory calls so the shared resolver emits `THROWS` (replacing `CONSTRUCTS` for direct throw constructions) without ad-hoc per-adapter relation creation. Rethrown `catch` variables SHALL NOT emit throw facts.
+- **Call-initialized binding facts**: adapters SHALL emit a call-initialized binding fact for a local binding if and only if it has a single call initializer and is never reassigned within its scope, excluding destructuring and tuple unpacking (except language-defined primary result bindings such as Go's `x, err := f()`).
+- **Call-site unwrap flag**: adapters SHALL record `unwrappedAtCallSite: boolean` on call facts when the call site applies the language's explicit unwrap operator.
+
+## Constraints
+
+- LanguageAdapter is an interface, not an abstract class — adapters are stateless
+- The adapter contract is a required core plus optional facets; a facet is declared by being present and has no optional members
+- Consumers decide from facet presence, never from probing individual methods, language identifiers, extensions, or manifest names
+- `analyzeFile`, `resolveImports`, and `buildRelations` are synchronous and deterministic
+- `analyzeFile` receives content, not file handles, and emits a complete `FileAnalysisDraft`
+- Per-file parser state and run-scoped adapter cache state MUST remain compact plain data
+- `resolutionManifests()` MUST NOT perform I/O
+- Facet methods may read manifests only in `packageResolution.identity` and `packageResolution.prepare`, and Pass 2 import resolution must not probe the filesystem per candidate. Adapters may keep populating run-scoped session state from manifests while analyzing files, as they did before facets existed
+- Resolution methods (`matchSpecifier`, `entrySurface`, `resolveToPath`, `resolveImports`) are synchronous and deterministic
+- `qualifiedNameResolution.resolveToPath` SHOULD read parsed autoloader/manifest metadata prepared per codeRoot or session to avoid repeated disk reads during a single indexing run
+- The indexer MUST NOT contain language-specific resolution logic — all of it is delegated to adapters through facets
+- Adding a language MUST NOT require a change to the indexer
+- Unrecognized file extensions are silently skipped
+- Unresolvable call targets are silently dropped
+- Dynamic loader calls with non-literal arguments are silently dropped
+- Unresolvable dynamic loader targets are silently dropped for file dependency modeling
+- require/include expressions with non-literal or dynamic path arguments are silently dropped
+- Loader API support is registry-based and extensible (no hardcoded single-loader assumptions)
+- Tree-sitter query patterns are internal — not part of the public API
+- The TypeScript adapter is always registered by default
+- Hierarchy relations are emitted only when their targets can be resolved deterministically
+- Scoped binding facts and call facts MUST NOT perform fuzzy or runtime inference
+- No dependency on @specd/core
+
+## Spec Dependencies
+
+- [`code-graph:symbol-model`](../symbol-model/spec.md) — `SymbolNode`, `Relation`, `RelationType`, hierarchy edge semantics
+
+--- verify.md ---
+# Verification: Language Adapter
+
+## Requirements
+
+### Requirement: LanguageAdapter interface
+
+#### Scenario: Adapter declares supported language identifiers
+
+- **WHEN** `languages()` is called on the TypeScript adapter
+- **THEN** it returns `['typescript', 'tsx', 'javascript', 'jsx']`
+
+#### Scenario: Adapter declares extension map
+
+- **WHEN** `extensions()` is called on the TypeScript adapter
+- **THEN** it returns mappings for `.ts`, `.tsx`, `.js`, and `.jsx`
+
+#### Scenario: File analysis is complete and pure
+
+- **GIVEN** a built-in adapter is called twice with the same `filePath`, `content`, and analyze context
+- **WHEN** `analyzeFile()` is executed
+- **THEN** it returns equivalent symbols, imports, deterministic facts, and namespace data both times
+- **AND** it performs no side effects outside the provided session context
+
+#### Scenario: Import resolution uses stored analysis rather than raw content
+
+- **GIVEN** a registered `FileAnalysis` already exists for a file
+- **WHEN** `resolveImports()` is called
+- **THEN** the adapter resolves targets from the stored analysis facts and shared session lookups
+- **AND** it does not require the original file content to be parsed again
+
+#### Scenario: Relation building consumes stored facts
+
+- **GIVEN** a file analysis contains deterministic imports, binding facts, and call facts
+- **WHEN** `buildRelations()` is called
+- **THEN** the result may include `IMPORTS`, `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` relations
+- **AND** those relations are derived from the stored analysis facts and resolved imports
+
+#### Scenario: Adapter may update only compact run-scoped cache state
+
+- **GIVEN** an adapter needs a shared run-scoped cache such as parsed package metadata
+- **WHEN** it updates that cache during analysis or resolution
+- **THEN** the update happens only through the `IndexSession` API provided in context
+- **AND** no side effect escapes the indexing session
+
+#### Scenario: Resolution manifests are declared without reading the filesystem
+
+- **WHEN** a language adapter implements `resolutionManifests()`
+- **THEN** the method returns exact basenames
+- **AND** it does not read or stat the filesystem
+- **AND** an adapter that reads no resolution manifest returns an empty array
+
+#### Scenario: TypeScript adapter declares package.json
+
+- **WHEN** the default TypeScript adapter reports resolution manifests
+- **THEN** the result is exactly `['package.json']`
+
+#### Scenario: Adapter is a required core plus declared facets
+
+- **GIVEN** the built-in TypeScript adapter
+- **WHEN** its members are inspected
+- **THEN** `languages`, `extensions`, `resolutionManifests`, `analyzeFile`, `resolveImports`, and `buildRelations` are present
+- **AND** it exposes `packageResolution`, `relativeImportResolution`, `symbolReferenceSyntax`, and `reExportLinking` as facet objects, and no `qualifiedNameResolution` because TypeScript has no qualified-name addressing
+- **AND** the `LanguageAdapter` interface declares none of the former loose methods `getPackageIdentity`, `resolvePackageFromSpecifier`, `resolveRelativeImportPath`, `buildQualifiedName`, `resolveQualifiedNameToPath`, `parseSymbolReference`, `renderSymbolReference`, or `linkReExports`, which a type-level test checks
+
+#### Scenario: Capability flags and facets are separate declarations
+
+- **GIVEN** an adapter that sets `capabilities().hierarchy` to true and provides no `packageResolution`
+- **WHEN** the indexer reads its declarations
+- **THEN** hierarchy resolution is supported
+- **AND** package resolution is treated as absent
+
+### Requirement: Adapter facet model
+
+#### Scenario: Facet presence is the declaration
+
+- **GIVEN** an adapter that exposes `packageResolution`
+- **WHEN** the indexer needs package identities
+- **THEN** it uses that facet
+- **AND** it does not test whether individual methods exist
+
+#### Scenario: Absent facet disables the behaviour without error
+
+- **GIVEN** an adapter that does not expose `packageResolution`
+- **WHEN** the indexer builds the package map and resolves a package-specifier import in that adapter's language
+- **THEN** no identity is contributed and the import stays unresolved
+- **AND** no error is raised and no heuristic replaces the facet
+- **AND** the run result lists the adapter in `importDiagnostics.adaptersWithoutPackageResolution`
+- **AND** that listing is not counted in `importDiagnostics.total`
+
+#### Scenario: Partial facet is rejected
+
+- **GIVEN** an adapter whose `packageResolution` facet lacks `entrySurface`
+- **WHEN** it is registered
+- **THEN** registration fails with `INVALID_LANGUAGE_ADAPTER`
+
+#### Scenario: Facet that throws does not stop the run
+
+- **GIVEN** a present facet whose per-file resolution throws for one file
+- **WHEN** the indexer resolves that file's imports
+- **THEN** the error is recorded for that file
+- **AND** other files are still indexed
+
+#### Scenario: Facet that throws in identity, prepare, or link does not stop the run
+
+- **GIVEN** an adapter whose `identity`, `prepare`, or `link` throws
+- **WHEN** the indexer executes the run
+- **THEN** the error is recorded as an indexing error
+- **AND** the adapter is treated as if it did not provide `packageResolution` for the rest of the run and is listed in `importDiagnostics.adaptersWithoutPackageResolution`
+- **AND** other adapters and workspaces are still indexed
+
+#### Scenario: New language needs no indexer change
+
+- **GIVEN** a test adapter for a made-up language with its own manifest, extension, and package layout, providing the core and `packageResolution`
+- **AND** two workspaces, one of which imports a name exported by the other through the made-up package specifier
+- **WHEN** both workspaces are indexed with the unmodified indexer
+- **THEN** the import resolves to the exported symbol in the other workspace
+- **AND** the indexer, session, resolver, and stores needed no change
+
+#### Scenario: Package resolution failure keeps relative barrel linking
+
+- **GIVEN** an adapter whose `identity` throws for one workspace
+- **AND** a barrel file in another workspace that re-exports a relative module
+- **WHEN** the run completes
+- **THEN** the relative re-export is still linked by `reExportLinking`
+- **AND** only routes that need package data stay unresolved
+
+### Requirement: Package resolution facet
+
+#### Scenario: Prepare runs once before import resolution
+
+- **GIVEN** a run with several workspaces and a present `packageResolution` facet
+- **WHEN** the indexer executes the run
+- **THEN** `prepare` is called exactly once, after every workspace is analyzed and before any import is resolved
+- **AND** it receives every configured workspace name and code root, including workspaces that were only hydrated in an incremental run
+
+#### Scenario: Entry surface performs no I/O
+
+- **GIVEN** `prepare` has stored the manifest facts
+- **WHEN** `entrySurface` is called several times during Pass 2
+- **THEN** no filesystem read happens
+- **AND** the result depends only on the request and the prepared data
+
+#### Scenario: Entry surface returns ordered workspace-prefixed files
+
+- **GIVEN** `@specd/code-graph` exports `.` to `./dist/public.js`
+- **WHEN** `entrySurface` is called for `@specd/code-graph`
+- **THEN** it returns an entry whose `filePath` is `code-graph:src/public.ts`
+
+#### Scenario: Entry surface never searches symbols by name
+
+- **GIVEN** a package whose manifest publishes no entry for the specifier
+- **AND** a workspace symbol with the imported name exists
+- **WHEN** `entrySurface` is called
+- **THEN** it returns an empty array
+
+#### Scenario: Test files are not entries
+
+- **GIVEN** a facet whose `entrySurface` returns a file classified as a test
+- **WHEN** the shared helper filters the entries
+- **THEN** the test file is not returned to the adapter
+
+#### Scenario: Match specifier is pure
+
+- **GIVEN** known packages, a specifier, and a prepared session
+- **WHEN** `matchSpecifier` is called repeatedly
+- **THEN** the result is the same and no I/O happens
+- **AND** it depends only on its arguments and on the data `prepare` stored in the session
+
+#### Scenario: Facet manifests are declared
+
+- **GIVEN** the facet reads `go.mod`
+- **WHEN** the adapter reports `resolutionManifests()`
+- **THEN** the result includes `go.mod`
+
+#### Scenario: Identity and prepare use the same package root
+
+- **GIVEN** a workspace whose code root is `/repo/packages/core/src` and whose manifest is `/repo/packages/core/package.json`
+- **WHEN** `identity` and `prepare` run for that workspace
+- **THEN** both use the manifest at `/repo/packages/core`
+- **AND** the workspace has an identity and an entry surface, not an identity followed by `no-entry-surface`
+
+#### Scenario: Search stops at the repository root of the code root
+
+- **GIVEN** a code root inside repository `/ext/repo` and a manifest at `/ext/package.json` above that repository
+- **AND** `repoRoot` is `/ext/repo`
+- **WHEN** the package root is searched
+- **THEN** the manifest above `/ext/repo` is not read
+- **AND** the workspace has no identity from it
+
+#### Scenario: External code root uses its own repository boundary
+
+- **GIVEN** a workspace whose code root is outside the project root, in another repository, with its manifest above the code root inside that repository
+- **WHEN** the package root is searched with that repository's root
+- **THEN** the manifest is found
+- **AND** the project root is not used as the boundary
+
+#### Scenario: No detected repository inspects only the code root
+
+- **GIVEN** a code root for which no VCS is detected and a manifest in its parent directory
+- **WHEN** the package root is searched without a `repoRoot`
+- **THEN** only the code root itself is inspected
+- **AND** the search never walks upward or reaches the filesystem root
+
+#### Scenario: Manifest without the identity field is skipped with a diagnostic
+
+- **GIVEN** a nearest manifest without the identity field and a named manifest further up inside the repository
+- **WHEN** the package root is searched
+- **THEN** a diagnostic is reported for the skipped manifest
+- **AND** the named manifest provides the identity
+
+#### Scenario: Terminal skipped manifest still reports its diagnostic
+
+- **GIVEN** every manifest inside the bounded search is unreadable or lacks the required identity field
+- **WHEN** `identity` exhausts the search and returns `undefined`
+- **THEN** every skipped manifest is reported through `report`
+- **AND** the final diagnostic is not lost merely because no usable manifest was found
+
+#### Scenario: Symlinked and trailing-separator code roots are canonicalized
+
+- **GIVEN** a code root given with a trailing separator, or through a symbolic link
+- **WHEN** the package root is searched
+- **THEN** the search starts at the canonical code root
+- **AND** the result equals the one for the plain path
+
+#### Scenario: Prepare reads each manifest once and keeps compact data
+
+- **GIVEN** a workspace with a manifest
+- **WHEN** `prepare` runs
+- **THEN** the manifest is read exactly once during that call
+- **AND** only the data needed by `matchSpecifier` and `entrySurface` is stored, not the whole parsed manifest
+
+#### Scenario: Prepare covers workspaces outside the run
+
+- **GIVEN** a partial run that indexes only workspace A
+- **WHEN** `prepare` runs
+- **THEN** it receives and prepares workspace B as well
+- **AND** a package published by B is not treated as external
+
+#### Scenario: Facet declares ecosystem and returns canonical manifest claim
+
+- **GIVEN** a built-in language adapter providing `packageResolution` and a workspace whose manifest is in its code root or an ancestor within `repoRoot`
+- **WHEN** `packageResolution.ecosystem` is inspected and `packageResolution.identity(codeRoot, repoRoot)` is called
+- **THEN** `ecosystem` is the facet's declared ecosystem (`'npm'`, `'pypi'`, `'composer'`, or `'go'`)
+- **AND** `identity` returns `{ name, packageRoot, manifestPath }` with canonical paths
+
+#### Scenario: matchSpecifier receives only identities of its own ecosystem
+
+- **GIVEN** workspace A declares an `'npm'` package `shared` and workspace B declares a `'pypi'` package `shared`
+- **WHEN** `packageEntryFiles` runs for an import in a TypeScript file
+- **THEN** `matchSpecifier` receives only `'npm'` package identities and never receives `'pypi'` identities
+
+### Requirement: Relative import resolution facet
+
+#### Scenario: Relative specifier yields candidates without choosing
+
+- **GIVEN** `./utils` imported from a TypeScript file
+- **WHEN** `relativeImportResolution.resolve` is called
+- **THEN** it returns the extension and index-file candidates
+- **AND** it does not choose among them
+
+#### Scenario: Language without relative imports omits the facet
+
+- **GIVEN** the Go adapter
+- **WHEN** its members are inspected
+- **THEN** it exposes no `relativeImportResolution`
+
+### Requirement: Qualified-name resolution facet
+
+#### Scenario: Build produces the canonical qualified name
+
+- **WHEN** the PHP adapter's `qualifiedNameResolution.build` is called with namespace `App\Models` and name `User`
+- **THEN** it returns `App\Models\User`
+
+#### Scenario: Resolve to path uses prepared metadata
+
+- **GIVEN** PSR-4 metadata was prepared for the code root and the `composer.json` file was deleted afterwards
+- **WHEN** `resolveToPath` is called with the session
+- **THEN** it still maps the qualified name to its class file
+- **AND** it performs no filesystem access
+
+#### Scenario: Language without qualified-name addressing omits the facet
+
+- **GIVEN** the Go adapter
+- **WHEN** its members are inspected
+- **THEN** it exposes no `qualifiedNameResolution`
+
+### Requirement: Symbol reference syntax facet
+
+#### Scenario: Parse and render live in one facet
+
+- **GIVEN** an adapter that provides `symbolReferenceSyntax`
+- **WHEN** a consumer parses `EditChange.execute` and renders the resulting member
+- **THEN** both operations come from that facet
+
+#### Scenario: Missing facet leaves a human reference unresolved
+
+- **GIVEN** an adapter that does not provide `symbolReferenceSyntax`
+- **WHEN** a human-written reference for its language is requested
+- **THEN** the reference is unresolved
+- **AND** no other adapter's syntax is used
+
+### Requirement: Re-export linking facet
+
+#### Scenario: Linking runs before import resolution
+
+- **GIVEN** a package entry that re-exports a name through a barrel chain
+- **WHEN** the indexer runs
+- **THEN** every present `reExportLinking` facet has completed before the first import is resolved in Pass 2
+
+#### Scenario: Linking performs no I/O
+
+- **WHEN** `link` runs
+- **THEN** it reads no file from disk
+
+#### Scenario: Adapter without the facet contributes no re-export bindings
+
+- **GIVEN** an adapter that does not provide `reExportLinking`
+- **WHEN** the indexer links re-exports
+- **THEN** nothing is linked for that adapter and no error is raised
+
+#### Scenario: Re-export linking resolves through ecosystem-scoped helper
+
+- **GIVEN** a barrel file re-exporting from a cross-workspace package whose name also exists in another ecosystem
+- **WHEN** `reExportLinking.link(context)` runs
+- **THEN** it resolves the re-export via `context.resolvePackageEntries(importerWorkspace, specifier)` within its own ecosystem without reading a flat `packageToWorkspace` map
+
+### Requirement: Package import resolution context
+
+#### Scenario: Named export resolves through the entry surface
+
+- **GIVEN** `sdk` imports `SymbolNode` from `@specd/code-graph`
+- **AND** the entry surface of that package is `code-graph:src/public.ts`, which publishes `SymbolNode` through a barrel chain
+- **WHEN** the adapter calls `resolvePackageExport`
+- **THEN** the result is resolved with the logical id of `SymbolNode` declared in `code-graph`
+- **AND** it carries the entry file and the public binding id used
+
+#### Scenario: Unique internal symbol is not chosen
+
+- **GIVEN** `SymbolNode` is exported only by an internal file that is not part of the entry surface
+- **WHEN** the adapter calls `resolvePackageExport`
+- **THEN** the result is unresolved with reason `not-exported`
+
+#### Scenario: Same-name symbol in a test file is not chosen
+
+- **GIVEN** a test file in the target workspace declares a symbol with the imported name
+- **AND** the entry surface does not export that name
+- **WHEN** the adapter calls `resolvePackageExport`
+- **THEN** the result is unresolved with reason `not-exported`
+
+#### Scenario: Conflicting entry files are ambiguous
+
+- **GIVEN** two entry files export the same name with different logical targets
+- **WHEN** the adapter calls `resolvePackageExport`
+- **THEN** the result is unresolved with reason `ambiguous`
+
+#### Scenario: Unknown package reports a reason
+
+- **GIVEN** the specifier matches no known package
+- **WHEN** the adapter calls `packageEntryFiles`
+- **THEN** the helper result is unresolved with reason `package-unknown`, which the indexer counts only in `externalPackageImports`
+
+#### Scenario: Absent facet reports a reason
+
+- **GIVEN** the importing adapter does not provide `packageResolution`
+- **WHEN** a package import is resolved
+- **THEN** the result is unresolved with reason `facet-absent`
+
+#### Scenario: Resolved import carries an import:package step
+
+- **GIVEN** a package import resolved to a public binding
+- **WHEN** the adapter returns `ResolvedImports`
+- **THEN** it includes a step of kind `import:package` from the importing local binding id to the public binding id
+- **AND** the indexer persists the step
+
+#### Scenario: Unresolved import diagnostics are not persisted
+
+- **GIVEN** a package import that stayed unresolved
+- **WHEN** the run is persisted
+- **THEN** no relation, binding target, or step is stored for it
+- **AND** the diagnostic with its reason is available only as non-persisted output
+
+#### Scenario: Bindings without a target are ignored by the ambiguity check
+
+- **GIVEN** one public binding with target T and another public binding for the same name without a target
+- **WHEN** `resolvePackageExport` resolves the name
+- **THEN** the name resolves to T
+
+#### Scenario: Package-unknown is counted, never a failure
+
+- **GIVEN** an import of a package that no workspace declares
+- **WHEN** the import is resolved
+- **THEN** the result carries the reason `package-unknown`
+- **AND** the indexer increments `externalPackageImports`
+- **AND** the import is excluded from `total`, `byReason`, and `samples`
+
+#### Scenario: Unresolvable same-ecosystem collision returns ambiguous-package
+
+- **GIVEN** two distinct manifests in the same ecosystem claiming the same normalized package name, neither owned by nor an ancestor of the importing workspace
+- **WHEN** `packageEntryFiles` or `resolvePackageExport` runs for that package specifier
+- **THEN** the result is unresolved with reason `ambiguous-package`
+- **AND** the diagnostic is counted and sampled in `importDiagnostics` rather than `externalPackageImports`
+
+### Requirement: Full-file analysis contract
+
+#### Scenario: Adapter emits all deterministic facts in one pass
+
+- **GIVEN** a file contains symbols, import declarations, typed bindings, and deterministic call sites
+- **WHEN** `analyzeFile()` runs
+- **THEN** the returned `FileAnalysisDraft` contains all of those facts together
+- **AND** the indexer does not need separate adapter entry points to gather them later
+
+#### Scenario: Parser-specific state remains compact
+
+- **GIVEN** an adapter wants to retain parser-specific state for later deterministic resolution
+- **WHEN** it returns that state in `FileAnalysisDraft`
+- **THEN** the retained state uses plain compact data structures
+- **AND** it does not retain AST nodes or parser-runtime objects
+
+### Requirement: Parser-owned resource registration
+
+#### Scenario: Registration happens right after parsing and before traversal
+
+- **GIVEN** a test adapter that records the order of its parse call, its registration, and its first traversal step
+- **WHEN** it analyses a file
+- **THEN** the registration happens after the parse call and before the first traversal step
+
+#### Scenario: A built-in adapter registers what it parses
+
+- **GIVEN** each built-in adapter that parses with a library holding native memory
+- **WHEN** it analyses a file
+- **THEN** the parsed resource is registered in the session's parser-resource scope and not in adapter-private state
+
+#### Scenario: An adapter keeps nothing after analysis
+
+- **GIVEN** a built-in adapter that analysed a file and the epoch has been closed
+- **WHEN** the adapter instance and the session are inspected
+- **THEN** neither refers to the parsed resource
+
+#### Scenario: The draft is plain data
+
+- **GIVEN** the draft returned by `analyzeFile`
+- **WHEN** it is serialized and compared with the registered resources
+- **THEN** it does not reference any registered resource
+
+#### Scenario: An adapter without parser resources registers nothing
+
+- **GIVEN** an adapter whose library needs no release
+- **WHEN** it analyses files
+- **THEN** it registers no resource and the indexing result is unaffected
+
+#### Scenario: A new adapter on another parser library fits the contract
+
+- **GIVEN** a test adapter on a fake library that needs explicit release and registers a disposal function
+- **WHEN** it is added to the registry without changing the indexer, session, resolver, or stores
+- **THEN** its resources are disposed at the file boundary
+
+### Requirement: Parser-authoritative structural fact extraction
+
+#### Scenario: Lookalike text creates no structural fact
+
+- **GIVEN** comments, strings, and template-like literals contain text shaped like imports, calls, declarations, and hierarchy clauses
+- **WHEN** a language adapter analyzes the file
+- **THEN** no graph fact is emitted for the lookalike text
+- **AND** facts are emitted only for corresponding parser nodes
+
+#### Scenario: Complex syntax retains exact parser structure
+
+- **GIVEN** supported calls and declarations use multiline, nested, chained, optional, computed, generic, or same-line syntax available in the language
+- **WHEN** the adapter emits facts
+- **THEN** their kinds, arguments, owners, scopes, callers, and ranges match the typed parser nodes and ancestry
+- **AND** no unbounded raw-source match supplies missing structure
+
+#### Scenario: Auxiliary manifest parsing remains bounded
+
+- **GIVEN** an adapter declares a resolution manifest for which no configured parser exists
+- **WHEN** it parses package identity or resolution metadata textually
+- **THEN** the resulting metadata is accepted
+- **AND** the exception cannot create source declarations, calls, callers, or dependency facts outside parser-proven source constructs
+
+#### Scenario: Parser cannot prove a construct
+
+- **GIVEN** source is erroneous, ambiguous, runtime-only, or unsupported by the configured grammar
+- **WHEN** a textual pattern resembles a supported structural construct
+- **THEN** the adapter emits no guessed structural fact or an explicit unresolved fact
+- **AND** textual proximity is not used as substitute evidence
+
+#### Scenario: Unresolved import emits no guessed relation
+
+- **GIVEN** a parser-proven import has several syntactic candidates but none resolves
+- **WHEN** reference facts and persisted relations are produced
+- **THEN** unresolved diagnostic evidence may be retained
+- **AND** no dependency relation targets the first candidate or raw specifier
+
+#### Scenario: Imported hierarchy relation has shared provenance
+
+- **GIVEN** an imported base or contract resolves deterministically
+- **WHEN** the adapter emits an `EXTENDS` or `IMPLEMENTS` relation
+- **THEN** exactly one matching shared hierarchy reference fact is emitted
+- **AND** it carries the parser range of the hierarchy-clause expression, resolution provenance, and same resolved target
+
+#### Scenario: Pass 2 performs no metadata I/O
+
+- **GIVEN** package and module maps were prepared in run-scoped session state
+- **WHEN** per-file relation extraction runs for several concurrent or consecutive sessions
+- **THEN** it performs no filesystem metadata reads
+- **AND** no mutable adapter-instance cache leaks resolution state between sessions
+
+### Requirement: Unified built-in adapter migration
+
+#### Scenario: All built-in adapters implement the unified contract
+
+- **GIVEN** the built-in TypeScript/JavaScript, PHP, Python, and Go adapters are registered
+- **WHEN** the indexer executes Pass 1 and Pass 2
+- **THEN** each built-in adapter participates through `analyzeFile()`, `resolveImports()`, and `buildRelations()`
+- **AND** no legacy built-in extraction path is required
+
+### Requirement: Language detection
+
+#### Scenario: Registry uses adapter-declared extension mapping
+
+- **GIVEN** adapters declare disjoint language and extension maps
+- **WHEN** files are resolved through the registry
+- **THEN** registered extensions select their declaring adapters
+- **AND** an unknown extension is skipped without a node or error
+
+#### Scenario: General contract contains no built-in extension table
+
+- **WHEN** a built-in adapter adds or changes supported extensions
+- **THEN** its specific spec and adapter registration change
+- **AND** generic language detection requires no language-name branch
+
+### Requirement: Import declaration extraction
+
+#### Scenario: TypeScript named imports appear in file analysis
+
+- **GIVEN** content containing `import { createUser, type Config } from '@specd/core'`
+- **WHEN** `analyzeFile()` is called
+- **THEN** the returned draft includes two import declarations: `createUser` and `Config`, both with specifier `'@specd/core'` and `isRelative: false`
+
+#### Scenario: Relative import is marked relative
+
+- **GIVEN** content containing `import { helper } from './utils.js'`
+- **WHEN** `analyzeFile()` is called
+- **THEN** the returned draft includes one import declaration with `isRelative: true` and specifier `'./utils.js'`
+
+#### Scenario: Aliased import preserves both names
+
+- **GIVEN** content containing `import { foo as bar } from './mod.js'`
+- **WHEN** `analyzeFile()` is called
+- **THEN** the import declaration has `originalName: 'foo'` and `localName: 'bar'`
+
+#### Scenario: Python relative import is represented in the draft
+
+- **GIVEN** content containing `from .utils import helper`
+- **WHEN** `analyzeFile()` is called on a Python adapter
+- **THEN** the returned import declaration has `isRelative: true`
+
+#### Scenario: Go imports are never relative
+
+- **GIVEN** content containing `import "fmt"`
+- **WHEN** `analyzeFile()` is called on a Go adapter
+- **THEN** the returned import declaration has `isRelative: false`
+
+### Requirement: Call resolution
+
+#### Scenario: Call is resolved via stored imports and facts
+
+- **GIVEN** a function `processOrder` that calls `validateUser()`
+- **AND** `validateUser` was imported from `./auth.ts`
+- **WHEN** `buildRelations()` is called with resolved imports for the file analysis
+- **THEN** a `CALLS` relation from `processOrder` to `validateUser` is returned
+
+#### Scenario: Unresolvable call is silently dropped
+
+- **GIVEN** a function that calls `console.log()` (a global built-in)
+- **WHEN** `buildRelations()` is called
+- **THEN** no `CALLS` relation is created for that call and no error is thrown
+
+#### Scenario: Top-level call is silently dropped
+
+- **GIVEN** a call expression `init()` at module top level (not inside any function or class)
+- **WHEN** `analyzeFile()` extracts call facts and `buildRelations()` runs
+- **THEN** no `CALLS` relation is created for that call
+
+### Requirement: Qualified reference resolution
+
+#### Scenario: Resolved fact produces the relation of its kind
+
+- **GIVEN** qualified reference facts of kinds `call`, `construct`, and `type` whose qualifier is a bound namespace and whose names the helper resolves
+- **WHEN** relations are built
+- **THEN** the relations are `CALLS`, `CONSTRUCTS`, and `USES_TYPE` respectively
+- **AND** the helper's resolution step is contributed
+
+#### Scenario: Unresolved fact is dropped silently
+
+- **GIVEN** a fact for which the helper returns `not-exported`, `ambiguous`, `package-unknown`, or `no-entry-surface`
+- **WHEN** relations are built
+- **THEN** no relation is produced and no indexing failure is recorded
+
+#### Scenario: Shadowed qualifier does not resolve
+
+- **GIVEN** a lexical binding named like the namespace in scope at the reference
+- **WHEN** relations are built
+- **THEN** the fact does not resolve
+
+#### Scenario: No name search is performed
+
+- **GIVEN** a name that exists elsewhere in the target workspace but is not exported by the entry surface
+- **WHEN** the fact is resolved
+- **THEN** it stays unresolved
+
+#### Scenario: Namespace without a local binding contributes no step
+
+- **GIVEN** a resolved fact whose namespace has no file-scope local binding
+- **WHEN** imports are resolved
+- **THEN** the relation target is returned and no resolution step is contributed
+
+#### Scenario: Missing source symbol blocks every kind
+
+- **GIVEN** `call`, `construct`, and `type` facts without `sourceSymbolId`
+- **WHEN** relations are built
+- **THEN** no relation is produced for any of them
+
+#### Scenario: Repeated references produce one relation
+
+- **GIVEN** two `call` facts with the same source and the same resolved target
+- **WHEN** relations are built
+- **THEN** exactly one `CALLS` relation exists for that pair
+
+### Requirement: Semantic caller containment
+
+#### Scenario: Preceding non-callable cannot usurp the caller
+
+- **GIVEN** a function contains a local declaration followed by a call
+- **AND** the local declaration starts closer to the call than the function does
+- **WHEN** caller identity is extracted
+- **THEN** the containing function is selected
+- **AND** the local declaration is not selected
+
+#### Scenario: Same-line containment uses columns
+
+- **GIVEN** two supported callable constructs occupy the same source line
+- **WHEN** a call lies inside the second construct's half-open column range
+- **THEN** the second construct is selected as the caller
+- **AND** line order alone does not select the first construct
+
+#### Scenario: No proven container remains unresolved
+
+- **GIVEN** a call is outside every language-approved executable range
+- **WHEN** caller extraction runs
+- **THEN** `callerSymbolId` is absent
+- **AND** no speculative dependency edge is emitted
+
+### Requirement: Scoped binding fact extraction
+
+#### Scenario: TypeScript constructor parameter type becomes binding fact
+
+- **GIVEN** TypeScript content containing `constructor(expander: TemplateExpander) {}`
+- **WHEN** `analyzeFile()` is called
+- **THEN** the returned binding facts associate `expander` with target type `TemplateExpander`
+- **AND** no graph relation is emitted directly during fact extraction
+
+#### Scenario: Receiver binding fact is extracted
+
+- **GIVEN** a class method containing `this.repository.save()`
+- **WHEN** `analyzeFile()` is called
+- **THEN** the returned facts identify `this` as the enclosing class receiver
+- **AND** the member call is represented as a call fact for shared resolution
+
+#### Scenario: Runtime-only binding is dropped
+
+- **GIVEN** source content fetches a service by a non-literal runtime identifier
+- **WHEN** `analyzeFile()` is called
+- **THEN** no binding fact is emitted for that service target
+
+#### Scenario: Scope boundary pops when construct line range ends
+
+- **GIVEN** a class construct followed by a top-level function on subsequent lines
+- **WHEN** `analyzeFile()` processes declarations sequentially
+- **THEN** the scope stack pops the class scope when line numbers exceed the class's `endLine`
+- **AND** the top-level function does not inherit the preceding class as an enclosing scope
+
+### Requirement: Built-in multi-language dependency coverage
+
+#### Scenario: TypeScript dynamic and CommonJS imports are represented in file analysis
+
+- **GIVEN** TypeScript content containing `import('./plugin.js')`, `require('./legacy.js')`, and `import './polyfill.js'`
+- **WHEN** `analyzeFile()` is called
+- **THEN** import declarations are returned for all three deterministic specifiers
+
+#### Scenario: TypeScript constructor injection and construction are detectable
+
+- **GIVEN** TypeScript content containing `constructor(expander: TemplateExpander)` and `new TemplateExpander(builtins)`
+- **WHEN** `analyzeFile()` is called
+- **THEN** facts identify the constructor-injected `TemplateExpander` dependency as a `USES_TYPE` candidate
+- **AND** facts identify the constructor call as a `CONSTRUCTS` candidate
+
+#### Scenario: Python literal dynamic import is represented in file analysis
+
+- **GIVEN** Python content containing `importlib.import_module("acme.plugins.mailer")`
+- **WHEN** `analyzeFile()` is called
+- **THEN** a deterministic import declaration is returned for `acme.plugins.mailer`
+
+#### Scenario: Go selector call is represented for shared resolution
+
+- **GIVEN** Go content importing `models "github.com/acme/auth/models"` and calling `models.NewUser()`
+- **WHEN** `analyzeFile()` is called
+- **THEN** the import alias and selector call facts are available to shared resolution
+- **AND** constructor-like/composite literal facts identify `CONSTRUCTS` candidates when present
+
+#### Scenario: PHP framework-managed binding feeds shared facts
+
+- **GIVEN** PHP content declaring `var $uses = array('Article')` and calling `$this->Article->save()`
+- **WHEN** `analyzeFile()` is called
+- **THEN** the framework-managed `Article` receiver and member call are represented as shared facts
+
+#### Scenario: Specific adapter spec owns semantic coverage
+
+- **GIVEN** one built-in adapter omits a deterministic language fact required by its specific spec
+- **WHEN** indexing and resolution run
+- **THEN** generic code does not compensate with a language-name branch
+- **AND** the gap remains unsupported until the adapter emits the shared fact
+
+### Requirement: Detectable dependency boundary
+
+#### Scenario: Literal dynamic dependency is accepted
+
+- **GIVEN** a supported adapter sees a dynamic import form with a string-literal target
+- **WHEN** dependency facts are extracted
+- **THEN** the target is included as a deterministic dependency candidate
+
+#### Scenario: Non-literal dynamic dependency is dropped
+
+- **GIVEN** a supported adapter sees a dynamic import form whose target is computed from a variable
+- **WHEN** dependency facts are extracted
+- **THEN** no persisted graph relation is created for that target
+
+### Requirement: Hierarchy extraction
+
+#### Scenario: Class inheritance emits EXTENDS
+
+- **GIVEN** a supported language file declaring a type that inherits from a resolvable base type
+- **WHEN** `buildRelations()` is called
+- **THEN** an `EXTENDS` relation is emitted
+
+#### Scenario: Interface or contract fulfillment emits IMPLEMENTS
+
+- **GIVEN** a supported language file declaring a type that fulfills a resolvable contract-like type
+- **WHEN** `buildRelations()` is called
+- **THEN** an `IMPLEMENTS` relation is emitted
+
+#### Scenario: Overriding method emits OVERRIDES
+
+- **GIVEN** a supported language file declaring a method that can be matched deterministically to an inherited or contract method
+- **WHEN** `buildRelations()` is called
+- **THEN** an `OVERRIDES` relation is emitted
+
+#### Scenario: Normalizable inheritance-adjacent construct maps to the base model
+
+- **GIVEN** a supported language construct that is not classical inheritance but preserves useful semantics when normalized
+- **WHEN** `buildRelations()` is called
+- **THEN** the emitted relation uses one of `EXTENDS`, `IMPLEMENTS`, or `OVERRIDES`
+
+#### Scenario: Unresolvable hierarchy target is silently dropped
+
+- **GIVEN** a hierarchy declaration whose target cannot be resolved deterministically
+- **WHEN** `buildRelations()` is called
+- **THEN** no hierarchy relation is emitted
+- **AND** no error is thrown
+
+### Requirement: Adapter registry
+
+#### Scenario: Adapters registered via register API
+
+- **GIVEN** a new `AdapterRegistry`
+- **WHEN** an adapter is registered via `register(adapter)`
+- **THEN** `getAdapter(languageId)` returns that adapter
+- **AND** `getAdapterForFile(filePath)` resolves the adapter by file extension
+
+#### Scenario: Custom adapter extends registry
+
+- **GIVEN** a custom adapter declaring `languages(): ['python']` and `extensions(): { '.py': 'python' }`
+- **WHEN** `register(adapter)` is called
+- **THEN** `getAdapter('python')` returns that adapter
+- **AND** `getAdapterForFile('main.py')` returns that adapter
+
+#### Scenario: Extension map built from adapters
+
+- **GIVEN** a fresh `AdapterRegistry` with no adapters registered
+- **WHEN** an adapter with `extensions(): { '.rs': 'rust' }` is registered
+- **THEN** `getAdapterForFile('main.rs')` returns that adapter
+- **AND** `getLanguageForFile('main.rs')` returns `'rust'`
+
+#### Scenario: Missing core member is rejected
+
+- **GIVEN** an adapter without `analyzeFile`
+- **WHEN** it is registered
+- **THEN** registration fails with a `SpecdError` whose code is `INVALID_LANGUAGE_ADAPTER`
+- **AND** the message names the missing member
+- **AND** the registry is unchanged
+
+#### Scenario: Facet that is not an object of functions is rejected
+
+- **GIVEN** an adapter whose `symbolReferenceSyntax` is a string
+- **WHEN** it is registered
+- **THEN** registration fails with `INVALID_LANGUAGE_ADAPTER`
+
+#### Scenario: Extension for an undeclared language is rejected
+
+- **GIVEN** an adapter whose `extensions()` maps `.rs` to `rust` but whose `languages()` does not include `rust`
+- **WHEN** it is registered
+- **THEN** registration fails with `INVALID_LANGUAGE_ADAPTER`
+
+#### Scenario: Later registration replaces the adapter for a language
+
+- **GIVEN** an adapter registered for `python` and `.py`
+- **WHEN** a second adapter that also declares `python` and `.py` is registered
+- **THEN** `getAdapter('python')` and `getAdapterForFile('main.py')` return the second adapter
+- **AND** the first adapter is no longer returned by `getAdapters()`
+
+#### Scenario: Replacement is per language
+
+- **GIVEN** an adapter registered for `typescript`, `tsx`, `javascript`, and `jsx`
+- **WHEN** a second adapter that declares only `typescript` and `.ts` is registered
+- **THEN** `typescript` and `.ts` resolve to the second adapter
+- **AND** `tsx`, `javascript`, and `jsx` still resolve to the first adapter, which `getAdapters()` still returns
+
+#### Scenario: Registering the same instance twice changes nothing
+
+- **GIVEN** an adapter that is already registered
+- **WHEN** the same instance is registered again
+- **THEN** the registry is unchanged and `getAdapters()` lists it once
+
+#### Scenario: Adapter without optional facets registers
+
+- **GIVEN** an adapter that implements only the required core
+- **WHEN** it is registered
+- **THEN** registration succeeds
+
+#### Scenario: Malformed languages result is rejected
+
+- **GIVEN** an adapter whose `languages()` returns a non-array or an array with an empty string
+- **WHEN** it is registered
+- **THEN** registration fails with `INVALID_LANGUAGE_ADAPTER` and the registry is unchanged
+
+#### Scenario: Malformed extensions result is rejected
+
+- **GIVEN** an adapter whose `extensions()` returns a non-object or maps an extension to a non-string
+- **WHEN** it is registered
+- **THEN** registration fails with `INVALID_LANGUAGE_ADAPTER` and the registry is unchanged
+
+#### Scenario: Invalid resolution manifest value is rejected
+
+- **GIVEN** an adapter whose `resolutionManifests()` returns a glob, a value with a path separator, or an empty string
+- **WHEN** it is registered
+- **THEN** registration fails with `INVALID_LANGUAGE_ADAPTER` naming `resolutionManifests`
+
+#### Scenario: Adapter with invalid packageResolution ecosystem or normalizeIdentity is rejected
+
+- **GIVEN** an adapter whose `packageResolution` omits `ecosystem`, uses an empty/whitespace `ecosystem`, or provides a non-function `normalizeIdentity`
+- **WHEN** `AdapterRegistry.register(adapter)` is called
+- **THEN** registration throws `SpecdError` with code `INVALID_LANGUAGE_ADAPTER`
+- **AND** the registry state remains unchanged
+
+### Requirement: Package identity extraction
+
+#### Scenario: TypeScript adapter reads package.json
+
+- **GIVEN** a directory containing `package.json` with `{"name": "@specd/core"}`
+- **WHEN** `packageResolution.identity(codeRoot)` is called on the TypeScript adapter
+- **THEN** it returns `'@specd/core'`
+
+#### Scenario: No manifest returns undefined
+
+- **GIVEN** a directory with no `package.json`
+- **WHEN** `packageResolution.identity(codeRoot)` is called on the TypeScript adapter
+- **THEN** it returns `undefined`
+
+#### Scenario: Go adapter reads go.mod
+
+- **GIVEN** a directory containing `go.mod` with `module github.com/acme/auth`
+- **WHEN** `packageResolution.identity(codeRoot)` is called on the Go adapter
+- **THEN** it returns `'github.com/acme/auth'`
+
+#### Scenario: Python adapter reads pyproject.toml
+
+- **GIVEN** a directory containing `pyproject.toml` with `[project]` and `name = "acme-auth"`
+- **WHEN** `packageResolution.identity(codeRoot)` is called on the Python adapter
+- **THEN** it returns `'acme-auth'`
+
+#### Scenario: PHP adapter reads composer.json
+
+- **GIVEN** a directory containing `composer.json` with `{"name": "acme/auth"}`
+- **WHEN** `packageResolution.identity(codeRoot)` is called on the PHP adapter
+- **THEN** it returns `'acme/auth'`
+
+#### Scenario: Adapter without the package resolution facet
+
+- **GIVEN** an adapter that does not expose `packageResolution`
+- **WHEN** the indexer builds the package map for a workspace
+- **THEN** the adapter contributes no identity and cross-workspace resolution is skipped for that language
+
+#### Scenario: Manifest found above codeRoot
+
+- **GIVEN** a codeRoot at `/project/packages/core/src` with no `package.json`
+- **AND** `/project/packages/core/package.json` exists with `name: '@specd/core'`
+- **WHEN** `packageResolution.identity('/project/packages/core/src', '/project')` is called
+- **THEN** it returns `'@specd/core'`
+
+#### Scenario: Search bounded by repoRoot
+
+- **GIVEN** a codeRoot at `/project/packages/core`
+- **AND** `repoRoot` is `/project`
+- **AND** `/package.json` exists above the repo root
+- **WHEN** `packageResolution.identity` is called
+- **THEN** it does not read `/package.json` — search stops at `/project`
+
+#### Scenario: Declared manifests are the files package identity reads
+
+- **GIVEN** a built-in adapter reads `package.json`, `pyproject.toml`, `go.mod`, or `composer.json` for package identity
+- **WHEN** that adapter reports `resolutionManifests()`
+- **THEN** the basename it reads is included
+- **AND** the result does not name a file that adapter does not read
+
+#### Scenario: Python identity is the project table name
+
+- **GIVEN** a `pyproject.toml` whose `[tool.poetry]` table has `name = "poetry-name"` and whose `[project]` table has `name = "project-name"`
+- **WHEN** the Python adapter reads package identity
+- **THEN** the result is `project-name`
+
+#### Scenario: Python identity accepts a single-quoted project name
+
+- **GIVEN** a `pyproject.toml` with `[project]` and `name = 'quoted-name'`
+- **WHEN** the Python adapter reads package identity
+- **THEN** the result is `quoted-name`
+
+#### Scenario: Python identity skips a file without a project name
+
+- **GIVEN** a nearer `pyproject.toml` has only `[tool.poetry]` `name = "poetry-name"`
+- **AND** a parent `pyproject.toml` inside the repository root has `[project]` `name = "project-name"`
+- **WHEN** the Python adapter reads package identity
+- **THEN** the result is `project-name`
+
+#### Scenario: Every adapter is asked for an identity
+
+- **GIVEN** a workspace holding both `package.json` and `composer.json`
+- **WHEN** the package map is built
+- **THEN** the TypeScript identity and the PHP identity are both stored for that workspace
+
+#### Scenario: Two workspaces claiming one name resolve to neither
+
+- **GIVEN** workspaces A and B whose distinct manifests in the same ecosystem declare the same normalized package name
+- **WHEN** the package registry is built
+- **THEN** a non-fatal diagnostic naming the ecosystem, package name, and conflicting workspaces is reported
+- **AND** both manifest claims are retained in the registry so imports can be disambiguated by importer workspace or ancestor proximity, or reported as `ambiguous-package`
+
+#### Scenario: One workspace claiming a name through several adapters is not a conflict
+
+- **GIVEN** a workspace whose two adapters return the same name
+- **WHEN** the package map is built
+- **THEN** no conflict is reported
+
+#### Scenario: Inaccessible workspace is skipped
+
+- **GIVEN** a configured workspace whose code root does not exist on this machine
+- **WHEN** the package map is built
+- **THEN** a diagnostic is reported for that workspace
+- **AND** its packages count as external and the run does not fail
+
+#### Scenario: Adapter disabled on a later workspace drops earlier sole identities
+
+- **GIVEN** an adapter that returns package identity P for workspace A and then throws in `identity` or `prepare` for workspace B
+- **WHEN** the package map is finalized
+- **THEN** P is removed from the package map if no other enabled adapter claimed P for workspace A
+
+#### Scenario: Nested workspaces sharing one canonical manifest form one package
+
+- **GIVEN** workspaces `root`, `app`, and `app-web` whose `codeRoot`s resolve to the same canonical `manifestPath`
+- **WHEN** the package registry is built
+- **THEN** no collision diagnostic is reported
+- **AND** one package record spans all three claiming workspaces
+
+#### Scenario: Same package name across different ecosystems does not collide
+
+- **GIVEN** an `'npm'` workspace claiming `utils` and a `'pypi'` workspace claiming `utils`
+- **WHEN** the package registry is built
+- **THEN** no collision diagnostic is reported
+- **AND** both packages remain resolvable within their respective ecosystems
+
+### Requirement: Import specifier resolution
+
+#### Scenario: TypeScript scoped package specifier
+
+- **GIVEN** known packages `['@specd/core', '@specd/cli']`
+- **WHEN** `packageResolution.matchSpecifier('@specd/core', knownPackages)` is called on the TypeScript adapter
+- **THEN** it returns `'@specd/core'`
+
+#### Scenario: TypeScript bare package specifier
+
+- **GIVEN** known packages `['lodash']`
+- **WHEN** `packageResolution.matchSpecifier('lodash/fp', knownPackages)` is called on the TypeScript adapter
+- **THEN** it returns `'lodash'`
+
+#### Scenario: Go module specifier resolved by longest prefix
+
+- **GIVEN** known packages `['github.com/acme/auth']`
+- **WHEN** `packageResolution.matchSpecifier('github.com/acme/auth/models', knownPackages)` is called on the Go adapter
+- **THEN** it returns `'github.com/acme/auth'`
+
+#### Scenario: Python package specifier with hyphen normalization
+
+- **GIVEN** known packages `['acme-auth']`
+- **WHEN** `packageResolution.matchSpecifier('acme_auth.models', knownPackages)` is called on the Python adapter
+- **THEN** it returns `'acme-auth'`
+
+#### Scenario: Unknown specifier returns undefined
+
+- **GIVEN** known packages `['@specd/core']`
+- **WHEN** `packageResolution.matchSpecifier('express', knownPackages)` is called
+- **THEN** it returns `undefined`
+
+#### Scenario: PSR-4 resolves qualified name to file path
+
+- **GIVEN** a `codeRoot` containing `composer.json` with `autoload.psr-4: { "App\\": "src/" }`
+- **WHEN** `qualifiedNameResolution.resolveToPath('App\\Models\\User', codeRoot)` is called on the PHP adapter
+- **THEN** it returns the absolute path `{codeRoot}/src/Models/User.php`
+
+#### Scenario: Qualified name with no matching prefix returns undefined
+
+- **GIVEN** `composer.json` with `autoload.psr-4: { "App\\": "src/" }`
+- **WHEN** `qualifiedNameResolution.resolveToPath('Vendor\\Lib\\Foo', codeRoot)` is called
+- **THEN** it returns `undefined`
+
+#### Scenario: Session lookups drive PHP import resolution
+
+- **GIVEN** the PHP adapter is resolving imports for a file that uses CakePHP, CodeIgniter, or namespace-based conventions
+- **AND** the shared session already knows the discovered files and registered symbols
+- **WHEN** `resolveImports()` is called
+- **THEN** the adapter uses those shared lookups to test candidates
+- **AND** it does not scan every workspace symbol or hit the filesystem for each candidate
+
+#### Scenario: Pass 2 uses precomputed package metadata instead of filesystem probes
+
+- **GIVEN** the PHP adapter needs PSR-4 metadata to resolve a qualified import during Pass 2
+- **AND** that metadata was already prepared by `packageResolution.prepare` or as compact run-scoped adapter state
+- **WHEN** `resolveImports()` runs
+- **THEN** the adapter resolves the import from that retained metadata and shared session lookups
+- **AND** it does not probe the filesystem for each import candidate
+
+#### Scenario: Package-specifier import never searches symbols by name
+
+- **GIVEN** a non-relative import of a name from a package in another workspace
+- **WHEN** the adapter resolves it
+- **THEN** it uses `packageEntryFiles` and `resolvePackageExport`
+- **AND** it does not call a name search over the target workspace
+
+### Requirement: Tree-sitter query patterns
+
+#### Scenario: Query patterns are internal implementation details
+
+- **GIVEN** a language adapter uses Tree-sitter query patterns internally
+- **WHEN** consumers call the adapter methods
+- **THEN** query patterns are not exposed through the public API
+
+### Requirement: Resolver capability declaration
+
+#### Scenario: Relation-only support does not satisfy resolver capability
+
+- **GIVEN** an adapter emits an `EXTENDS` relation but no shared hierarchy provenance
+- **WHEN** capabilities are recorded
+- **THEN** it cannot truthfully advertise hierarchy resolution support
+
+#### Scenario: Unsupported capability is explicit
+
+- **GIVEN** a custom adapter omits hierarchy capability
+- **WHEN** hierarchy resolution is requested
+- **THEN** coverage is unsupported and no generic guess is emitted
+
+#### Scenario: Facet does not satisfy a capability flag
+
+- **GIVEN** an adapter provides `reExportLinking` but emits no hierarchy provenance
+- **WHEN** capabilities are recorded
+- **THEN** it cannot advertise hierarchy support because of that facet
+
+### Requirement: Built-in adapter specialization
+
+#### Scenario: Adapter behavior changes its specific contract
+
+- **WHEN** a built-in adapter changes syntax, ownership, hierarchy, package, or unsupported behavior
+- **THEN** its complete specific spec changes with it
+- **AND** shared determinism and safety remain unchanged
+
+### Requirement: Logical declaring-owner facts
+
+#### Scenario: Syntax parent is not a logical owner
+
+- **GIVEN** two declaring types contain the same member name
+- **WHEN** an adapter emits member facts
+- **THEN** each member uses its declaring type's logical identity
+- **AND** neither member uses a parser or location-based parent ID
+
+### Requirement: Member semantics and declaration parent
+
+#### Scenario: Instance getter keeps both axes
+
+- **GIVEN** a TypeScript class declares an instance getter
+- **WHEN** the adapter emits the member
+- **THEN** `kind`, `dispatch`, and `accessor` are all present
+- **AND** the retired member form is absent
+- **AND** the declaration `parentId` is set by that adapter
+
+#### Scenario: Top-level function has no parent
+
+- **WHEN** the adapter emits a top-level function
+- **THEN** `parentId` is omitted
+
+#### Scenario: Go method parent is emitted
+
+- **GIVEN** a Go method has a receiver type
+- **WHEN** the Go adapter emits the declaration
+- **THEN** `parentId` points at that receiver's declaration
+- **AND** the indexer did not skip Go because it was absent from a language list
+
+#### Scenario: Container properties set parentId to enclosing container
+
+- **GIVEN** a class, interface, or struct declaring properties
+- **WHEN** the adapter emits declarations
+- **THEN** each property occurrence has `parentId` set to the enclosing container's symbol ID
+
+#### Scenario: Routine local variables set parentId to enclosing routine
+
+- **GIVEN** a function or method declaring local variables in its body
+- **WHEN** the adapter emits declarations
+- **THEN** each local variable occurrence has `parentId` set to the enclosing routine's symbol ID
+
+#### Scenario: Cyclic owner is not invented
+
+- **GIVEN** member ownership would cycle
+- **WHEN** the adapter builds logical members
+- **THEN** the cyclic member is dropped
+- **AND** no synthetic owner id is stored
+
+### Requirement: Human reference parse and render
+
+#### Scenario: Dotted member text becomes a structured selector
+
+- **GIVEN** the anchored file is TypeScript
+- **WHEN** `symbolReferenceSyntax.parse` is called with `EditChange.execute`
+- **THEN** the result is one owner-then-member selector
+- **AND** the shared domain did not split the string on `.`
+
+#### Scenario: Ambiguous syntax stays unresolved
+
+- **WHEN** the facet parses a dynamic or ambiguous member expression
+- **THEN** it returns no guessed candidate
+
+#### Scenario: Native and generic spellings round-trip
+
+- **GIVEN** one logical member
+- **WHEN** the facet renders the generic spelling and the language-native spelling
+- **THEN** both parse back to that same structured member
+
+#### Scenario: PHP native spelling is not a TypeScript path
+
+- **GIVEN** the anchored file is PHP
+- **WHEN** the PHP facet parses `ArchiveChange::execute`
+- **THEN** the selector is the same member as the generic `ArchiveChange.execute` spelling
+- **AND** the TypeScript adapter is not used
+
+#### Scenario: Canonical text is not parsed as human syntax
+
+- **GIVEN** the input is already a versioned canonical logical id
+- **WHEN** an adapter parse is requested for human syntax
+- **THEN** the canonical id is not split on `.` or `::`
+
+#### Scenario: Resolution manifests do not read the disk
+
+- **WHEN** `resolutionManifests()` is called
+- **THEN** it returns manifest basenames
+- **AND** it does not open `package.json`
+
+### Requirement: Re-export public bindings
+
+#### Scenario: Package export map selects the public entry
+
+- **GIVEN** `@specd/code-graph` exports `.` to `dist/public.js` and `./internal` to `dist/index.js`
+- **WHEN** the TypeScript adapter resolves `export { runIsolatedGraphIndex } from '@specd/code-graph'`
+- **THEN** the entry file is the indexed source of `dist/public.js`
+- **AND** the binding surface is the re-exporting file
+- **AND** the target is the logical id that entry file already publishes
+
+#### Scenario: Subpath export selects the internal entry
+
+- **WHEN** the adapter resolves a re-export from `@specd/code-graph/internal`
+- **THEN** the entry file is the indexed source of `dist/index.js`
+
+#### Scenario: Unresolved package specifier emits no binding
+
+- **GIVEN** the specifier does not match exactly one indexed entry file
+- **WHEN** the adapter resolves the re-export
+- **THEN** it emits no public binding
+
+#### Scenario: Indexer does not read the manifest
+
+- **WHEN** re-export bindings are persisted
+- **THEN** the indexer writes the adapter payload
+- **AND** the indexer does not read `package.json` or copy bindings itself
+
+#### Scenario: Relative re-export stays inside the workspace
+
+- **GIVEN** `code-graph:src/index.ts` re-exports a name from `./public.js`
+- **WHEN** the adapter resolves that specifier
+- **THEN** the entry file is the indexed `public.ts` in the code-graph workspace
+- **AND** a package-entry lookup is not used
+
+#### Scenario: Two entry candidates emit no binding
+
+- **GIVEN** a specifier resolves to both `file.ts` and `file/index.ts` and both are indexed
+- **WHEN** the adapter resolves the re-export
+- **THEN** it emits no public binding
+
+#### Scenario: Star re-export skips default
+
+- **GIVEN** an entry file publishes a default binding and named bindings
+- **WHEN** the adapter resolves `export * from` that entry
+- **THEN** named bindings are copied onto the re-exporting file
+- **AND** the default binding is not copied
+
+#### Scenario: Missing exported name emits no binding
+
+- **GIVEN** the entry file does not publish the requested name
+- **WHEN** the adapter resolves `export { Missing } from` that entry
+- **THEN** it emits no public binding for `Missing`
+
+#### Scenario: JavaScript extension maps to the indexed source
+
+- **GIVEN** `exports["."]` points at `./dist/public.js`
+- **AND** `code-graph:src/public.ts` is indexed
+- **WHEN** the adapter resolves the package root
+- **THEN** the candidate is `code-graph:src/public.ts`
+- **AND** `sdk:src/@specd/code-graph.ts` is not a candidate
+
+#### Scenario: Re-export and ordinary imports share the entry surface
+
+- **GIVEN** `@specd/code-graph` is the target of both a re-export and an ordinary import
+- **WHEN** each is resolved
+- **THEN** both use the same `packageResolution.entrySurface` result
+- **AND** neither targets a file classified as a test
+
+### Requirement: Hierarchy evidence consistency
+
+#### Scenario: Supported hierarchy emits relations and resolver provenance
+
+- **GIVEN** supported source declares a resolvable owner hierarchy
+- **WHEN** an adapter advertises `hierarchy: true`
+- **THEN** hierarchy relations and shared traversal steps describe the same edges
+- **AND** the resolver can query a requested member under the reached owner
+
+### Requirement: Complete symbol source ranges
+
+#### Scenario: Built-in adapters report parser-authoritative ranges
+
+- **GIVEN** a supported multi-line declaration
+- **WHEN** a built-in language adapter extracts it
+- **THEN** the complete construct range comes from the parser node
+- **AND** the selection range covers the declared name and is contained by the construct
+
+#### Scenario: Untrustworthy third-party range is omitted
+
+- **GIVEN** a third-party parser cannot provide a valid construct or selection range
+- **WHEN** the adapter translates the declaration
+- **THEN** it omits the symbol instead of fabricating coordinates
+
+### Requirement: Declaration classification policy
+
+#### Scenario: Broad kind does not determine semantic identity
+
+- **GIVEN** a property-like declaration and a callable declaration share a broad parser category and simple name
+- **WHEN** the adapter classifies them using role, scope, owner, and visibility
+- **THEN** only declarations proven to be semantic targets receive logical identities
+- **AND** lexical-only declarations remain bindings or physical evidence
+
+#### Scenario: Owners are available before member IDs
+
+- **GIVEN** two owners each declare a same-name member
+- **WHEN** member logical identities are constructed
+- **THEN** each identity contains its canonical logical owner
+- **AND** the member IDs are distinct
+
+### Requirement: Cross-language semantic conformance suite
+
+#### Scenario: Every built-in adapter runs the shared fixture matrix
+
+- **GIVEN** TypeScript, Python, Go, and PHP adapters are registered
+- **WHEN** the shared semantic adapter contract suite runs
+- **THEN** every adapter executes caller-containment, scope-isolation, ownership, physical-only, logical-resolution, coverage, and incremental-equivalence fixtures
+- **AND** adapter-specific expectations may specialize but not skip common invariants
+
+#### Scenario: New first-party adapter lacks required semantics
+
+- **GIVEN** a new adapter implements the TypeScript interface but uses nearest-preceding caller selection
+- **WHEN** the conformance suite runs
+- **THEN** the adapter fails the common caller-containment scenarios
+- **AND** it is not accepted as conformant
+
+### Requirement: Adding a language adapter
+
+#### Scenario: Guide steps are complete
+
+- **WHEN** a developer follows the seven steps of the guide for a new language
+- **THEN** the adapter indexes and resolves package imports with no change outside the adapter and its registration
+
+#### Scenario: Docs page states the same rules
+
+- **WHEN** `docs/code-graph/language-adapters.md` is compared with this spec
+- **THEN** it states the same required core, facets, members, invariants, and steps without referring the reader to the spec
+
+### Requirement: Bounded per-file structural analysis
+
+#### Scenario: Repeated semantic queries reuse structural evidence
+
+- **GIVEN** a generated file contains many members and many calls that share the same owners and lexical scopes
+- **AND** an internal deterministic counter records owner scans, scope summarizations, and callable-index builds
+- **WHEN** a built-in adapter analyzes the file
+- **THEN** each unchanged owner and lexical scope is structurally summarized once
+- **AND** callable eligibility and ordering are built once per file and policy rather than once per call
+- **AND** increasing queries within an already indexed structure does not increase the number of full-structure scans
+
+#### Scenario: Indexed and baseline semantics are equivalent
+
+- **GIVEN** representative fixtures contain nested owners, overloads, same-name declarations, same-line constructs, multiline syntax, and unresolved references
+- **WHEN** optimized analysis is compared with the established normalized facts for those fixtures
+- **THEN** symbols, ranges, parents, imports, bindings, calls, member semantics, hierarchy evidence, diagnostics, and relations are identical
+- **AND** unresolved or ambiguous inputs remain unresolved or ambiguous
+
+#### Scenario: Callable containment preserves exact boundaries
+
+- **GIVEN** nested callable ranges share lines and contain calls at their start, interior, and half-open end boundaries
+- **WHEN** indexed callable containment resolves each call position
+- **THEN** the same innermost eligible callable is selected as by the established latest-start, earliest-end, stable-ID ordering
+- **AND** a position at the exclusive end of a callable is not attributed to that callable
+
+### Requirement: File description and comment cleaning
+
+#### Scenario: Tagged header block takes precedence over license lines
+
+- **GIVEN** a source file whose header comment block contains both an `SPDX-License-Identifier` line and a `@fileoverview` description
+- **WHEN** the language adapter analyzes the file
+- **THEN** `FileNode.description` contains only the cleaned `@fileoverview` description text
+- **AND** license lines are excluded
+
+#### Scenario: Untagged license-only header block is skipped
+
+- **GIVEN** a source file whose only top-of-file comment is an untagged copyright/license block followed by a doc comment directly attached to the first declaration
+- **WHEN** the language adapter analyzes the file
+- **THEN** `FileNode.description` is `undefined`
+- **AND** the declaration's doc comment is assigned only to that first symbol
+
+#### Scenario: Column-aware comment cleaning preserves markdown lists
+
+- **GIVEN** a symbol documented with a block comment containing a markdown bullet list inside leading `* ` columns
+- **WHEN** the language adapter extracts `SymbolNode.comment`
+- **THEN** the outer comment delimiters and shared leading `* ` column are stripped
+- **AND** the inner markdown list indentation and bullets are preserved
+
+### Requirement: Symbol contract extraction
+
+#### Scenario: Header return type suppresses supplement duplication
+
+- **GIVEN** a declaration whose native header specifies a return type and whose doc comment also includes a `@returns` tag
+- **WHEN** the language adapter extracts the symbol contract
+- **THEN** `returnTypeText` equals the normalized header return type
+- **AND** `returnTypeSupplement` is `undefined`
+
+#### Scenario: Documented return type populates supplement when header omits it
+
+- **GIVEN** a declaration with no return type in its native header and a documented return type in its doc comment
+- **WHEN** the language adapter extracts the symbol contract
+- **THEN** both `returnTypeText` and `returnTypeSupplement` equal the normalized documented return type
+
+#### Scenario: Throws text deduplicates and preserves canonical order
+
+- **GIVEN** a declaration that throws `ValidationError` twice in its body and documents `@throws ValidationError` and `@throws StorageError`
+- **WHEN** the language adapter extracts the symbol contract
+- **THEN** `throwsText` is `"ValidationError, StorageError"` without duplicates
+
+### Requirement: Return principal, throw, and call-initialized binding facts
+
+#### Scenario: Top-type return omits principal reference
+
+- **GIVEN** a declaration whose return type is a language top type (e.g. `any`, `unknown`, `mixed`, `interface{}`)
+- **WHEN** the language adapter analyzes the file
+- **THEN** no principal return-type reference fact is emitted for that declaration
+
+#### Scenario: Reassigned local binding omits call-initialized binding fact
+
+- **GIVEN** a local variable initialized from a call and later reassigned in the same scope
+- **WHEN** the language adapter analyzes the file
+- **THEN** no call-initialized binding fact is emitted for that variable
+
+#### Scenario: Rethrown catch variable emits no throw fact
+
+- **GIVEN** a routine that catches an error variable and rethrows that caught variable
+- **WHEN** the language adapter analyzes the file
+- **THEN** no throw type reference fact is emitted for the rethrown variable
+

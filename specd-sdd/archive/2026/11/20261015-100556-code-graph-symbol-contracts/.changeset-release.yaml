@@ -1,0 +1,17 @@
+releases:
+  code-graph:symbol-model: minor
+  code-graph:language-adapter: minor
+  code-graph:typescript-language-adapter: minor
+  code-graph:python-language-adapter: minor
+  code-graph:go-language-adapter: minor
+  code-graph:php-language-adapter: minor
+  code-graph:graph-store: minor
+  code-graph:sqlite-graph-store: minor
+  code-graph:indexer: minor
+  code-graph:traversal: minor
+  code-graph:hotspots: minor
+  code-graph:resolve-symbol-reference: minor
+  sdk:run-graph-search: minor
+  sdk:run-graph-hotspots: patch
+  sdk:run-graph-impact: patch
+  cli:graph-search: minor

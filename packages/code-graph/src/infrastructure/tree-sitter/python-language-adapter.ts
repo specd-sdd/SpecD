@@ -38,7 +38,19 @@ import {
 import { type ImportDeclaration } from '../../domain/value-objects/import-declaration.js'
 import { ImportDeclarationKind } from '../../domain/value-objects/import-declaration-kind.js'
 import { BindingSourceKind, type BindingFact } from '../../domain/value-objects/binding-fact.js'
-import { CallForm, type CallFact } from '../../domain/value-objects/call-fact.js'
+import {
+  CallForm,
+  type CallFact,
+  type ReturnPrincipalReferenceFact,
+  type ThrowTypeFact,
+} from '../../domain/value-objects/call-fact.js'
+import {
+  cleanCommentText,
+  extractFileDescription,
+  formatCanonicalThrows,
+  normalizeContractText,
+  type HeaderCommentBlock,
+} from './comment-and-doc-helpers.js'
 import { type SourceLocation } from '../../domain/value-objects/source-location.js'
 import { ensureLanguagesRegistered } from './register-languages.js'
 import {
@@ -248,17 +260,801 @@ function nodeKind(node: SgNode): string {
   return String(node.kind())
 }
 
+const PEP263_ENCODING_PATTERN = /^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+/
+
+const PYTHON_NON_PRINCIPAL_TYPES = new Set([
+  'None',
+  'NoneType',
+  'NoReturn',
+  'Never',
+  'Any',
+  'object',
+  'str',
+  'int',
+  'float',
+  'bool',
+  'bytes',
+  'bytearray',
+  'dict',
+  'list',
+  'set',
+  'frozenset',
+  'tuple',
+  'Dict',
+  'List',
+  'Set',
+  'FrozenSet',
+  'Tuple',
+])
+
+const PYTHON_TYPE_EXPR_PATTERN =
+  /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\[[^\]]+\])?(?:\s*\|\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\[[^\]]+\])?)*$/
+
+/** Optional contract fields attached when emitting a Python callable or type symbol. */
+interface PythonSymbolContracts {
+  readonly declarationText?: string | undefined
+  readonly returnTypeText?: string | undefined
+  readonly returnTypeSupplement?: string | undefined
+  readonly throwsText?: string | undefined
+  readonly throwsSupplement?: string | undefined
+}
+
+/** Parsed Python type reference with display name and optional qualifier. */
+interface PythonParsedTypeRef {
+  readonly displayName: string
+  readonly typeName: string
+  readonly qualifier?: string | undefined
+}
+
 /**
- * Extracts the preceding comment text for a node, if any.
- * @param node - The AST node.
- * @returns The comment text, or undefined.
+ * Checks whether a Python comment line is a shebang or PEP 263 encoding declaration.
+ * @param text - Raw comment text.
+ * @param startLine - 1-based line number of the comment.
+ * @returns True if the comment should be skipped as file metadata.
  */
-function extractComment(node: SgNode): string | undefined {
-  const prev = node.prev()
-  if (prev && nodeKind(prev) === 'comment') {
-    return prev.text()
+function isPythonMetaComment(text: string, startLine: number): boolean {
+  if (startLine === 1 && text.startsWith('#!')) return true
+  if ((startLine === 1 || startLine === 2) && PEP263_ENCODING_PATTERN.test(text)) return true
+  return false
+}
+
+/**
+ * Extracts the docstring `string` node from a Python module or block body, if present.
+ * @param container - `module` or `block` AST node.
+ * @returns The docstring `string` node, or undefined.
+ */
+function extractPythonDocstringNode(container: SgNode | null): SgNode | undefined {
+  if (container === null) return undefined
+  for (const child of container.children()) {
+    const kind = nodeKind(child)
+    if (kind === 'comment') continue
+    if (kind === 'expression_statement') {
+      const named = child.children().filter((c) => c.isNamed())
+      if (named.length === 1 && named[0] !== undefined && nodeKind(named[0]) === 'string') {
+        return named[0]
+      }
+    }
+    break
   }
   return undefined
+}
+
+/**
+ * Cleans a Python docstring literal (triple-quoted or single-quoted) using `cleanCommentText`.
+ * @param raw - Raw string literal text from the AST.
+ * @returns Cleaned docstring text, or undefined if empty.
+ */
+function cleanPythonDocstringText(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (/^[rRuUfFbB]{0,2}(?:"""|''')/.test(trimmed)) {
+    return cleanCommentText(trimmed)
+  }
+  const singleMatch = /^[rRuUfFbB]{0,2}("|')([\s\S]*)\1$/.exec(trimmed)
+  if (singleMatch !== null) {
+    return cleanCommentText(singleMatch[2] ?? '')
+  }
+  return cleanCommentText(trimmed)
+}
+
+/**
+ * Extracts the cleaned file description for a Python module from its module docstring
+ * or leading `#` header comments (skipping shebang and PEP 263 encoding comments).
+ * @param root - Parsed `module` AST root.
+ * @returns Cleaned file description or undefined.
+ */
+function extractPythonFileDescription(root: SgNode): string | undefined {
+  const headerBlocks: HeaderCommentBlock[] = []
+  let moduleDoc: string | undefined
+  let firstDeclarationLine: number | undefined
+
+  for (const child of root.children()) {
+    const kind = nodeKind(child)
+    if (kind === 'comment') {
+      const startLine = child.range().start.line + 1
+      const endLine = child.range().end.line + 1
+      const text = child.text()
+      if (isPythonMetaComment(text, startLine)) continue
+      const prev = headerBlocks.at(-1)
+      if (prev !== undefined && prev.endLine + 1 === startLine) {
+        headerBlocks[headerBlocks.length - 1] = {
+          text: `${prev.text}\n${text}`,
+          startLine: prev.startLine,
+          endLine,
+        }
+      } else {
+        headerBlocks.push({ text, startLine, endLine })
+      }
+      continue
+    }
+
+    firstDeclarationLine = child.range().start.line + 1
+    if (kind === 'expression_statement') {
+      const named = child.children().filter((c) => c.isNamed())
+      if (named.length === 1 && named[0] !== undefined && nodeKind(named[0]) === 'string') {
+        const raw = named[0].text()
+        moduleDoc = /^[rRuUfFbB]{0,2}(?:"""|''')/.test(raw.trim())
+          ? raw
+          : cleanPythonDocstringText(raw)
+      }
+    }
+    break
+  }
+
+  return extractFileDescription({ moduleDoc, headerBlocks, firstDeclarationLine })
+}
+
+/**
+ * Extracts and cleans the preceding `#` comment block immediately above a node (or its decorator).
+ * @param node - The AST node.
+ * @returns Cleaned comment text, or undefined.
+ */
+function extractPrecedingHashComment(node: SgNode): string | undefined {
+  const parent = node.parent()
+  const anchor = parent !== null && nodeKind(parent) === 'decorated_definition' ? parent : node
+  const collected: string[] = []
+  let nextStartLine = anchor.range().start.line
+  let current = anchor.prev()
+  while (current !== null && nodeKind(current) === 'comment') {
+    const endLine = current.range().end.line
+    const startLine1Based = current.range().start.line + 1
+    if (endLine + 1 !== nextStartLine) break
+    const text = current.text()
+    if (isPythonMetaComment(text, startLine1Based)) break
+    collected.push(text)
+    nextStartLine = current.range().start.line
+    current = current.prev()
+  }
+  if (collected.length === 0) return undefined
+  collected.reverse()
+  return cleanCommentText(collected.join('\n'))
+}
+
+/**
+ * Extracts and cleans the documentation comment for a Python symbol node,
+ * preferring its docstring (for functions/methods/classes) over preceding `#` comments.
+ * @param node - The AST node.
+ * @returns Cleaned comment text, or undefined.
+ */
+function extractComment(node: SgNode): string | undefined {
+  const kind = nodeKind(node)
+  if (kind === 'function_definition' || kind === 'class_definition') {
+    const docNode = extractPythonDocstringNode(node.field('body'))
+    if (docNode !== undefined) {
+      const cleaned = cleanPythonDocstringText(docNode.text())
+      if (cleaned !== undefined) return cleaned
+    }
+  }
+  return extractPrecedingHashComment(node)
+}
+
+/**
+ * Builds the normalized native declaration header for a Python `def` / `async def`.
+ * @param node - `function_definition` AST node.
+ * @returns Normalized declaration header text, or undefined.
+ */
+function extractPythonFunctionDeclarationText(node: SgNode): string | undefined {
+  const name = node.field('name')?.text().trim()
+  if (!name) return undefined
+  const isAsync = node.children().some((c) => !c.isNamed() && c.text() === 'async')
+  const typeParams = node.field('type_parameters')?.text() ?? ''
+  const params = node.field('parameters')?.text() ?? '()'
+  const returnType = node.field('return_type')?.text()
+  const header = `${isAsync ? 'async ' : ''}def ${name}${typeParams}${params}${
+    returnType !== undefined ? ` -> ${returnType}` : ''
+  }`
+  return normalizeContractText(header)
+}
+
+/**
+ * Builds the normalized native declaration header for a Python `class` definition.
+ * @param node - `class_definition` AST node.
+ * @returns Normalized declaration header text, or undefined.
+ */
+function extractPythonClassDeclarationText(node: SgNode): string | undefined {
+  const name = node.field('name')?.text().trim()
+  if (!name) return undefined
+  const typeParams = node.field('type_parameters')?.text() ?? ''
+  const superclasses = node.field('superclasses')?.text() ?? ''
+  return normalizeContractText(`class ${name}${typeParams}${superclasses}`)
+}
+
+/**
+ * Builds the normalized native declaration header for a typed or untyped Python assignment
+ * (module variable or class attribute), excluding its initializer.
+ * @param assignment - `assignment` AST node.
+ * @returns Normalized declaration header text, or undefined.
+ */
+function extractPythonAssignmentDeclarationText(assignment: SgNode): string | undefined {
+  const left = assignment.field('left')?.text().trim()
+  if (!left) return undefined
+  const typeNode = assignment.field('type')
+  if (typeNode !== null) {
+    return normalizeContractText(`${left}: ${typeNode.text()}`)
+  }
+  return normalizeContractText(left)
+}
+
+/**
+ * Splits a Python type expression by a top-level delimiter outside brackets/parentheses.
+ * @param text - Type expression text.
+ * @param delimiter - Single-character delimiter (`,` or `|`).
+ * @returns Trimmed top-level segments.
+ */
+function splitTopLevelTypeArgs(text: string, delimiter: ',' | '|'): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '[' || ch === '(') depth++
+    else if (ch === ']' || ch === ')') depth = Math.max(0, depth - 1)
+    else if (ch === delimiter && depth === 0) {
+      parts.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(text.slice(start).trim())
+  return parts.filter((part) => part.length > 0)
+}
+
+/**
+ * Unwraps a Python generic wrapper like `Optional[T]`, `Coroutine[..., T]`, or `Awaitable[T]`.
+ * @param text - Type expression text.
+ * @returns Wrapper terminal name and top-level type arguments, or undefined.
+ */
+function parseGenericWrapper(
+  text: string,
+): { readonly wrapper: string; readonly args: readonly string[] } | undefined {
+  const openIdx = text.indexOf('[')
+  if (openIdx === -1 || !text.endsWith(']')) return undefined
+  // Verify the opening `[` matches the final `]` at depth 0
+  let depth = 0
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '[') depth++
+    else if (ch === ']') {
+      depth--
+      if (depth === 0 && i !== text.length - 1) return undefined
+    }
+  }
+  if (depth !== 0) return undefined
+  const head = text.slice(0, openIdx).trim()
+  if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(head)) return undefined
+  const wrapper = head.split('.').at(-1) ?? head
+  const inner = text.slice(openIdx + 1, -1).trim()
+  const args = splitTopLevelTypeArgs(inner, ',')
+  return { wrapper, args }
+}
+
+/**
+ * Unwraps Python return type wrappers (`Coroutine`, `Awaitable`, `Optional`, `Union`, `T | None`)
+ * and `async def` to produce a single resolvable principal type reference, or undefined if
+ * non-principal (primitive, `None`, `Any`, `object`, or unresolvable union).
+ * @param typeText - Normalized return type text.
+ * @param isAsync - Whether the declaring function is `async def`.
+ * @returns Principal type name, optional qualifier, and unwrap requirement, or undefined.
+ */
+function unwrapPythonReturnPrincipal(
+  typeText: string,
+  isAsync: boolean,
+):
+  | {
+      readonly typeName: string
+      readonly qualifier?: string | undefined
+      readonly requiresUnwrap: boolean
+    }
+  | undefined {
+  let current = typeText.trim()
+  let requiresUnwrap = isAsync
+
+  for (let step = 0; step < 6; step++) {
+    // Strip forward-reference string quotes or outer parentheses
+    if (
+      (current.startsWith('"') && current.endsWith('"')) ||
+      (current.startsWith("'") && current.endsWith("'"))
+    ) {
+      current = current.slice(1, -1).trim()
+      continue
+    }
+    if (current.startsWith('(') && current.endsWith(')')) {
+      const inner = current.slice(1, -1).trim()
+      if (inner.length > 0) {
+        current = inner
+        continue
+      }
+    }
+
+    // PEP 604 union: A | B | ...
+    const unionParts = splitTopLevelTypeArgs(current, '|')
+    if (unionParts.length > 1) {
+      const nonNone = unionParts.filter((part) => part !== 'None' && part !== 'NoneType')
+      if (nonNone.length === 1 && nonNone[0] !== undefined) {
+        current = nonNone[0]
+        continue
+      }
+      return undefined
+    }
+
+    const generic = parseGenericWrapper(current)
+    if (generic !== undefined) {
+      if (generic.wrapper === 'Coroutine') {
+        const resultArg = generic.args.at(-1)
+        if (resultArg === undefined) return undefined
+        requiresUnwrap = true
+        current = resultArg
+        continue
+      }
+      if (generic.wrapper === 'Awaitable') {
+        if (generic.args.length !== 1 || generic.args[0] === undefined) return undefined
+        requiresUnwrap = true
+        current = generic.args[0]
+        continue
+      }
+      if (generic.wrapper === 'Optional') {
+        if (generic.args.length !== 1 || generic.args[0] === undefined) return undefined
+        current = generic.args[0]
+        continue
+      }
+      if (generic.wrapper === 'Union') {
+        const nonNone = generic.args.filter((part) => part !== 'None' && part !== 'NoneType')
+        if (nonNone.length === 1 && nonNone[0] !== undefined) {
+          current = nonNone[0]
+          continue
+        }
+        return undefined
+      }
+    }
+
+    break
+  }
+
+  const baseMatch = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\[[\s\S]*\])?$/.exec(current)
+  if (baseMatch === null || baseMatch[1] === undefined) return undefined
+  const qualifiedBase = baseMatch[1]
+  const segments = qualifiedBase.split('.')
+  const typeName = segments.at(-1)
+  if (typeName === undefined || typeName.length === 0) return undefined
+  if (PYTHON_NON_PRINCIPAL_TYPES.has(typeName)) return undefined
+  const qualifier = segments.length > 1 ? segments.slice(0, -1).join('.') : undefined
+  return {
+    typeName,
+    ...(qualifier !== undefined ? { qualifier } : {}),
+    requiresUnwrap,
+  }
+}
+
+/**
+ * Splits a dotted Python type name into displayName, terminal typeName, and optional qualifier.
+ * @param raw - Dotted type name text.
+ * @returns Parsed type reference, or undefined if not a valid dotted identifier.
+ */
+function parsePythonDottedTypeRef(raw: string): PythonParsedTypeRef | undefined {
+  const trimmed = raw.trim()
+  if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(trimmed)) return undefined
+  const parts = trimmed.split('.')
+  const typeName = parts.at(-1)
+  if (typeName === undefined || typeName.length === 0) return undefined
+  const qualifier = parts.length > 1 ? parts.slice(0, -1).join('.') : undefined
+  return {
+    displayName: trimmed,
+    typeName,
+    ...(qualifier !== undefined ? { qualifier } : {}),
+  }
+}
+
+/**
+ * Extracts a return type string from a cleaned Python docstring (Google, NumPy, or Sphinx/reST).
+ * @param cleanedDoc - Cleaned docstring text.
+ * @returns Normalized return type text, or undefined.
+ */
+function extractPythonDocstringReturnType(cleanedDoc: string): string | undefined {
+  const lines = cleanedDoc.split('\n')
+
+  // 1. Sphinx `:rtype:` takes highest precedence in reST docstrings.
+  for (const line of lines) {
+    const rtypeMatch = /^\s*:rtype:\s*(.+)$/.exec(line)
+    if (rtypeMatch?.[1] !== undefined) {
+      return normalizeContractText(rtypeMatch[1])
+    }
+  }
+
+  // 2. Sphinx `:returns:` / `:return:` when the value is a type or `Type: description`.
+  for (const line of lines) {
+    const retMatch = /^\s*:returns?:\s*(.+)$/.exec(line)
+    if (retMatch?.[1] !== undefined) {
+      const remainder = retMatch[1].trim()
+      const typedDesc = /^([A-Za-z_][\w.\[\], |]*)\s*:/.exec(remainder)
+      if (typedDesc?.[1] !== undefined && PYTHON_TYPE_EXPR_PATTERN.test(typedDesc[1].trim())) {
+        return normalizeContractText(typedDesc[1])
+      }
+      if (PYTHON_TYPE_EXPR_PATTERN.test(remainder)) {
+        return normalizeContractText(remainder)
+      }
+    }
+  }
+
+  // 3. Google-style `Returns:` / `Return:` section.
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const headerMatch = /^([ \t]*)Returns?:\s*$/i.exec(line)
+    if (headerMatch === null) continue
+    const headerIndent = headerMatch[1]?.length ?? 0
+    for (let j = i + 1; j < lines.length; j++) {
+      const candidate = lines[j]!
+      if (candidate.trim().length === 0) continue
+      const indent = /^[ \t]*/.exec(candidate)?.[0].length ?? 0
+      if (indent <= headerIndent) break
+      const trimmed = candidate.trim()
+      const typedDesc = /^([A-Za-z_][\w.\[\], |]*)\s*:/.exec(trimmed)
+      if (typedDesc?.[1] !== undefined && PYTHON_TYPE_EXPR_PATTERN.test(typedDesc[1].trim())) {
+        return normalizeContractText(typedDesc[1])
+      }
+      if (PYTHON_TYPE_EXPR_PATTERN.test(trimmed)) {
+        return normalizeContractText(trimmed)
+      }
+      break
+    }
+  }
+
+  // 4. NumPy-style `Returns\n-------` section.
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (/^\s*Returns?\s*$/i.test(lines[i]!) && /^\s*-{3,}\s*$/.test(lines[i + 1]!)) {
+      for (let j = i + 2; j < lines.length; j++) {
+        const candidate = lines[j]!.trim()
+        if (candidate.length === 0) continue
+        const namedType = /^[A-Za-z_]\w*\s*:\s*(.+)$/.exec(candidate)
+        if (namedType?.[1] !== undefined && PYTHON_TYPE_EXPR_PATTERN.test(namedType[1].trim())) {
+          return normalizeContractText(namedType[1])
+        }
+        if (PYTHON_TYPE_EXPR_PATTERN.test(candidate)) {
+          return normalizeContractText(candidate)
+        }
+        break
+      }
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Extracts raised error types from a cleaned Python docstring (Google, NumPy, or Sphinx/reST).
+ * @param cleanedDoc - Cleaned docstring text.
+ * @returns Ordered list of parsed error type references.
+ */
+function extractPythonDocstringRaises(cleanedDoc: string): readonly PythonParsedTypeRef[] {
+  const results: PythonParsedTypeRef[] = []
+  const lines = cleanedDoc.split('\n')
+
+  // 1. Sphinx `:raises ErrorType:` / `:raise ErrorType:` / `:except ErrorType:`
+  for (const line of lines) {
+    const sphinxMatch =
+      /^\s*:(?:raises?|except(?:ion)?)\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*:/i.exec(line)
+    if (sphinxMatch?.[1] !== undefined) {
+      const ref = parsePythonDottedTypeRef(sphinxMatch[1])
+      if (ref !== undefined && /^[A-Z]/.test(ref.typeName)) {
+        results.push(ref)
+      }
+    }
+  }
+
+  // 2. Google-style `Raises:` section.
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const headerMatch = /^([ \t]*)Raises:\s*$/i.exec(line)
+    if (headerMatch === null) continue
+    const headerIndent = headerMatch[1]?.length ?? 0
+    let itemIndent: number | undefined
+    for (let j = i + 1; j < lines.length; j++) {
+      const candidate = lines[j]!
+      if (candidate.trim().length === 0) continue
+      const indent = /^[ \t]*/.exec(candidate)?.[0].length ?? 0
+      if (indent <= headerIndent) break
+      if (itemIndent === undefined) itemIndent = indent
+      if (indent !== itemIndent) continue
+      const match = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?::|$)/.exec(candidate.trim())
+      if (match?.[1] !== undefined) {
+        const ref = parsePythonDottedTypeRef(match[1])
+        if (ref !== undefined && /^[A-Z]/.test(ref.typeName)) {
+          results.push(ref)
+        }
+      }
+    }
+  }
+
+  // 3. NumPy-style `Raises\n------` section.
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (/^\s*Raises\s*$/i.test(lines[i]!) && /^\s*-{3,}\s*$/.test(lines[i + 1]!)) {
+      const headerIndent = /^[ \t]*/.exec(lines[i]!)?.[0].length ?? 0
+      for (let j = i + 2; j < lines.length; j++) {
+        const candidate = lines[j]!
+        if (candidate.trim().length === 0) {
+          // Stop if the next non-empty line is another underlined section header
+          if (j + 2 < lines.length && /^\s*-{3,}\s*$/.test(lines[j + 2]!)) break
+          continue
+        }
+        const indent = /^[ \t]*/.exec(candidate)?.[0].length ?? 0
+        if (indent > headerIndent) continue
+        if (j + 1 < lines.length && /^\s*-{3,}\s*$/.test(lines[j + 1]!)) break
+        const match = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\s*:.*)?$/.exec(candidate.trim())
+        if (match?.[1] !== undefined) {
+          const ref = parsePythonDottedTypeRef(match[1])
+          if (ref !== undefined && /^[A-Z]/.test(ref.typeName)) {
+            results.push(ref)
+          }
+        }
+      }
+    }
+  }
+
+  return results
+}
+
+/**
+ * Returns the first raised expression of a `raise_statement` (before any `from` clause),
+ * or undefined for bare `raise`.
+ * @param raiseNode - `raise_statement` AST node.
+ * @returns The direct raised expression node, or undefined.
+ */
+function firstRaisedExpression(raiseNode: SgNode): SgNode | undefined {
+  for (const child of raiseNode.children()) {
+    if (!child.isNamed()) {
+      if (child.text() === 'from') break
+      continue
+    }
+    return child
+  }
+  return undefined
+}
+
+/**
+ * Collects own-body `raise X(...)` and `raise X` error types inside a function/method body,
+ * skipping bare `raise`, rethrown `except ... as e` variables, and nested function/class bodies.
+ * @param fnNode - `function_definition` AST node.
+ * @param filePath - Workspace-prefixed file path.
+ * @returns Extracted raise error references with source locations.
+ */
+function collectOwnBodyPythonRaises(
+  fnNode: SgNode,
+  filePath: string,
+): readonly { readonly ref: PythonParsedTypeRef; readonly location: SourceLocation }[] {
+  const body = fnNode.field('body')
+  if (body === null) return []
+
+  const results: { readonly ref: PythonParsedTypeRef; readonly location: SourceLocation }[] = []
+
+  const visit = (node: SgNode, exceptVars: ReadonlySet<string>): void => {
+    const kind = nodeKind(node)
+    if (PY_FUNCTION_SCOPE_KINDS.has(kind) || kind === 'class_definition') return
+
+    if (kind === 'except_clause' || kind === 'except_group_clause') {
+      const nextExceptVars = new Set(exceptVars)
+      for (const child of node.children()) {
+        if (nodeKind(child) === 'as_pattern') {
+          const alias = child.field('alias')
+          if (alias !== null) {
+            collectPythonBoundNames(alias, nextExceptVars)
+          }
+        }
+      }
+      for (const child of node.children()) {
+        visit(child, nextExceptVars)
+      }
+      return
+    }
+
+    if (kind === 'raise_statement') {
+      const expr = firstRaisedExpression(node)
+      if (expr !== undefined) {
+        let targetNode: SgNode = expr
+        while (nodeKind(targetNode) === 'parenthesized_expression') {
+          const inner = targetNode.children().find((c) => c.isNamed())
+          if (inner === undefined) break
+          targetNode = inner
+        }
+        const exprKind = nodeKind(targetNode)
+        if (exprKind === 'call') {
+          const callee = targetNode.field('function') ?? targetNode.child(0)
+          if (callee !== null) {
+            const calleeKind = nodeKind(callee)
+            if (calleeKind === 'identifier' || calleeKind === 'attribute') {
+              const ref = parsePythonDottedTypeRef(callee.text())
+              if (ref !== undefined && /^[A-Z]/.test(ref.typeName)) {
+                results.push({ ref, location: locationOf(callee, filePath) })
+              }
+            }
+          }
+        } else if (exprKind === 'identifier') {
+          const name = targetNode.text().trim()
+          if (!exceptVars.has(name) && /^[A-Z]/.test(name)) {
+            const ref = parsePythonDottedTypeRef(name)
+            if (ref !== undefined) {
+              results.push({ ref, location: locationOf(targetNode, filePath) })
+            }
+          }
+        } else if (exprKind === 'attribute') {
+          const ref = parsePythonDottedTypeRef(targetNode.text())
+          if (ref !== undefined && /^[A-Z]/.test(ref.typeName)) {
+            results.push({ ref, location: locationOf(targetNode, filePath) })
+          }
+        }
+      }
+      return
+    }
+
+    for (const child of node.children()) {
+      visit(child, exceptVars)
+    }
+  }
+
+  for (const child of body.children()) {
+    visit(child, new Set())
+  }
+
+  return results
+}
+
+/**
+ * Per-scope write-count summary used to prove single-assignment local variables.
+ */
+interface PythonScopeWriteSummary {
+  readonly writeCounts: ReadonlyMap<string, number>
+  readonly nonLocalNames: ReadonlySet<string>
+}
+
+/**
+ * Builds a cached write-count summary for a Python function, lambda, or module scope
+ * (excluding nested function/lambda/class bodies) to determine whether a local binding
+ * is assigned exactly once in its scope.
+ * @param scopeNode - Enclosing `function_definition`, `lambda`, or `module` AST node.
+ * @param cache - Per-file cache keyed by scope node range.
+ * @returns Write counts and non-local (`global`/`nonlocal`) names for the scope.
+ */
+function getPythonScopeWriteSummary(
+  scopeNode: SgNode,
+  cache: Map<string, PythonScopeWriteSummary>,
+): PythonScopeWriteSummary {
+  const range = scopeNode.range()
+  const key = `${nodeKind(scopeNode)}:${range.start.line}:${range.start.column}:${range.end.line}:${range.end.column}`
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
+
+  const writeCounts = new Map<string, number>()
+  const nonLocalNames = new Set<string>()
+
+  const recordBoundNames = (target: SgNode): void => {
+    const names = new Set<string>()
+    collectPythonBoundNames(target, names)
+    for (const name of names) {
+      writeCounts.set(name, (writeCounts.get(name) ?? 0) + 1)
+    }
+  }
+
+  const parameters = scopeNode.field('parameters')
+  if (parameters !== null) {
+    recordBoundNames(parameters)
+  }
+
+  const startNode = nodeKind(scopeNode) === 'module' ? scopeNode : scopeNode.field('body')
+  if (startNode !== null) {
+    const stack: SgNode[] = [...startNode.children()]
+    while (stack.length > 0) {
+      const candidate = stack.pop()!
+      const kind = nodeKind(candidate)
+      if (PY_FUNCTION_SCOPE_KINDS.has(kind) || kind === 'class_definition') continue
+
+      if (kind === 'global_statement' || kind === 'nonlocal_statement') {
+        for (const child of candidate.children()) {
+          if (nodeKind(child) === 'identifier') {
+            nonLocalNames.add(child.text().trim())
+          }
+        }
+        continue
+      }
+
+      if (kind === 'assignment') {
+        // Only assignments with a value (`x = ...` or `x: T = ...`) write to the variable;
+        // bare type annotations (`x: T`) do not assign a value.
+        if (candidate.field('right') !== null) {
+          const left = candidate.field('left')
+          if (left !== null) recordBoundNames(left)
+        }
+      } else if (kind === 'augmented_assignment') {
+        const left = candidate.field('left')
+        if (left !== null) recordBoundNames(left)
+      } else if (kind === 'for_statement' || kind === 'for_in_clause') {
+        const left = candidate.field('left')
+        if (left !== null) recordBoundNames(left)
+      } else if (kind === 'as_pattern') {
+        const alias = candidate.field('alias')
+        if (alias !== null) recordBoundNames(alias)
+      } else if (kind === 'named_expression') {
+        const target = candidate.field('name')
+        if (target !== null) recordBoundNames(target)
+      }
+
+      for (const child of candidate.children()) {
+        stack.push(child)
+      }
+    }
+  }
+
+  const summary: PythonScopeWriteSummary = { writeCounts, nonLocalNames }
+  cache.set(key, summary)
+  return summary
+}
+
+/**
+ * Resolves the local binding name initialized by a call expression when it is the RHS
+ * of a single-assignment local variable (`x = call(...)` or `x = await call(...)`)
+ * proven never reassigned in its enclosing scope (excluding tuple unpacking and class bodies).
+ * @param callNode - The `call` AST node.
+ * @param scopeCache - Per-file cache of scope write summaries.
+ * @returns The proven single-assignment binding name, or undefined.
+ */
+function resolvePythonAssignedBindingName(
+  callNode: SgNode,
+  scopeCache: Map<string, PythonScopeWriteSummary>,
+): string | undefined {
+  let exprNode: SgNode = callNode
+  while (exprNode.parent() !== null) {
+    const parentKind = nodeKind(exprNode.parent()!)
+    if (parentKind === 'parenthesized_expression' || parentKind === 'await') {
+      exprNode = exprNode.parent()!
+      continue
+    }
+    break
+  }
+
+  const assignment = exprNode.parent()
+  if (assignment === null || nodeKind(assignment) !== 'assignment') return undefined
+  if (assignment.field('right')?.id() !== exprNode.id()) return undefined
+
+  const left = assignment.field('left')
+  if (left === null || nodeKind(left) !== 'identifier') return undefined
+  const bindingName = left.text().trim()
+  if (bindingName.length === 0) return undefined
+
+  // Find the immediate enclosing scope (function_definition, lambda, class_definition, or module).
+  let scopeNode: SgNode | null = assignment.parent()
+  while (scopeNode !== null) {
+    const kind = nodeKind(scopeNode)
+    if (kind === 'class_definition') {
+      // Class body attribute assignment is not a local variable.
+      return undefined
+    }
+    if (PY_FUNCTION_SCOPE_KINDS.has(kind) || kind === 'module') {
+      break
+    }
+    scopeNode = scopeNode.parent()
+  }
+  if (scopeNode === null) return undefined
+
+  const summary = getPythonScopeWriteSummary(scopeNode, scopeCache)
+  if (summary.nonLocalNames.has(bindingName)) return undefined
+  if (summary.writeCounts.get(bindingName) !== 1) return undefined
+
+  return bindingName
 }
 
 /**
@@ -282,6 +1078,78 @@ function isMethod(node: SgNode): boolean {
  */
 function normalizePythonTypeName(reference: string): string {
   return reference.trim().split('.').at(-1) ?? reference.trim()
+}
+
+/** Typing/collection wrappers that must not become ReturnType / USES_TYPE targets. */
+const PYTHON_TYPE_WRAPPER_NAMES = new Set([
+  'Dict',
+  'List',
+  'Tuple',
+  'Set',
+  'FrozenSet',
+  'Sequence',
+  'Mapping',
+  'MutableMapping',
+  'Optional',
+  'Union',
+  'Callable',
+  'Final',
+  'Literal',
+  'Type',
+  'TypeAlias',
+  'Coroutine',
+  'Awaitable',
+  'Iterable',
+  'Iterator',
+  'Generator',
+  'AsyncIterator',
+  'AsyncIterable',
+  'AsyncGenerator',
+])
+
+/**
+ * Walks a Python type-annotation AST and collects resolvable terminal type names
+ * (e.g. `Change` from `Optional[Change]` or `Change | None`), excluding builtins and
+ * typing wrappers.
+ * @param typeRoot - Return-type or annotation AST node.
+ * @returns Unique terminal type names suitable for BindingSourceKind.ReturnType targets.
+ */
+function collectPythonTypeReferenceNames(typeRoot: SgNode): string[] {
+  const names = new Set<string>()
+  const walk = (n: SgNode): void => {
+    const kind = nodeKind(n)
+    if (kind === 'identifier') {
+      const raw = n.text().trim()
+      const targetName = normalizePythonTypeName(raw)
+      if (
+        targetName.length > 0 &&
+        !PYTHON_NON_PRINCIPAL_TYPES.has(targetName) &&
+        !PYTHON_TYPE_WRAPPER_NAMES.has(targetName)
+      ) {
+        names.add(targetName)
+      }
+      return
+    }
+    if (kind === 'attribute') {
+      const attr = n.field('attribute')
+      if (attr) {
+        const targetName = normalizePythonTypeName(attr.text().trim())
+        if (
+          targetName.length > 0 &&
+          !PYTHON_NON_PRINCIPAL_TYPES.has(targetName) &&
+          !PYTHON_TYPE_WRAPPER_NAMES.has(targetName)
+        ) {
+          names.add(targetName)
+        }
+      }
+      return
+    }
+    for (const child of n.children()) {
+      walk(child)
+    }
+  }
+  walk(typeRoot)
+  return [...names]
 }
 
 /**
@@ -741,10 +1609,13 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     // Register the parsed root in the session's parser resource scope for epoch lifecycle management.
     context.session.parserResources.register(sgRoot)
     const root = sgRoot.root()
+    const fileDescription = extractPythonFileDescription(root)
     const symbols: SymbolNode[] = []
     const seenSymbol = new Set<string>()
 
     const fieldTypes: PythonFieldTypeFact[] = []
+    const returnPrincipalFacts: ReturnPrincipalReferenceFact[] = []
+    const throwFacts: ThrowTypeFact[] = []
 
     const addSymbol = (
       name: string,
@@ -752,6 +1623,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       node: SgNode,
       selectionNode: SgNode | null | undefined,
       comment: string | undefined,
+      contracts?: PythonSymbolContracts,
     ): SymbolNode | undefined => {
       if (!selectionNode) return undefined
       const line = node.range().start.line + 1
@@ -774,6 +1646,19 @@ export class PythonLanguageAdapter implements LanguageAdapter {
             endColumn: selectionNode.range().end.column,
           },
           comment,
+          ...(contracts?.declarationText !== undefined
+            ? { declarationText: contracts.declarationText }
+            : {}),
+          ...(contracts?.returnTypeText !== undefined
+            ? { returnTypeText: contracts.returnTypeText }
+            : {}),
+          ...(contracts?.returnTypeSupplement !== undefined
+            ? { returnTypeSupplement: contracts.returnTypeSupplement }
+            : {}),
+          ...(contracts?.throwsText !== undefined ? { throwsText: contracts.throwsText } : {}),
+          ...(contracts?.throwsSupplement !== undefined
+            ? { throwsSupplement: contracts.throwsSupplement }
+            : {}),
         })
         seenSymbol.add(key)
         symbols.push(symbol)
@@ -784,9 +1669,20 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    this.walk(root, addSymbol, (fieldSymbolId, typeName) => {
-      fieldTypes.push({ fieldSymbolId, typeName })
-    })
+    this.walk(
+      root,
+      filePath,
+      addSymbol,
+      (fieldSymbolId, typeName) => {
+        fieldTypes.push({ fieldSymbolId, typeName })
+      },
+      (fact) => {
+        returnPrincipalFacts.push(fact)
+      },
+      (fact) => {
+        throwFacts.push(fact)
+      },
+    )
 
     // Extract imports
     const imports: ImportDeclaration[] = []
@@ -958,10 +1854,13 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       : undefined
     return {
       language: 'python',
+      ...(fileDescription !== undefined ? { fileDescription } : {}),
       symbols: withEnclosingTypeParents(symbols),
       imports,
       bindingFacts,
       callFacts,
+      returnPrincipalFacts,
+      throwFacts,
       referenceFacts,
       parserState: {
         kind: 'python',
@@ -2011,8 +2910,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     for (const fnNode of fnNodes) {
       const returnTypeNode = fnNode.field('return_type')
       if (returnTypeNode) {
-        const targetName = normalizePythonTypeName(returnTypeNode.text().trim())
-        if (targetName) {
+        for (const targetName of collectPythonTypeReferenceNames(returnTypeNode)) {
           addFact(
             targetName,
             BindingSourceKind.ReturnType,
@@ -2088,6 +2986,20 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
+    const scopeWriteCache = new Map<string, PythonScopeWriteSummary>()
+    const callNodes: SgNode[] = []
+    collectByKind(root, new Set(['call']), callNodes)
+    for (const callNode of callNodes) {
+      const bindingName = resolvePythonAssignedBindingName(callNode, scopeWriteCache)
+      if (bindingName === undefined) continue
+      addFact(
+        bindingName,
+        BindingSourceKind.CallInitialized,
+        undefined,
+        locationOf(callNode, filePath),
+      )
+    }
+
     return facts
   }
 
@@ -2113,6 +3025,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     const callables =
       callableIndex ?? createCallableContainmentIndex(symbols, { callableKinds: PY_CALLABLE_KINDS })
     const lexicals = lexicalIndex ?? createPythonLexicalBindingIndex()
+    const scopeWriteCache = new Map<string, PythonScopeWriteSummary>()
 
     const callNodes: SgNode[] = []
     collectByKind(root, new Set(['call']), callNodes)
@@ -2191,6 +3104,31 @@ export class PythonLanguageAdapter implements LanguageAdapter {
         arity = count
       }
 
+      let unwrappedNode: SgNode = node
+      while (
+        unwrappedNode.parent() !== null &&
+        nodeKind(unwrappedNode.parent()!) === 'parenthesized_expression'
+      ) {
+        unwrappedNode = unwrappedNode.parent()!
+      }
+      const unwrappedAtCallSite =
+        unwrappedNode.parent() !== null && nodeKind(unwrappedNode.parent()!) === 'await'
+
+      let throwOperandNode: SgNode = unwrappedAtCallSite ? unwrappedNode.parent()! : unwrappedNode
+      while (
+        throwOperandNode.parent() !== null &&
+        nodeKind(throwOperandNode.parent()!) === 'parenthesized_expression'
+      ) {
+        throwOperandNode = throwOperandNode.parent()!
+      }
+      const throwParent = throwOperandNode.parent()
+      const isDirectThrowOperand =
+        throwParent !== null &&
+        nodeKind(throwParent) === 'raise_statement' &&
+        firstRaisedExpression(throwParent)?.id() === throwOperandNode.id()
+
+      const assignedBindingName = resolvePythonAssignedBindingName(node, scopeWriteCache)
+
       const key = `${form}:${receiverName ?? ''}:${name}:${location.line}:${location.column}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -2204,6 +3142,9 @@ export class PythonLanguageAdapter implements LanguageAdapter {
         targetName: name,
         arity,
         location,
+        ...(unwrappedAtCallSite ? { unwrappedAtCallSite: true } : {}),
+        ...(isDirectThrowOperand ? { isDirectThrowOperand: true } : {}),
+        ...(assignedBindingName !== undefined ? { assignedBindingName } : {}),
         metadata: undefined,
       })
     }
@@ -2327,21 +3268,28 @@ export class PythonLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Recursively walks the AST to extract symbols.
+   * Recursively walks the AST to extract symbols, contracts, return principal facts, and throw facts.
    * @param node - The current AST node.
+   * @param filePath - Workspace-prefixed file path.
    * @param addSymbol - Callback to register a discovered symbol.
    * @param addFieldType - Optional callback to register field type annotation facts.
+   * @param addReturnPrincipal - Optional callback to register unwrapped return principal facts.
+   * @param addThrowFact - Optional callback to register throw type facts.
    */
   private walk(
     node: SgNode,
+    filePath: string,
     addSymbol: (
       name: string,
       kind: SymbolKind,
       node: SgNode,
       selectionNode: SgNode | null | undefined,
       comment: string | undefined,
+      contracts?: PythonSymbolContracts,
     ) => SymbolNode | undefined,
     addFieldType?: (fieldSymbolId: string, typeName: string) => void,
+    addReturnPrincipal?: (fact: ReturnPrincipalReferenceFact) => void,
+    addThrowFact?: (fact: ThrowTypeFact) => void,
   ): void {
     for (const child of node.children()) {
       const kind = nodeKind(child)
@@ -2352,27 +3300,119 @@ export class PythonLanguageAdapter implements LanguageAdapter {
           // A definition whose header the parser could not prove is not a declaration.
           if (name && !headerHasParseError(child)) {
             const symKind = isMethod(child) ? SymbolKind.Method : SymbolKind.Function
-            addSymbol(name, symKind, child, child.field('name'), extractComment(child))
+            const declarationText = extractPythonFunctionDeclarationText(child)
+            const docNode = extractPythonDocstringNode(child.field('body'))
+            const cleanedDoc =
+              docNode !== undefined ? cleanPythonDocstringText(docNode.text()) : undefined
+            const comment = cleanedDoc ?? extractPrecedingHashComment(child)
+
+            const returnTypeNode = child.field('return_type')
+            const nativeReturnType =
+              returnTypeNode !== null ? normalizeContractText(returnTypeNode.text()) : undefined
+            const docReturnType =
+              nativeReturnType === undefined && cleanedDoc !== undefined
+                ? extractPythonDocstringReturnType(cleanedDoc)
+                : undefined
+            const returnTypeText = nativeReturnType ?? docReturnType
+            const returnTypeSupplement = nativeReturnType === undefined ? docReturnType : undefined
+
+            const bodyRaises = collectOwnBodyPythonRaises(child, filePath)
+            const docRaises =
+              cleanedDoc !== undefined ? extractPythonDocstringRaises(cleanedDoc) : []
+            const throwsText = formatCanonicalThrows([
+              ...bodyRaises.map((entry) => ({
+                displayName: entry.ref.displayName,
+                normalizedKey: entry.ref.typeName,
+              })),
+              ...docRaises.map((ref) => ({
+                displayName: ref.displayName,
+                normalizedKey: ref.typeName,
+              })),
+            ])
+            const throwsSupplement = throwsText
+
+            const sym = addSymbol(name, symKind, child, child.field('name'), comment, {
+              declarationText,
+              returnTypeText,
+              returnTypeSupplement,
+              throwsText,
+              throwsSupplement,
+            })
+
+            if (sym !== undefined) {
+              if (returnTypeText !== undefined && addReturnPrincipal !== undefined) {
+                const isAsync = child.children().some((c) => !c.isNamed() && c.text() === 'async')
+                const principal = unwrapPythonReturnPrincipal(returnTypeText, isAsync)
+                if (principal !== undefined) {
+                  const locNode = returnTypeNode ?? docNode ?? child
+                  addReturnPrincipal({
+                    symbolId: sym.id,
+                    filePath,
+                    typeName: principal.typeName,
+                    ...(principal.qualifier !== undefined
+                      ? { qualifier: principal.qualifier }
+                      : {}),
+                    requiresUnwrap: principal.requiresUnwrap,
+                    location: locationOf(locNode, filePath),
+                  })
+                }
+              }
+
+              if (addThrowFact !== undefined) {
+                const seenThrowKey = new Set<string>()
+                for (const entry of bodyRaises) {
+                  const key = `body:${entry.ref.qualifier ?? ''}:${entry.ref.typeName}:${entry.location.line}:${entry.location.column}`
+                  if (seenThrowKey.has(key)) continue
+                  seenThrowKey.add(key)
+                  addThrowFact({
+                    sourceSymbolId: sym.id,
+                    filePath,
+                    typeName: entry.ref.typeName,
+                    ...(entry.ref.qualifier !== undefined
+                      ? { qualifier: entry.ref.qualifier }
+                      : {}),
+                    source: 'body',
+                    location: entry.location,
+                  })
+                }
+                const docLocation = locationOf(docNode ?? child, filePath)
+                for (const ref of docRaises) {
+                  const key = `documentation:${ref.qualifier ?? ''}:${ref.typeName}`
+                  if (seenThrowKey.has(key)) continue
+                  seenThrowKey.add(key)
+                  addThrowFact({
+                    sourceSymbolId: sym.id,
+                    filePath,
+                    typeName: ref.typeName,
+                    ...(ref.qualifier !== undefined ? { qualifier: ref.qualifier } : {}),
+                    source: 'documentation',
+                    location: docLocation,
+                  })
+                }
+              }
+            }
           }
-          this.walk(child, addSymbol, addFieldType)
+          this.walk(child, filePath, addSymbol, addFieldType, addReturnPrincipal, addThrowFact)
           break
         }
         case 'class_definition': {
           const name = child.field('name')?.text()
           if (name) {
-            addSymbol(name, SymbolKind.Class, child, child.field('name'), extractComment(child))
+            addSymbol(name, SymbolKind.Class, child, child.field('name'), extractComment(child), {
+              declarationText: extractPythonClassDeclarationText(child),
+            })
           }
           // Walk into class body (block) for methods and fields
-          this.walk(child, addSymbol, addFieldType)
+          this.walk(child, filePath, addSymbol, addFieldType, addReturnPrincipal, addThrowFact)
           break
         }
         case 'block': {
           // Recurse into block to find methods and fields inside class bodies
-          this.walk(child, addSymbol, addFieldType)
+          this.walk(child, filePath, addSymbol, addFieldType, addReturnPrincipal, addThrowFact)
           break
         }
         case 'decorated_definition': {
-          this.walk(child, addSymbol, addFieldType)
+          this.walk(child, filePath, addSymbol, addFieldType, addReturnPrincipal, addThrowFact)
           break
         }
         case 'expression_statement': {
@@ -2383,7 +3423,9 @@ export class PythonLanguageAdapter implements LanguageAdapter {
             if (firstChild && nodeKind(firstChild) === 'assignment') {
               const left = firstChild.field('left')
               if (left && nodeKind(left) === 'identifier') {
-                addSymbol(left.text(), SymbolKind.Variable, child, left, extractComment(child))
+                addSymbol(left.text(), SymbolKind.Variable, child, left, extractComment(child), {
+                  declarationText: extractPythonAssignmentDeclarationText(firstChild),
+                })
               }
             }
           } else if (parent && nodeKind(parent) === 'block') {
@@ -2399,6 +3441,9 @@ export class PythonLanguageAdapter implements LanguageAdapter {
                     child,
                     left,
                     extractComment(child),
+                    {
+                      declarationText: extractPythonAssignmentDeclarationText(firstChild),
+                    },
                   )
                   if (sym && addFieldType) {
                     const typeNode = firstChild.field('type')

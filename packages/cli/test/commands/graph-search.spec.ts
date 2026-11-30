@@ -817,4 +817,128 @@ describe('graph search', () => {
     expect(stdout).toContain('Documents (1 shown, limit 10):')
     expect(stdout).toContain('packages/core/docs/architecture.md')
   })
+
+  describe('symbol contracts', () => {
+    const LEAKED_CONTRACT_FIELDS = [
+      'returnTypeText',
+      'returnTypeSupplement',
+      'throwsText',
+      'throwsSupplement',
+      'returnPrincipalLogicalId',
+      'returnPrincipalRequiresUnwrap',
+    ] as const
+
+    function makeContractSymbolResult() {
+      const base = makeReferenceSymbolResult()
+      return {
+        ...base,
+        hits: [
+          {
+            ...base.hits[0]!,
+            symbol: {
+              ...base.hits[0]!.symbol,
+              declarationText: 'class Change',
+              returnTypeText: 'Change',
+              returnTypeSupplement: 'Change',
+              throwsText: 'ChangeError',
+              throwsSupplement: 'ChangeError',
+              returnPrincipalLogicalId: 'logical:Change',
+              returnPrincipalRequiresUnwrap: false,
+            },
+          },
+        ],
+      }
+    }
+
+    function setupWithContracts() {
+      const ctx = setup()
+      ctx.mockProvider.getFile.mockImplementation(async (path: string) => ({
+        projectRelativePath:
+          path === 'core:src/index.ts'
+            ? 'packages/core/src/index.ts'
+            : 'packages/core/src/change.ts',
+      }))
+      ctx.mockProvider.search.mockResolvedValue({
+        ...EMPTY_RESULT,
+        symbols: [makeContractSymbolResult()],
+      })
+      return ctx
+    }
+
+    it('includes declarationText in text output', async () => {
+      const { getStdout } = setupWithContracts()
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'Change',
+        '--symbols',
+        '--format',
+        'text',
+      ])
+      const textOut = getStdout()
+      expect(textOut).toContain('class Change')
+      for (const field of LEAKED_CONTRACT_FIELDS) {
+        expect(textOut).not.toContain(field)
+      }
+    })
+
+    it('includes declarationText in json output', async () => {
+      const { getStdout } = setupWithContracts()
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'Change',
+        '--symbols',
+        '--format',
+        'json',
+      ])
+      const jsonOut = getStdout()
+      const parsed = JSON.parse(jsonOut) as {
+        readonly symbols: ReadonlyArray<{
+          readonly hits: ReadonlyArray<{ readonly symbol: Record<string, unknown> }>
+        }>
+      }
+      expect(parsed.symbols[0]!.hits[0]!.symbol.declarationText).toBe('class Change')
+      for (const field of LEAKED_CONTRACT_FIELDS) {
+        expect(parsed.symbols[0]!.hits[0]!.symbol).not.toHaveProperty(field)
+        expect(jsonOut).not.toContain(`"${field}"`)
+      }
+    })
+
+    it('includes declarationText in toon output', async () => {
+      const { getStdout } = setupWithContracts()
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'Change',
+        '--symbols',
+        '--format',
+        'toon',
+      ])
+      const toonOut = getStdout()
+      expect(toonOut).toContain('declarationText')
+      expect(toonOut).toContain('class Change')
+      for (const field of LEAKED_CONTRACT_FIELDS) {
+        expect(toonOut).not.toContain(field)
+      }
+    })
+
+    it('enumerates declarationText in search help schema', async () => {
+      const { getStdout } = setup()
+      await makeSearchProgram()
+        .parseAsync(['node', 'specd', 'graph', 'search', '--help'])
+        .catch(() => {
+          // commander exits after printing help
+        })
+      const help = getStdout()
+      expect(help).toContain('JSON/TOON output schema:')
+      expect(help).toContain('declarationText')
+    })
+  })
 })

@@ -108,6 +108,17 @@ Direct member association SHALL use parser-backed declaration identity including
 
 Parser-specific state returned from analysis SHALL contain only compact facts consumed by later phases. The adapter MUST NOT retain full function or method source text, or an unconsumed scope collection containing that text, in `FileAnalysis.parserState`.
 
+### Requirement: PHP symbol contracts and file descriptions
+
+The PHP language adapter SHALL implement the language-agnostic file-description, comment-cleaning, and symbol-contract rules defined in `code-graph:language-adapter` for `.php` files:
+
+- **File description**: extract a file-header PHPDoc block following `<?php` (and optional `declare(strict_types=1);`) per the standard precedence rule (tagged `@fileoverview`/`@file`/`@module`/`@package` or untagged license-free block separated from the first declaration); strip PHPDoc/comment delimiters column-aware for `FileNode.description` and `SymbolNode.comment`.
+- **`declarationText`**: extract normalized native headers for functions, methods, constructors, abstract/interface method signatures, classes/interfaces/traits/enums (with heritage, excluding bodies), and properties/constants/enum cases (excluding attributes/annotations, bodies, trailing `;`, and initializers).
+- **Shape members**: continue emitting class/interface/trait properties, constants, and `enum_case` declarations as `SymbolKind.Property`, and interface/abstract method signatures as `SymbolKind.Method` (`DeclarationOccurrenceForm.Signature`) under container `parentId`.
+- **Return contracts and principal**: prefer native PHP return type declarations over PHPDoc `@return`; populate `returnTypeSupplement` only when no native return type is present and `@return` supplies it. Emit `BindingSourceKind.ReturnType` for return-position type references by walking **terminal type identifiers** (including nullable `?T` and union arms such as `T|null`) — MUST NOT skip `?T` and MUST NOT emit a non-resolvable whole-union string as the sole target; targets MUST match the identifiers used for return principals. Strip nullable `?T` / `T|null` with `requiresUnwrap = false`; omit the principal reference for `void`, `never`, `mixed`, `object`, primitives, or unresolvable unions.
+- **Throws contracts and facts**: collect error types from own-body `throw new X(...)`, `throw $factory()`, and PHPDoc `@throws`, canonicalized (`own-body > PHPDoc`) and deduplicated by namespace/import-qualified type name (so `\App\Foo` and imported `Foo` do not duplicate); populate `throwsText` and `throwsSupplement`. Mark `throw new X(...)` as a direct throw operand so `THROWS` replaces `CONSTRUCTS`, and `throw factory()` as a direct throw call. Do NOT emit throw facts for rethrown `catch` variables.
+- **Call-initialized bindings**: emit call-initialized binding facts only for `$var` local bindings with a single call initializer that are never reassigned within their scope, excluding array destructuring (`[$a, $b] = ...` / `list(...)`).
+
 ## Constraints
 
 - The adapter MUST NOT execute PHP, instantiate framework containers, or invoke Composer autoloaders.

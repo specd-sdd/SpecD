@@ -122,6 +122,17 @@ The complete local method set of an interface, including locally resolvable embe
 
 Comparing each concrete named type with candidate interfaces MAY remain when required to emit distinct `IMPLEMENTS` facts, but the comparison MUST reuse indexed receiver methods and memoized interface method sets. An empty, incomplete, or unknown method set MUST NOT prove implementation, and no member-level `OVERRIDES` relation SHALL be invented.
 
+### Requirement: Go symbol contracts and file descriptions
+
+The Go language adapter SHALL implement the language-agnostic file-description, comment-cleaning, and symbol-contract rules defined in `code-graph:language-adapter` for `.go` files:
+
+- **File description**: extract the `// Package <name> ...` (or block package doc) comment directly preceding the `package` clause as `FileNode.description`, falling back to the standard header-comment rule; strip `//` and block delimiters column-aware for `FileNode.description` and `SymbolNode.comment`.
+- **`declarationText`**: extract normalized native headers for functions, methods with receivers, interface method specifications, structs/interfaces (excluding bodies), type aliases/definitions, and package/struct fields/vars/consts (excluding bodies and initializers), preserving multiple and named return results verbatim.
+- **Shape members**: continue emitting struct fields as `SymbolKind.Property` and interface method specifications as `SymbolKind.Method` (`DeclarationOccurrenceForm.Signature`) under container `parentId`.
+- **Return contracts, `RETURNS` migration, and principal**: extract `returnTypeText` from the native Go signature (`returnTypeSupplement` is `undefined` since Go return types appear in the header). Migrate return-position type references to emit `BindingSourceKind.ReturnType` through the shared resolution pipeline so return types emit `RETURNS` instead of direct `USES_TYPE`. Select the **first non-`error` result** as the principal return-type reference (unwrapping pointer `*T` where appropriate) with `requiresUnwrap = false`; omit the principal reference when all results are `error`, `any`/`interface{}`, primitives, or void.
+- **Throws contracts**: Go represents errors as values rather than exceptions (`panic` is not a throw contract); `throwsText` and `throwsSupplement` SHALL remain `undefined` and no `THROWS` facts SHALL be emitted.
+- **Call-initialized bindings**: emit call-initialized binding facts for single-assignment `:=` / `var` local bindings never reassigned in their scope, including idiomatic multi-value `x, err := f()` where `x` receives the first non-error return principal.
+
 ## Constraints
 
 - The adapter MUST NOT execute `go list`, compile code, or infer runtime interface values.

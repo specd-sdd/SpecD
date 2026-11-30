@@ -1687,7 +1687,7 @@ describe('SQLiteGraphStore', () => {
   })
 
   it('declares sqlite schema version and fts-backed ddl', () => {
-    expect(SQLITE_SCHEMA_VERSION).toBe(16)
+    expect(SQLITE_SCHEMA_VERSION).toBe(17)
     expect(SQLITE_SCHEMA_DDL).toContain('CREATE TABLE IF NOT EXISTS files')
     expect(SQLITE_SCHEMA_DDL).toContain('project_relative_path TEXT NOT NULL')
     expect(SQLITE_SCHEMA_DDL).not.toContain('config_relative_path')
@@ -1696,6 +1696,28 @@ describe('SQLiteGraphStore', () => {
     expect(SQLITE_SCHEMA_DDL).toContain('content TEXT')
     expect(SQLITE_SCHEMA_DDL).toContain('namespace TEXT')
     expect(SQLITE_SCHEMA_DDL).toContain('namespace_separator TEXT')
+    expect(SQLITE_SCHEMA_DDL).toContain('description TEXT')
+    expect(SQLITE_SCHEMA_DDL).not.toContain('embedding')
+    expect(SQLITE_SCHEMA_DDL).toContain('declaration_text TEXT')
+    expect(SQLITE_SCHEMA_DDL).toContain('return_type_text TEXT')
+    expect(SQLITE_SCHEMA_DDL).toContain('return_type_supplement TEXT')
+    expect(SQLITE_SCHEMA_DDL).toContain('throws_text TEXT')
+    expect(SQLITE_SCHEMA_DDL).toContain('throws_supplement TEXT')
+    expect(SQLITE_SCHEMA_DDL).toContain('return_principal_logical_id TEXT')
+    expect(SQLITE_SCHEMA_DDL).toContain('return_principal_requires_unwrap INTEGER')
+    expect(REQUIRED_COLUMNS['files']).toContain('description')
+    expect(REQUIRED_COLUMNS['files']).not.toContain('embedding')
+    expect(REQUIRED_COLUMNS['symbols']).toEqual(
+      expect.arrayContaining([
+        'declaration_text',
+        'return_type_text',
+        'return_type_supplement',
+        'throws_text',
+        'throws_supplement',
+        'return_principal_logical_id',
+        'return_principal_requires_unwrap',
+      ]),
+    )
     expect(SQLITE_SCHEMA_DDL).toContain('CREATE TABLE IF NOT EXISTS documents')
     expect(SQLITE_SCHEMA_DDL).toContain('CREATE VIRTUAL TABLE IF NOT EXISTS symbol_fts')
     expect(SQLITE_SCHEMA_DDL).toContain('CREATE VIRTUAL TABLE IF NOT EXISTS spec_fts')
@@ -1723,11 +1745,11 @@ describe('SQLiteGraphStore', () => {
       'CREATE TABLE IF NOT EXISTS public_bindings (\n  id TEXT PRIMARY KEY,\n  surface TEXT NOT NULL,\n  exported_name TEXT NOT NULL,\n  space TEXT NOT NULL,\n  target_id TEXT\n);',
     )
     expect(SQLITE_SCHEMA_DDL).toContain(
-      'CREATE VIRTUAL TABLE IF NOT EXISTS symbol_fts USING fts5(\n  id UNINDEXED,\n  search_text,\n  comment,',
+      'CREATE VIRTUAL TABLE IF NOT EXISTS symbol_fts USING fts5(\n  id UNINDEXED,\n  search_text,\n  declaration_text,\n  comment,\n  return_type_supplement,\n  throws_supplement,',
     )
   })
 
-  it.each(['10', '11', '12', '13', '14', '15', '17'])(
+  it.each(['10', '11', '12', '13', '14', '15', '16'])(
     'rejects schema version %s without altering the table',
     async (version) => {
       const dir = mkdtempSync(join(tmpdir(), `code-graph-sqlite-schema-v${version}-`))
@@ -1743,6 +1765,10 @@ describe('SQLiteGraphStore', () => {
       const incompatibleStore = new SQLiteGraphStore(dir)
       const openError = await incompatibleStore.open().catch((error: unknown) => error)
       expect(openError).toBeInstanceOf(GraphStorageRecoveryRequiredError)
+      expect(openError).toMatchObject({
+        code: 'GRAPH_STORAGE_RECOVERY_REQUIRED',
+        reason: 'SCHEMA_INCOMPATIBLE',
+      })
       if (!(openError instanceof Error)) throw openError
       expect(openError.message).toContain(
         `SQLite graph storage schema ${version} is incompatible with expected ${SQLITE_SCHEMA_VERSION}`,
@@ -1763,8 +1789,8 @@ describe('SQLiteGraphStore', () => {
     },
   )
 
-  it('reopens current schema 16 without rebuilding stored member rows', async () => {
-    tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-schema-v16-'))
+  it('reopens current schema 17 without rebuilding stored member rows', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-schema-v17-'))
     const owner = createLogicalSymbol({
       workspace: 'core',
       surface: 'core:src/edit.ts',
@@ -1867,55 +1893,73 @@ describe('SQLiteGraphStore', () => {
     }
   })
 
-  it('rejects schema 15 for reads and recreates it as schema 16 with a new storage epoch', async () => {
-    tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-schema-v15-rebuild-'))
-    const databasePath = join(tempDir, 'graph', 'code-graph.sqlite')
-    const initialStore = new SQLiteGraphStore(tempDir)
-    await initialStore.open()
-    await initialStore.close()
-    const generationBefore = readStorageGeneration(tempDir)
+  it.each(['14', '15', '16'])(
+    'rejects schema %s for reads and recreates it as schema 17 with a new storage epoch',
+    async (version) => {
+      tempDir = mkdtempSync(join(tmpdir(), `code-graph-sqlite-schema-v${version}-rebuild-`))
+      const databasePath = join(tempDir, 'graph', 'code-graph.sqlite')
+      const initialStore = new SQLiteGraphStore(tempDir)
+      await initialStore.open()
+      await initialStore.close()
+      const generationBefore = readStorageGeneration(tempDir)
 
-    const oldDb = new Database(databasePath)
-    oldDb.prepare("UPDATE meta SET value = '15' WHERE key = 'schemaVersion'").run()
-    const columnsBefore = oldDb.prepare('PRAGMA table_info(files)').all()
-    oldDb.close()
+      const oldDb = new Database(databasePath)
+      oldDb.prepare('UPDATE meta SET value = ? WHERE key = ?').run(version, 'schemaVersion')
+      const columnsBefore = oldDb.prepare('PRAGMA table_info(files)').all()
+      oldDb.close()
 
-    const incompatibleStore = new SQLiteGraphStore(tempDir)
-    let openError: unknown
-    try {
+      const incompatibleStore = new SQLiteGraphStore(tempDir)
+      let openError: unknown
+      try {
+        await incompatibleStore.open()
+      } catch (err) {
+        openError = err
+      }
+      expect(openError).toBeInstanceOf(GraphStorageRecoveryRequiredError)
+      expect(openError).toMatchObject({
+        code: 'GRAPH_STORAGE_RECOVERY_REQUIRED',
+        reason: 'SCHEMA_INCOMPATIBLE',
+      })
+      expect(readStorageGeneration(tempDir).token).toBe(generationBefore.token)
+
+      const rejectedDb = new Database(databasePath, { readonly: true })
+      expect(rejectedDb.prepare('PRAGMA table_info(files)').all()).toEqual(columnsBefore)
+      rejectedDb.close()
+
+      await incompatibleStore.recreate()
+      expect(readStorageGeneration(tempDir).token).not.toBe(generationBefore.token)
       await incompatibleStore.open()
-    } catch (err) {
-      openError = err
-    }
-    expect(openError).toBeInstanceOf(GraphStorageRecoveryRequiredError)
-    expect(openError).toMatchObject({
-      reason: 'SCHEMA_INCOMPATIBLE',
-    })
-    expect(readStorageGeneration(tempDir).token).toBe(generationBefore.token)
+      await incompatibleStore.close()
 
-    const rejectedDb = new Database(databasePath, { readonly: true })
-    expect(rejectedDb.prepare('PRAGMA table_info(files)').all()).toEqual(columnsBefore)
-    rejectedDb.close()
-
-    await incompatibleStore.recreate()
-    expect(readStorageGeneration(tempDir).token).not.toBe(generationBefore.token)
-    await incompatibleStore.open()
-    await incompatibleStore.close()
-
-    const rebuiltDb = new Database(databasePath, { readonly: true })
-    try {
-      expect(rebuiltDb.prepare("SELECT value FROM meta WHERE key = 'schemaVersion'").get()).toEqual(
-        { value: '16' },
-      )
-      const rebuiltColumns = rebuiltDb.prepare('PRAGMA table_info(files)').all() as Array<{
-        name: string
-      }>
-      expect(rebuiltColumns.map((column) => column.name)).toContain('namespace')
-      expect(rebuiltColumns.map((column) => column.name)).toContain('namespace_separator')
-    } finally {
-      rebuiltDb.close()
-    }
-  })
+      const rebuiltDb = new Database(databasePath, { readonly: true })
+      try {
+        expect(
+          rebuiltDb.prepare("SELECT value FROM meta WHERE key = 'schemaVersion'").get(),
+        ).toEqual({ value: '17' })
+        const rebuiltColumns = rebuiltDb.prepare('PRAGMA table_info(files)').all() as Array<{
+          name: string
+        }>
+        expect(rebuiltColumns.map((column) => column.name)).toContain('description')
+        expect(rebuiltColumns.map((column) => column.name)).not.toContain('embedding')
+        const symbolColumns = rebuiltDb.prepare('PRAGMA table_info(symbols)').all() as Array<{
+          name: string
+        }>
+        expect(symbolColumns.map((column) => column.name)).toEqual(
+          expect.arrayContaining([
+            'declaration_text',
+            'return_type_text',
+            'return_type_supplement',
+            'throws_text',
+            'throws_supplement',
+            'return_principal_logical_id',
+            'return_principal_requires_unwrap',
+          ]),
+        )
+      } finally {
+        rebuiltDb.close()
+      }
+    },
+  )
 
   it('creates the v10 workspace and kind indexes and rejects a version-9 store', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-schema-v10-'))
@@ -3281,5 +3325,123 @@ describe('SQLiteGraphStore', () => {
     )
 
     await store.close()
+  })
+
+  describe('symbol contracts', () => {
+    it('ranks declarationText above supplements and exact name above signature text', async () => {
+      tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-contract-fts-'))
+      const store = new SQLiteGraphStore(tempDir)
+      await store.open()
+
+      const file = createFileNode({
+        path: 'core:src/fts-contracts.ts',
+        projectRelativePath: 'src/fts-contracts.ts',
+        language: 'typescript',
+        contentHash: 'sha256:fts-contracts',
+        workspace: 'core',
+        description: 'UniqueFileOverviewToken appears only in the file description.',
+      })
+      const declarationHit = createSymbolNode({
+        name: 'alphaHelper',
+        kind: SymbolKind.Function,
+        filePath: file.path,
+        line: 1,
+        column: 0,
+        declarationText: 'function alphaHelper(): zxqvdeclmark',
+      })
+      const supplementHit = createSymbolNode({
+        name: 'betaHelper',
+        kind: SymbolKind.Function,
+        filePath: file.path,
+        line: 2,
+        column: 0,
+        returnTypeSupplement: 'zxqvdeclmark',
+      })
+      const exactName = createSymbolNode({
+        name: 'ZxqvExactSymbol',
+        kind: SymbolKind.Function,
+        filePath: file.path,
+        line: 3,
+        column: 0,
+      })
+      const signatureOnly = createSymbolNode({
+        name: 'wrapper',
+        kind: SymbolKind.Function,
+        filePath: file.path,
+        line: 4,
+        column: 0,
+        declarationText: 'function wrapper(): ZxqvExactSymbol',
+      })
+
+      await store.bulkLoad({
+        files: [file],
+        symbols: [declarationHit, supplementHit, exactName, signatureOnly],
+        specs: [],
+        relations: [],
+      })
+
+      const declarationRanking = await store.searchSymbols({ query: 'zxqvdeclmark' })
+      expect(declarationRanking.map((hit) => hit.symbol.id)).toEqual(
+        expect.arrayContaining([declarationHit.id, supplementHit.id]),
+      )
+      expect(declarationRanking[0]?.symbol.id).toBe(declarationHit.id)
+
+      const exactRanking = await store.searchSymbols({ query: 'ZxqvExactSymbol' })
+      expect(exactRanking[0]?.symbol.id).toBe(exactName.id)
+      expect(exactRanking.map((hit) => hit.symbol.id)).toContain(signatureOnly.id)
+
+      const descriptionOnly = await store.searchSymbols({ query: 'UniqueFileOverviewToken' })
+      expect(descriptionOnly.map((hit) => hit.symbol.id)).toEqual([])
+
+      await store.close()
+    })
+
+    it('persists schema v17 contract columns and omits files.embedding', async () => {
+      tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-contract-schema-'))
+      const store = new SQLiteGraphStore(tempDir)
+      await store.open()
+      await store.close()
+
+      const db = new Database(join(tempDir, 'graph', 'code-graph.sqlite'), { readonly: true })
+      try {
+        expect(db.prepare("SELECT value FROM meta WHERE key = 'schemaVersion'").get()).toEqual({
+          value: '17',
+        })
+        const fileColumns = (
+          db.prepare('PRAGMA table_info(files)').all() as Array<{ name: string }>
+        ).map((column) => column.name)
+        expect(fileColumns).toContain('description')
+        expect(fileColumns).not.toContain('embedding')
+        const symbolColumns = (
+          db.prepare('PRAGMA table_info(symbols)').all() as Array<{ name: string }>
+        ).map((column) => column.name)
+        expect(symbolColumns).toEqual(
+          expect.arrayContaining([
+            'declaration_text',
+            'return_type_text',
+            'return_type_supplement',
+            'throws_text',
+            'throws_supplement',
+            'return_principal_logical_id',
+            'return_principal_requires_unwrap',
+          ]),
+        )
+        const ftsColumns = (
+          db.prepare('PRAGMA table_info(symbol_fts)').all() as Array<{ name: string }>
+        ).map((column) => column.name)
+        expect(ftsColumns).toEqual(
+          expect.arrayContaining([
+            'search_text',
+            'declaration_text',
+            'comment',
+            'return_type_supplement',
+            'throws_supplement',
+          ]),
+        )
+        expect(ftsColumns).not.toContain('description')
+      } finally {
+        db.close()
+      }
+    })
   })
 })

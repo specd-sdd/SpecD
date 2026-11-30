@@ -1,0 +1,4052 @@
+{
+  "name": "code-graph-symbol-contracts",
+  "createdAt": "2026-10-15T10:05:56.836Z",
+  "updatedAt": "2026-11-30T18:30:41.387Z",
+  "description": "Persist adapter-produced symbol and file contracts in the code graph (declarator-only declarationText, return/throws text + supplements, return principals, cleaned comments, file descriptions, shape members) with SQLite schema v17, RETURNS/THROWS relations, return-driven binding typing, member-to-container impact, distinct-dependent hotspots, and contract-aware search. Language adapters alone interpret source; store/traversal/SDK/CLI consume the closed vocabulary without re-parsing.",
+  "schema": {
+    "name": "schema-std",
+    "version": 1
+  },
+  "specIds": [
+    "code-graph:symbol-model",
+    "code-graph:language-adapter",
+    "code-graph:typescript-language-adapter",
+    "code-graph:python-language-adapter",
+    "code-graph:go-language-adapter",
+    "code-graph:php-language-adapter",
+    "code-graph:graph-store",
+    "code-graph:sqlite-graph-store",
+    "code-graph:indexer",
+    "code-graph:traversal",
+    "code-graph:hotspots",
+    "code-graph:resolve-symbol-reference",
+    "sdk:run-graph-search",
+    "sdk:run-graph-hotspots",
+    "sdk:run-graph-impact",
+    "cli:graph-search"
+  ],
+  "specDependsOn": {
+    "code-graph:symbol-model": [
+      "default:_global/conventions",
+      "default:_global/error-handling-conventions",
+      "code-graph:document-model"
+    ],
+    "code-graph:language-adapter": ["code-graph:symbol-model"],
+    "code-graph:typescript-language-adapter": [
+      "code-graph:language-adapter",
+      "code-graph:symbol-model",
+      "code-graph:workspace-integration",
+      "code-graph:graph-path-identity"
+    ],
+    "code-graph:python-language-adapter": [
+      "code-graph:language-adapter",
+      "code-graph:symbol-model",
+      "code-graph:workspace-integration",
+      "code-graph:graph-path-identity"
+    ],
+    "code-graph:go-language-adapter": [
+      "code-graph:language-adapter",
+      "code-graph:symbol-model",
+      "code-graph:workspace-integration"
+    ],
+    "code-graph:php-language-adapter": [
+      "code-graph:language-adapter",
+      "code-graph:symbol-model",
+      "code-graph:workspace-integration",
+      "code-graph:graph-path-identity"
+    ],
+    "code-graph:graph-store": [
+      "code-graph:symbol-model",
+      "default:_global/architecture",
+      "code-graph:staleness-detection",
+      "code-graph:document-model"
+    ],
+    "code-graph:sqlite-graph-store": [
+      "code-graph:graph-store",
+      "core:config",
+      "code-graph:symbol-model",
+      "code-graph:workspace-integration"
+    ],
+    "code-graph:indexer": [
+      "code-graph:graph-store",
+      "code-graph:language-adapter",
+      "code-graph:symbol-model",
+      "code-graph:workspace-integration",
+      "core:config",
+      "core:spec-repository-port",
+      "core:list-workspaces",
+      "code-graph:document-model",
+      "core:get-spec-metadata",
+      "code-graph:sqlite-graph-store"
+    ],
+    "code-graph:traversal": [
+      "code-graph:symbol-model",
+      "code-graph:graph-store",
+      "code-graph:resolve-symbol-reference"
+    ],
+    "code-graph:hotspots": [
+      "code-graph:symbol-model",
+      "code-graph:graph-store",
+      "code-graph:traversal"
+    ],
+    "code-graph:resolve-symbol-reference": [
+      "code-graph:symbol-model",
+      "code-graph:graph-store",
+      "code-graph:language-adapter",
+      "code-graph:workspace-integration"
+    ],
+    "sdk:run-graph-search": [
+      "sdk:host-context",
+      "sdk:with-open-graph-provider",
+      "core:config",
+      "code-graph:composition",
+      "code-graph:document-model"
+    ],
+    "sdk:run-graph-hotspots": [
+      "sdk:host-context",
+      "sdk:with-open-graph-provider",
+      "core:config",
+      "code-graph:composition",
+      "code-graph:hotspots"
+    ],
+    "sdk:run-graph-impact": [
+      "sdk:host-context",
+      "sdk:with-open-graph-provider",
+      "core:config",
+      "code-graph:traversal",
+      "code-graph:workspace-integration"
+    ],
+    "cli:graph-search": [
+      "cli:entrypoint",
+      "core:config",
+      "code-graph:composition",
+      "code-graph:document-model",
+      "code-graph:graph-store",
+      "cli:graph-cli-context",
+      "code-graph:resolve-symbol-reference",
+      "sdk:run-graph-search"
+    ]
+  },
+  "invalidationPolicy": "downstream",
+  "implementationTrackingStartedAt": "2026-11-30T10:20:48.331Z",
+  "trackedImplementationFiles": [
+    {
+      "file": "EXPLORATION_CODE_GRAPH_FLOWS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_GRAPH_CLI_OUTPUT_OPTIMIZATION.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_KERNEL_PLUGINS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_SpecD — Análisis de identidad LogicalSymbol dependencias y casos de uso.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_VERIFY_FOLLOWUPS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/graph-file-doc.js",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/index.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/vcs-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/working-copy-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/symbol-inspect-poc.mjs",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/schema-std/test/.gitkeep",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/domain/value-objects/file-node.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/value-objects/symbol-node.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/value-objects/relation-type.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/value-objects/binding-fact.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/value-objects/call-fact.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/value-objects/file-analysis.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/ports/graph-store.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/sqlite/schema.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-graph-database.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-graph-store.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-worker.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-worker-protocol.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/services/get-upstream.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/services/get-downstream.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/services/analyze-impact.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/services/compute-hotspots.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/run-graph-search.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/run-graph-hotspots.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/_shared/graph-symbol-summary.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/run-graph-impact.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/src/commands/graph/search.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/domain/services/scoped-binding-environment.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/application/use-cases/index-code-graph.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "docs/cli/graph.md",
+      "state": "ignored"
+    },
+    {
+      "file": "docs/code-graph/language-adapters.md",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/domain/ports/index.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/index.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/go-language-adapter.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/php-language-adapter.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/python-language-adapter.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/typescript-language-adapter.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/public.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/helpers/in-memory-graph-store.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/comment-and-doc-helpers.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/reference-fact-helpers.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/src/application/use-cases/resolve-symbol-reference.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/test/commands/graph-search.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/test/commands/guide-sdk/guide-sdk.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/cli/test/commands/project-dashboard.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/test/application/use-cases/index-code-graph-incremental.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/application/use-cases/resolve-symbol-reference.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/barrel.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/domain/ports/graph-store.contract.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/domain/services/compute-hotspots.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/domain/services/traversal.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/domain/value-objects/file-node.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/domain/value-objects/relation-type.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/domain/value-objects/symbol-node.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/sqlite/sqlite-graph-store.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/go-language-adapter.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/language-adapter-conformance.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/php-language-adapter.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/python-language-adapter.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/typescript-language-adapter.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/guide/generated/guides-sdk.json",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/guide/test/integration/sdk-catalog.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/run-graph-hotspots.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/run-graph-impact.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/run-graph-search.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "specs/code-graph/workspace-integration/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/config/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-id-format/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-lock/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-metadata/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-repository-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/workspace/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/test/domain/services/scoped-binding-environment.spec.ts",
+      "state": "resolved"
+    }
+  ],
+  "implementationLinks": [
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/domain/value-objects/file-node.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["FileNode", "createFileNode"]
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/domain/value-objects/symbol-node.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["SymbolNode", "createSymbolNode"]
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/domain/value-objects/relation-type.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "RelationType",
+        "SYMBOL_DEPENDENCY_RELATION_TYPES",
+        "SYMBOL_TRAVERSAL_RELATION_TYPES"
+      ]
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/domain/value-objects/binding-fact.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["BindingSourceKind"]
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/domain/value-objects/call-fact.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "CallFact",
+        "ReturnPrincipalReferenceFact",
+        "ThrowTypeFact",
+        "RETURN_INFERENCE_REASONS",
+        "ResolvedDependency"
+      ]
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/domain/value-objects/file-analysis.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["FileAnalysisDraft", "FileAnalysis"]
+    },
+    {
+      "specId": "code-graph:graph-store",
+      "file": "packages/code-graph/src/domain/ports/graph-store.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["GraphStore", "IncomingSymbolDependency"]
+    },
+    {
+      "specId": "code-graph:sqlite-graph-store",
+      "file": "packages/code-graph/src/infrastructure/sqlite/schema.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["SQLITE_SCHEMA_VERSION", "SQLITE_SCHEMA_DDL"]
+    },
+    {
+      "specId": "code-graph:sqlite-graph-store",
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-graph-database.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["SQLiteGraphDatabase", "getSymbol"]
+    },
+    {
+      "specId": "code-graph:sqlite-graph-store",
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-graph-store.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["SQLiteGraphStore"]
+    },
+    {
+      "specId": "code-graph:sqlite-graph-store",
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-worker.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:sqlite-graph-store",
+      "file": "packages/code-graph/src/infrastructure/sqlite/sqlite-worker-protocol.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "cleanCommentText",
+        "extractFileDescription",
+        "normalizeContractText",
+        "formatCanonicalThrows"
+      ]
+    },
+    {
+      "specId": "code-graph:traversal",
+      "file": "packages/code-graph/src/domain/services/get-upstream.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["getUpstream"]
+    },
+    {
+      "specId": "code-graph:traversal",
+      "file": "packages/code-graph/src/domain/services/get-downstream.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["getDownstream"]
+    },
+    {
+      "specId": "code-graph:traversal",
+      "file": "packages/code-graph/src/domain/services/analyze-impact.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["analyzeResolvedSymbolImpact", "analyzeImpact"]
+    },
+    {
+      "specId": "code-graph:hotspots",
+      "file": "packages/code-graph/src/domain/services/compute-hotspots.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["computeHotspots"]
+    },
+    {
+      "specId": "sdk:run-graph-search",
+      "file": "packages/sdk/src/orchestration/run-graph-search.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["runGraphSearch"]
+    },
+    {
+      "specId": "sdk:run-graph-hotspots",
+      "file": "packages/sdk/src/orchestration/run-graph-hotspots.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["runGraphHotspots"]
+    },
+    {
+      "specId": "sdk:run-graph-hotspots",
+      "file": "packages/sdk/src/orchestration/_shared/graph-symbol-summary.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["GraphSymbolSummary", "projectGraphSymbolSummary"]
+    },
+    {
+      "specId": "sdk:run-graph-impact",
+      "file": "packages/sdk/src/orchestration/run-graph-impact.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["runGraphImpact"]
+    },
+    {
+      "specId": "cli:graph-search",
+      "file": "packages/cli/src/commands/graph/search.ts",
+      "fileLinkExplicit": true,
+      "symbols": ["registerGraphSearch"]
+    },
+    {
+      "specId": "code-graph:resolve-symbol-reference",
+      "file": "packages/code-graph/src/domain/services/scoped-binding-environment.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["resolveDependencyFacts", "ReturnPrincipalResolutionContext"]
+    },
+    {
+      "specId": "code-graph:indexer",
+      "file": "packages/code-graph/src/application/use-cases/index-code-graph.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["IndexCodeGraph"]
+    },
+    {
+      "specId": "code-graph:typescript-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/typescript-language-adapter.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "TypeScriptLanguageAdapter",
+        "extractDeclarationText",
+        "extractAssignedBindingName",
+        "isBindingReassignedInScope",
+        "extractCallInitializedBindingFacts",
+        "extractReturnTypeFacts"
+      ]
+    },
+    {
+      "specId": "code-graph:typescript-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+    },
+    {
+      "specId": "code-graph:python-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/python-language-adapter.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "PythonLanguageAdapter",
+        "resolvePythonAssignedBindingName",
+        "extractBindingFactsFromData",
+        "collectPythonTypeReferenceNames",
+        "normalizePythonTypeName"
+      ]
+    },
+    {
+      "specId": "code-graph:go-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/go-language-adapter.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "GoLanguageAdapter",
+        "resolveGoAssignedBindingName",
+        "extractGoReturnPrincipal",
+        "extractBindingFactsFromData"
+      ]
+    },
+    {
+      "specId": "code-graph:php-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/php-language-adapter.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "PhpLanguageAdapter",
+        "getAssignedBindingNameForCall",
+        "extractBindingFactsFromData",
+        "collectPhpReturnTypeReferenceNames"
+      ]
+    },
+    {
+      "specId": "code-graph:typescript-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/reference-fact-helpers.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["withOwnerParents"]
+    },
+    {
+      "specId": "code-graph:resolve-symbol-reference",
+      "file": "packages/code-graph/src/application/use-cases/resolve-symbol-reference.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:python-language-adapter",
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/python-language-adapter.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:php-language-adapter",
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/php-language-adapter.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:typescript-language-adapter",
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/typescript-language-adapter.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:go-language-adapter",
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/go-language-adapter.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/test/domain/services/scoped-binding-environment.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:traversal",
+      "file": "packages/code-graph/test/domain/services/traversal.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:resolve-symbol-reference",
+      "file": "packages/code-graph/test/application/use-cases/resolve-symbol-reference.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:sqlite-graph-store",
+      "file": "packages/code-graph/test/infrastructure/sqlite/sqlite-graph-store.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:graph-store",
+      "file": "packages/code-graph/src/domain/ports/index.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/index.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/src/public.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:graph-store",
+      "file": "packages/code-graph/test/helpers/in-memory-graph-store.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:language-adapter",
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/comment-and-doc-helpers.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:indexer",
+      "file": "packages/code-graph/test/application/use-cases/index-code-graph-incremental.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/test/barrel.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:hotspots",
+      "file": "packages/code-graph/test/domain/services/compute-hotspots.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/test/domain/value-objects/file-node.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/test/domain/value-objects/relation-type.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:symbol-model",
+      "file": "packages/code-graph/test/domain/value-objects/symbol-node.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "sdk:run-graph-search",
+      "file": "packages/sdk/test/orchestration/run-graph-search.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "sdk:run-graph-hotspots",
+      "file": "packages/sdk/test/orchestration/run-graph-hotspots.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "sdk:run-graph-impact",
+      "file": "packages/sdk/test/orchestration/run-graph-impact.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "sdk:run-graph-search",
+      "file": "packages/sdk/src/orchestration/_shared/graph-symbol-summary.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["GraphSymbolSummary", "projectGraphSymbolSummary"]
+    },
+    {
+      "specId": "sdk:run-graph-impact",
+      "file": "packages/sdk/src/orchestration/_shared/graph-symbol-summary.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["GraphSymbolSummary", "projectGraphSymbolSummary"]
+    },
+    {
+      "specId": "code-graph:python-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+    },
+    {
+      "specId": "code-graph:go-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+    },
+    {
+      "specId": "code-graph:php-language-adapter",
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+    },
+    {
+      "specId": "code-graph:graph-store",
+      "file": "packages/code-graph/test/domain/ports/graph-store.contract.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:sqlite-graph-store",
+      "file": "packages/code-graph/test/domain/ports/graph-store.contract.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "code-graph:go-language-adapter",
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/language-adapter-conformance.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "cli:graph-search",
+      "file": "packages/cli/test/commands/graph-search.spec.ts",
+      "fileLinkExplicit": true
+    }
+  ],
+  "artifacts": [
+    {
+      "type": "proposal",
+      "optional": false,
+      "requires": [],
+      "state": "complete",
+      "files": [
+        {
+          "key": "proposal",
+          "filename": "proposal.md",
+          "state": "complete",
+          "validatedHash": "sha256:ae5f93039208483f636f5a152b7ed1df932b67e40537a757b1ef61c5f0562445"
+        }
+      ]
+    },
+    {
+      "type": "specs",
+      "optional": false,
+      "requires": ["proposal"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "code-graph:symbol-model",
+          "filename": "deltas/code-graph/symbol-model/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:965efbc1461a93e16e9f2514006de7a7424ed1aa6659163d2a0f244f581fda88"
+        },
+        {
+          "key": "code-graph:language-adapter",
+          "filename": "deltas/code-graph/language-adapter/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:5f70d71d128e50083e68f35fe4c133a1f95c3372c313c4a9f3205596bcd1c6c8"
+        },
+        {
+          "key": "code-graph:typescript-language-adapter",
+          "filename": "deltas/code-graph/typescript-language-adapter/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:8904c2427b614094d005a6d59f16404a89267d1d6515f8c6f55b9a9ebed3138b"
+        },
+        {
+          "key": "code-graph:python-language-adapter",
+          "filename": "deltas/code-graph/python-language-adapter/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:687829e047a8cc61e0b1208d9fb23cf97232b0d74e5b04dec89c77d4edccb846"
+        },
+        {
+          "key": "code-graph:go-language-adapter",
+          "filename": "deltas/code-graph/go-language-adapter/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:088023d43a17dd7caf60da6fbd4078e69e003cf2ac03d353d89959106636a66b"
+        },
+        {
+          "key": "code-graph:php-language-adapter",
+          "filename": "deltas/code-graph/php-language-adapter/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:e6087d83c86f6906271a13f892e51fe6de462d869307534dc03ec638343f03d4"
+        },
+        {
+          "key": "code-graph:graph-store",
+          "filename": "deltas/code-graph/graph-store/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:b8cd79b54c42b20e56a2d0c62b7f950acb59a390baa4a7365410f359f496d88d"
+        },
+        {
+          "key": "code-graph:sqlite-graph-store",
+          "filename": "deltas/code-graph/sqlite-graph-store/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:8b1cabb08ed0869393314c0aac63658f87ce5d128d57015bc19f60901e71bc9b"
+        },
+        {
+          "key": "code-graph:indexer",
+          "filename": "deltas/code-graph/indexer/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:eab16507a685a874aa9a77c4d0609eaa65f295e161fdba7903c868c053526f96"
+        },
+        {
+          "key": "code-graph:traversal",
+          "filename": "deltas/code-graph/traversal/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:b1337031b6dd31b7318f72d5fd21af5b7167428abcbe718c2c9ea09360f4e33d"
+        },
+        {
+          "key": "code-graph:hotspots",
+          "filename": "deltas/code-graph/hotspots/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:7cd365fdf221c2ce78439ab4a17e287d090d002db4586949c46fb085ffa16bf3"
+        },
+        {
+          "key": "code-graph:resolve-symbol-reference",
+          "filename": "deltas/code-graph/resolve-symbol-reference/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:6bf41565ab877dfa5b1ef8c07cf5c985ac840b6e40790092a66f8b1eabb2000d"
+        },
+        {
+          "key": "sdk:run-graph-search",
+          "filename": "deltas/sdk/run-graph-search/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:ae94232dcff0623f96f0002f32d51933b3ebdf8c7282ff963aca87c876a502ba"
+        },
+        {
+          "key": "sdk:run-graph-hotspots",
+          "filename": "deltas/sdk/run-graph-hotspots/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:54a3305b9d07a7042a380408cb0a60144ba249c932732f13b93f23caa90b6f50"
+        },
+        {
+          "key": "sdk:run-graph-impact",
+          "filename": "deltas/sdk/run-graph-impact/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:d72ebde6dfd9710aeb8c2509e23e7439f59dc6389031ce85227eb5fefc8ead0b"
+        },
+        {
+          "key": "cli:graph-search",
+          "filename": "deltas/cli/graph-search/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:5076000c4cc63f1e56129cbcacd2eaa1d0c48c15b192d5d8f9559a74b5634d19"
+        }
+      ]
+    },
+    {
+      "type": "verify",
+      "optional": false,
+      "requires": ["specs"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "code-graph:symbol-model",
+          "filename": "deltas/code-graph/symbol-model/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:da116e65e8d71597613f3f399d528ded6bf04a937b347fca40da42cd85a6e39b"
+        },
+        {
+          "key": "code-graph:language-adapter",
+          "filename": "deltas/code-graph/language-adapter/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:3852175475e1e4cf115685aed038f73e3687ee2591833fd21c052920fcad44da"
+        },
+        {
+          "key": "code-graph:typescript-language-adapter",
+          "filename": "deltas/code-graph/typescript-language-adapter/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:aa5cc5bbdce2cc126bd32c46b004389011d880e1c555c6e86a6d7ced4c6c3e9e"
+        },
+        {
+          "key": "code-graph:python-language-adapter",
+          "filename": "deltas/code-graph/python-language-adapter/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:579b6b6365373d27d5c5cb713cdd56c4f93fd2a8e52831061e5650fdb9898a77"
+        },
+        {
+          "key": "code-graph:go-language-adapter",
+          "filename": "deltas/code-graph/go-language-adapter/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:335d3b20c934293a566e866727eb904b9020ba06c593837e22f6d2da65b123fd"
+        },
+        {
+          "key": "code-graph:php-language-adapter",
+          "filename": "deltas/code-graph/php-language-adapter/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:c2f3f9a3419a125d53e40f07f49b9f4f2e0dbe879fd064f88152b32334fb0705"
+        },
+        {
+          "key": "code-graph:graph-store",
+          "filename": "deltas/code-graph/graph-store/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:758a389ce814810fa34881618bd9edba04b6ceb5ea9849a74c68fdff8bd075dc"
+        },
+        {
+          "key": "code-graph:sqlite-graph-store",
+          "filename": "deltas/code-graph/sqlite-graph-store/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:7e4d15629cf7fab1b60f3ba943db6cb786188df3f87221fabdfed1a9219b5a1b"
+        },
+        {
+          "key": "code-graph:indexer",
+          "filename": "deltas/code-graph/indexer/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:82760836a92e1a2c832fa9b46b6d38383491fe9c3f17aebfd69d36e64141940a"
+        },
+        {
+          "key": "code-graph:traversal",
+          "filename": "deltas/code-graph/traversal/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:a6ae840f1e74b177d52e3a2cb0bf8925f9de51a73bd320a71877d2e0980acbf4"
+        },
+        {
+          "key": "code-graph:hotspots",
+          "filename": "deltas/code-graph/hotspots/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:2e70ac1328b39020463ce14c85653623a01851d7f24f770bc337fb17b923e02a"
+        },
+        {
+          "key": "code-graph:resolve-symbol-reference",
+          "filename": "deltas/code-graph/resolve-symbol-reference/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:0a06ef872139fc76bcd012a8f81e318384f55b05f3640e1ef15dd22f0898402f"
+        },
+        {
+          "key": "sdk:run-graph-search",
+          "filename": "deltas/sdk/run-graph-search/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:1a6ac2079d8e7fea44dea97ef3b2d9cfeb10536cbcee243c0e320cb4638a3440"
+        },
+        {
+          "key": "sdk:run-graph-hotspots",
+          "filename": "deltas/sdk/run-graph-hotspots/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:559b439de2aecf3e6536eb61d13386433491cac76087d881c626fc65529caf40"
+        },
+        {
+          "key": "sdk:run-graph-impact",
+          "filename": "deltas/sdk/run-graph-impact/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:7b35870b4117023c6d4a65d2adf05ea64b2fbdf47d9a606566b33c64222c7c2e"
+        },
+        {
+          "key": "cli:graph-search",
+          "filename": "deltas/cli/graph-search/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:ec85ae2cf14d8f75ace33a5356b339f8fd37b7d5ce625362f79f41e52a90f331"
+        }
+      ]
+    },
+    {
+      "type": "design",
+      "optional": false,
+      "requires": ["proposal", "specs", "verify"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "design",
+          "filename": "design.md",
+          "state": "complete",
+          "validatedHash": "sha256:3c543fa4e7324b19a9f868b2938552419765e226e845548f51a992d439e70523"
+        }
+      ]
+    },
+    {
+      "type": "tasks",
+      "optional": false,
+      "requires": ["specs", "verify", "design"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "tasks",
+          "filename": "tasks.md",
+          "state": "complete",
+          "validatedHash": "sha256:d6caa118edf5325b2a6323c67ad81d9313d5fce4c354fd963f901d5b867cd678"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "type": "created",
+      "at": "2026-10-15T10:05:56.836Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "specIds": [
+        "code-graph:symbol-model",
+        "code-graph:language-adapter",
+        "code-graph:typescript-language-adapter",
+        "code-graph:python-language-adapter",
+        "code-graph:go-language-adapter",
+        "code-graph:php-language-adapter",
+        "code-graph:graph-store",
+        "code-graph:sqlite-graph-store",
+        "code-graph:indexer",
+        "code-graph:traversal",
+        "code-graph:hotspots"
+      ],
+      "schemaName": "schema-std",
+      "schemaVersion": 1
+    },
+    {
+      "type": "artifacts-synced",
+      "at": "2026-10-15T10:05:56.859Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "typesAdded": ["proposal", "specs", "verify", "design", "tasks"],
+      "typesRemoved": [],
+      "filesAdded": [
+        {
+          "type": "proposal",
+          "key": "proposal"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:symbol-model"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:language-adapter"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:typescript-language-adapter"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:python-language-adapter"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:go-language-adapter"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:php-language-adapter"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:graph-store"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:sqlite-graph-store"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:indexer"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:traversal"
+        },
+        {
+          "type": "specs",
+          "key": "code-graph:hotspots"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:symbol-model"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:language-adapter"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:typescript-language-adapter"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:python-language-adapter"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:go-language-adapter"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:php-language-adapter"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:graph-store"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:sqlite-graph-store"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:indexer"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:traversal"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:hotspots"
+        },
+        {
+          "type": "design",
+          "key": "design"
+        },
+        {
+          "type": "tasks",
+          "key": "tasks"
+        }
+      ],
+      "filesRemoved": []
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-10-15T10:15:53.134Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "drafting",
+      "to": "designing"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T10:49:02.229Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "cause": "spec-change",
+      "message": "Invalidated because the change scope changed and artifacts require review.",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "artifacts-synced",
+      "at": "2026-10-15T10:49:02.232Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "typesAdded": [],
+      "typesRemoved": [],
+      "filesAdded": [
+        {
+          "type": "specs",
+          "key": "code-graph:resolve-symbol-reference"
+        },
+        {
+          "type": "verify",
+          "key": "code-graph:resolve-symbol-reference"
+        }
+      ],
+      "filesRemoved": []
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T11:12:41.952Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T11:23:55.119Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T11:37:54.478Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T11:49:14.751Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T11:57:49.729Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:00:20.588Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:02:11.937Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:06:16.856Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:09:00.553Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:12:40.505Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:15:49.914Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:15:49.996Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "cause": "spec-change",
+      "message": "Invalidated because the change scope changed and artifacts require review.",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "artifacts-synced",
+      "at": "2026-10-15T12:15:50.001Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "typesAdded": [],
+      "typesRemoved": [],
+      "filesAdded": [
+        {
+          "type": "specs",
+          "key": "sdk:run-graph-search"
+        },
+        {
+          "type": "specs",
+          "key": "sdk:run-graph-hotspots"
+        },
+        {
+          "type": "specs",
+          "key": "sdk:run-graph-impact"
+        },
+        {
+          "type": "specs",
+          "key": "cli:graph-search"
+        },
+        {
+          "type": "verify",
+          "key": "sdk:run-graph-search"
+        },
+        {
+          "type": "verify",
+          "key": "sdk:run-graph-hotspots"
+        },
+        {
+          "type": "verify",
+          "key": "sdk:run-graph-impact"
+        },
+        {
+          "type": "verify",
+          "key": "cli:graph-search"
+        }
+      ],
+      "filesRemoved": []
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:19:09.005Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:19:55.458Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:21:53.378Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:21:59.118Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "description-updated",
+      "at": "2026-10-15T12:22:04.479Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "description": "Adapter-produced symbol and file contracts (native declaration text, return/throws text with supplements, return principal for type inference, file descriptions, shape members), RETURNS/THROWS relations, return-driven binding typing, member-to-container impact propagation, distinct-dependent hotspots, and contract-aware search."
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:23:51.924Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-15T12:34:19.202Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-19T14:47:21.260Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'cross-language-symbol-semantics' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:graph-store, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:sqlite-graph-store, code-graph:symbol-model, code-graph:traversal, code-graph:typescript-language-adapter, sdk:run-graph-impact",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-19T14:48:33.220Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'cross-language-symbol-semantics' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:graph-store, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:sqlite-graph-store, code-graph:symbol-model, code-graph:traversal, code-graph:typescript-language-adapter, sdk:run-graph-impact",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-19T14:49:21.070Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'cross-language-symbol-semantics' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:graph-store, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:sqlite-graph-store, code-graph:symbol-model, code-graph:traversal, code-graph:typescript-language-adapter, sdk:run-graph-impact",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-19T14:50:00.307Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'cross-language-symbol-semantics' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:graph-store, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:sqlite-graph-store, code-graph:symbol-model, code-graph:traversal, code-graph:typescript-language-adapter, sdk:run-graph-impact",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-impact"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-21T09:24:21.130Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'code-graph-cross-workspace-imports' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-21T09:24:33.692Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'code-graph-cross-workspace-imports' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-21T09:24:45.076Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'code-graph-cross-workspace-imports' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-21T09:25:00.270Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'code-graph-cross-workspace-imports' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-23T08:49:06.354Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'code-graph-package-resolution-hardening' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:sqlite-graph-store, code-graph:symbol-model, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-23T08:49:19.116Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'code-graph-package-resolution-hardening' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:sqlite-graph-store, code-graph:symbol-model, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-23T08:49:46.928Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'code-graph-package-resolution-hardening' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:resolve-symbol-reference, code-graph:sqlite-graph-store, code-graph:symbol-model, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:resolve-symbol-reference"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-26T07:16:05.380Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'optimize-language-adapter-ast-traversals' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-27T11:13:34.738Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'bound-indexer-ast-resource-lifecycle' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-28T08:41:11.874Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'project-relative-graph-paths' was archived with overlapping specs: code-graph:indexer",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": ["code-graph:indexer"]
+        },
+        {
+          "type": "verify",
+          "files": ["code-graph:indexer"]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-10-28T08:50:02.364Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'project-relative-graph-paths' was archived with overlapping specs: code-graph:indexer",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": ["code-graph:indexer"]
+        },
+        {
+          "type": "verify",
+          "files": ["code-graph:indexer"]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-02T18:29:27.857Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'go-selectors-python-reexports' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:language-adapter, code-graph:python-language-adapter, code-graph:symbol-model",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-02T18:29:53.943Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'go-selectors-python-reexports' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:language-adapter, code-graph:python-language-adapter, code-graph:symbol-model",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-03T08:41:22.393Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'windows-graph-path-portability' was archived with overlapping specs: code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:php-language-adapter"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:php-language-adapter"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-29T19:29:25.016Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'graph-package-identity-ecosystem' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-29T19:29:41.970Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'graph-package-identity-ecosystem' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-29T19:30:17.376Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'graph-package-identity-ecosystem' was archived with overlapping specs: code-graph:go-language-adapter, code-graph:indexer, code-graph:language-adapter, code-graph:php-language-adapter, code-graph:python-language-adapter, code-graph:typescript-language-adapter",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:indexer"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-30T09:59:17.348Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-30T10:04:54.561Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T10:19:32.765Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T10:20:48.331Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T12:54:37.361Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-30T14:30:02.655Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "cause": "artifact-review-required",
+      "message": "Invalidated because the change returned to designing and all artifacts require review.",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T14:30:02.655Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "designing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T14:45:06.590Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T14:51:12.015Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T15:16:04.390Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-30T15:48:56.978Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "cause": "artifact-review-required",
+      "message": "Invalidated because the change returned to designing and all artifacts require review.",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T15:48:56.978Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "designing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T15:58:03.117Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T15:58:38.101Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T16:15:22.280Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-30T16:32:38.747Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "cause": "artifact-review-required",
+      "message": "Invalidated because the change returned to designing and all artifacts require review.",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T16:32:38.747Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "designing"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-11-30T16:34:46.765Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "code-graph:symbol-model",
+            "code-graph:language-adapter",
+            "code-graph:typescript-language-adapter",
+            "code-graph:python-language-adapter",
+            "code-graph:go-language-adapter",
+            "code-graph:php-language-adapter",
+            "code-graph:graph-store",
+            "code-graph:sqlite-graph-store",
+            "code-graph:indexer",
+            "code-graph:traversal",
+            "code-graph:hotspots",
+            "code-graph:resolve-symbol-reference",
+            "sdk:run-graph-search",
+            "sdk:run-graph-hotspots",
+            "sdk:run-graph-impact",
+            "cli:graph-search"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T16:36:25.035Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T16:39:18.156Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T18:06:54.036Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T18:23:29.059Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "done"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T18:23:36.240Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "done",
+      "to": "archivable"
+    },
+    {
+      "type": "description-updated",
+      "at": "2026-11-30T18:29:31.716Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "description": "Persist adapter-produced symbol and file contracts in the code graph (declarator-only declarationText, return/throws text + supplements, return principals, cleaned comments, file descriptions, shape members) with SQLite schema v17, RETURNS/THROWS relations, return-driven binding typing, member-to-container impact, distinct-dependent hotspots, and contract-aware search. Language adapters alone interpret source; store/traversal/SDK/CLI consume the closed vocabulary without re-parsing."
+    },
+    {
+      "type": "archive-failed",
+      "at": "2026-11-30T18:30:07.052Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com"
+      },
+      "step": "prepare",
+      "message": "Archive failed: implementation state invalid. Implementation link \"cli:graph-search\" points outside workspace \"cli\" codeRoot.",
+      "commitStarted": false
+    },
+    {
+      "type": "archive-failed",
+      "at": "2026-11-30T18:30:19.510Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com"
+      },
+      "step": "prepare",
+      "message": "Archive failed for 'code-graph:typescript-language-adapter': extracted dependencies [code-graph:language-adapter, code-graph:symbol-model, code-graph:workspace-integration, code-graph:graph-path-identity] do not match persisted dependencies [code-graph:language-adapter, code-graph:symbol-model, code-graph:workspace-integration]. Re-run dependency extraction or update the change dependencies.",
+      "commitStarted": false
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-11-30T18:30:41.384Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "archivable",
+      "to": "archiving"
+    }
+  ],
+  "archivedAt": "2026-11-30T18:30:41.736Z",
+  "archivedBy": {
+    "name": "M***a",
+    "email": "1***i@u***.com",
+    "provider": "git"
+  }
+}

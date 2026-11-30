@@ -27,7 +27,22 @@ export interface SymbolNode {
   readonly selectionRange: SourceRange
   /** ID of the enclosing symbol (e.g. class ID for a method). */
   readonly parentId: string | undefined
+  /** Cleaned documentation comment text with language delimiters stripped column-aware. */
   readonly comment: string | undefined
+  /** Normalized native declaration header (no body, trailing delimiter, decorators, or initializers). */
+  readonly declarationText?: string | undefined
+  /** Complete return type text from the highest-precedence own-file source (header > annotation > documentation). */
+  readonly returnTypeText?: string | undefined
+  /** Return type text only when not already shown in declarationText; otherwise undefined. */
+  readonly returnTypeSupplement?: string | undefined
+  /** Canonical comma-space-joined list of exceptional error types the symbol can raise. */
+  readonly throwsText?: string | undefined
+  /** Subset of throwsText not already shown in declarationText. */
+  readonly throwsSupplement?: string | undefined
+  /** LogicalSymbol.id of the single indexed principal return type after standard unwrapping. */
+  readonly returnPrincipalLogicalId?: string | undefined
+  /** Whether obtaining the return principal requires an explicit unwrap operator at the call site. */
+  readonly returnPrincipalRequiresUnwrap?: boolean | undefined
 }
 
 /**
@@ -110,8 +125,15 @@ function computeSymbolId(
  * @param params.endLine - The 1-based construct end line.
  * @param params.endColumn - The 0-based exclusive construct end column.
  * @param params.selectionRange - The contained declared-name range.
- * @param params.comment - Optional raw comment text preceding the symbol.
+ * @param params.comment - Optional cleaned comment text preceding the symbol.
  * @param params.parentId - Optional ID of the parent symbol (e.g. class for a method).
+ * @param params.declarationText - Optional normalized native declaration header.
+ * @param params.returnTypeText - Optional complete return type text.
+ * @param params.returnTypeSupplement - Optional return type supplement not shown in header.
+ * @param params.throwsText - Optional canonical comma-space-joined thrown error types.
+ * @param params.throwsSupplement - Optional subset of throwsText not shown in header.
+ * @param params.returnPrincipalLogicalId - Optional logical symbol ID of the unwrapped return principal.
+ * @param params.returnPrincipalRequiresUnwrap - Optional flag indicating call-site unwrap requirement.
  * @returns A SymbolNode value object with a computed id.
  * @throws {InvalidSymbolKindError} If the kind string is not a valid SymbolKind.
  * @throws {RangeError} If construct or selection coordinates are invalid.
@@ -128,6 +150,13 @@ export function createSymbolNode(params: {
   selectionRange?: SourceRange
   parentId?: string | undefined
   comment?: string | undefined
+  declarationText?: string | undefined
+  returnTypeText?: string | undefined
+  returnTypeSupplement?: string | undefined
+  throwsText?: string | undefined
+  throwsSupplement?: string | undefined
+  returnPrincipalLogicalId?: string | undefined
+  returnPrincipalRequiresUnwrap?: boolean | undefined
 }): SymbolNode {
   if (!isSymbolKind(params.kind)) {
     throw new InvalidSymbolKindError(params.kind)
@@ -174,5 +203,18 @@ export function createSymbolNode(params: {
     selectionRange,
     parentId: params.parentId,
     comment: params.comment,
+    ...(params.declarationText !== undefined ? { declarationText: params.declarationText } : {}),
+    ...(params.returnTypeText !== undefined ? { returnTypeText: params.returnTypeText } : {}),
+    ...(params.returnTypeSupplement !== undefined
+      ? { returnTypeSupplement: params.returnTypeSupplement }
+      : {}),
+    ...(params.throwsText !== undefined ? { throwsText: params.throwsText } : {}),
+    ...(params.throwsSupplement !== undefined ? { throwsSupplement: params.throwsSupplement } : {}),
+    ...(params.returnPrincipalLogicalId !== undefined
+      ? { returnPrincipalLogicalId: params.returnPrincipalLogicalId }
+      : {}),
+    ...(params.returnPrincipalRequiresUnwrap !== undefined
+      ? { returnPrincipalRequiresUnwrap: params.returnPrincipalRequiresUnwrap }
+      : {}),
   }
 }

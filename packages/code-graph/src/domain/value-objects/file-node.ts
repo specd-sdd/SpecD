@@ -14,7 +14,8 @@ export interface FileNode {
   readonly contentHash: string
   readonly workspace: string
   readonly category: FileCategory
-  readonly embedding: Float32Array | undefined
+  /** Cleaned file-level documentation extracted by the language adapter. */
+  readonly description?: string | undefined
   readonly content?: string | undefined
   readonly namespace?: string | undefined
   readonly namespaceSeparator?: string | undefined
@@ -38,7 +39,7 @@ function normalizePath(filePath: string): string {
  * @param params.contentHash - Content hash for incremental diffing.
  * @param params.workspace - Workspace name (e.g. 'core', 'cli').
  * @param params.category - Optional file category, defaults to 'source'.
- * @param params.embedding - Optional vector embedding.
+ * @param params.description - Optional cleaned file-level documentation.
  * @param params.content - Optional full textual content.
  * @param params.namespace - Optional file namespace.
  * @param params.namespaceSeparator - Optional namespace separator.
@@ -51,7 +52,7 @@ export function createFileNode(params: {
   contentHash: string
   workspace: string
   category?: FileCategory | undefined
-  embedding?: Float32Array | undefined
+  description?: string | undefined
   content?: string
   namespace?: string | undefined
   namespaceSeparator?: string | undefined
@@ -63,7 +64,7 @@ export function createFileNode(params: {
     contentHash: params.contentHash,
     workspace: params.workspace,
     category: params.category ?? 'source',
-    embedding: params.embedding ? new Float32Array(params.embedding) : undefined,
+    ...(params.description !== undefined ? { description: params.description } : {}),
     content: params.content,
     ...(params.namespace !== undefined
       ? {

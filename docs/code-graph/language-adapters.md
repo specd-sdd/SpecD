@@ -329,3 +329,19 @@ Complete the steps in order. None of them touches the indexer, the index session
    - incremental indexing matching a clean rebuild;
    - production importers never resolving to test symbols.
 7. Write the adapter specification under `specs/code-graph/<language>-language-adapter/` covering language identity, file extensions, manifest layout rules, facet contracts, and verification scenarios in Given/When/Then format. When adding a built-in adapter, register it in `AdapterRegistry` (`src/infrastructure/tree-sitter/adapter-registry.ts`) and add it to the built-in manifests table in this guide.
+
+## Symbol Contracts & File Descriptions
+
+Language adapters are the **sole producers** of language-dependent contract fields behind the shared `LanguageAdapter` contract; the indexer, resolver, store, and traversal services never branch on language or parse `declarationText`.
+
+- **File descriptions (`FileAnalysisDraft.fileDescription` → `FileNode.description`):** extracted via `extractFileDescription()` using the 6-step precedence rule (language module doc > tagged `@fileoverview`/`@file`/`@module`/`@package` excluding license lines > untagged license-free header block separated by a blank line from the first declaration > `undefined`).
+- **Cleaned comments (`SymbolNode.comment`):** delimiters stripped column-aware via `cleanCommentText()` while preserving inner formatting such as markdown bullet lists.
+- **Native contracts (`SymbolNode`):**
+  - `declarationText` — normalized native declaration header (no body, trailing delimiter, decorators, or variable/property initializers).
+  - `returnTypeText` / `returnTypeSupplement` — complete return type (`header > annotation > documentation` within own file) and non-duplicating supplement when absent from `declarationText`.
+  - `throwsText` / `throwsSupplement` — canonical `", "`-joined exceptional error types (`header > own-body > annotation > documentation`, deduplicated) and non-duplicating supplement; errors-as-values belong to `returnTypeText`.
+- **Shared resolution facts:**
+  - Emit `BindingSourceKind.ReturnType` for return-position type references (shared resolver emits `RETURNS` instead of `USES_TYPE`).
+  - Emit `ReturnPrincipalReferenceFact` (`typeName` + `requiresUnwrap: boolean`) omitting void, primitives, and language top types (`any`, `unknown`, `mixed`, `interface{}`).
+  - Emit `ThrowTypeFact` and mark direct throw-operand constructions/factory calls with `CallFact.isDirectThrowOperand = true` (shared resolver emits `THROWS`, replacing `CONSTRUCTS` for direct throw constructions).
+  - Mark `CallFact.unwrappedAtCallSite = true` when the call site applies an explicit unwrap operator (`await`, `?`), and `assignedBindingName` only for single-initializer never-reassigned local bindings.

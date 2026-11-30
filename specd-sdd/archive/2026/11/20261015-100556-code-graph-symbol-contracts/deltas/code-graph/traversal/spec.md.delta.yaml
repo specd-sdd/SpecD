@@ -1,0 +1,72 @@
+- op: modified
+  description: 'Upstream traversal follows SYMBOL_TRAVERSAL_RELATION_TYPES'
+  selector:
+    type: section
+    matches: '^Requirement: Upstream traversal$'
+  content: |
+    `getUpstream(store: GraphStore, symbolId: string, options?: TraversalOptions): Promise<TraversalResult>` SHALL return all callers of the given symbol, transitively up to `maxDepth` (default: 3). Results MUST be grouped by depth level:
+
+    - **Depth 1** — direct callers (symbols that call the target)
+    - **Depth 2** — callers of the direct callers
+    - **Depth N** — callers at N steps removed
+
+    The traversal follows `SYMBOL_TRAVERSAL_RELATION_TYPES` from `code-graph:symbol-model` (including `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`, `EXTENDS`, `IMPLEMENTS`, `OVERRIDES`) in reverse (target → source). Cycles are detected and broken — a symbol already visited at a shallower depth is not revisited.
+
+- op: modified
+  description: 'Downstream traversal follows SYMBOL_TRAVERSAL_RELATION_TYPES'
+  selector:
+    type: section
+    matches: '^Requirement: Downstream traversal$'
+  content: |
+    `getDownstream(store: GraphStore, symbolId: string, options?: TraversalOptions): Promise<TraversalResult>` SHALL return all callees of the given symbol, transitively up to `maxDepth` (default: 3). Results are grouped by depth level following `SYMBOL_TRAVERSAL_RELATION_TYPES` from `code-graph:symbol-model` (including `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`, `EXTENDS`, `IMPLEMENTS`, `OVERRIDES`) forward (source → target). Cycle detection applies as with upstream.
+
+- op: added
+  description: 'Use shared traversal relation vocabulary and add shape-member-to-container propagation in dependents impact'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Logical symbol coverage during impact$'
+  content: |
+    ### Requirement: Shared relation vocabulary and shape-member-to-container impact propagation
+
+    Upstream traversal (`getUpstream`), downstream traversal (`getDownstream`), and impact analysis (`analyzeImpact`, `analyzeResolvedSymbolImpact`) SHALL use the shared `SYMBOL_TRAVERSAL_RELATION_TYPES` constant from `code-graph:symbol-model` (including `RETURNS` and `THROWS`) rather than maintaining separate hardcoded relation lists, so splitting `RETURNS` out of `USES_TYPE` and `THROWS` out of `CONSTRUCTS` preserves full impact recall.
+
+    In the `dependents` direction, when BFS impact expansion reaches a **shape member** — defined purely from the shared symbol model as either (a) a `SymbolKind.Property` with a non-null `parentId` whose parent is a type container (`class`, `interface`, `type`, `enum`), or (b) a `SymbolKind.Method` with a non-null `parentId` whose `DeclarationOccurrence.form` is `signature` (interface or abstract method signature) — impact SHALL propagate to the enclosing container at `depth + 1`:
+
+    - Climb to the physical container via `SymbolNode.parentId`.
+    - When that container belongs to a `LogicalSymbol` (via `LogicalSymbol.ownerId` / declaration mapping) with additional sibling physical declarations (e.g. declaration merging across files), include those sibling container declarations in the next BFS frontier so dependents of any merged declaration are also reached.
+    - Implemented methods (`DeclarationOccurrenceForm.Definition` / `Implementation`) and routine-local variables (`SymbolKind.Variable`) SHALL NOT propagate upward to their container.
+
+- op: modified
+  description: 'Align static type dependency impact with SYMBOL_TRAVERSAL_RELATION_TYPES (include RETURNS/THROWS)'
+  selector:
+    type: section
+    matches: '^Requirement: Static type dependency impact$'
+  content: |
+    Impact traversal SHALL treat all persisted symbol dependency and hierarchy relations from `SYMBOL_TRAVERSAL_RELATION_TYPES` (`code-graph:symbol-model`) as first-class blast-radius inputs, not only ordinary call edges.
+
+    Specifically:
+
+    - changing a symbol MUST affect symbols connected through `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS` according to traversal direction
+    - changing a type symbol MUST affect symbols connected through `EXTENDS` and `IMPLEMENTS` according to traversal direction
+    - changing a method symbol MUST affect symbols connected through `OVERRIDES` according to traversal direction
+    - hierarchy-derived and static-type-derived affected symbols participate in depth counts, risk calculation, and affected-file aggregation the same way as call-derived affected symbols
+
+    This requirement applies to symbol impact and any file-impact operation that aggregates symbol impact results. Implementations SHALL follow the shared constant rather than maintaining a separate hardcoded subset that omits `RETURNS` or `THROWS`.
+
+- op: modified
+  description: 'Align logical-target impact aggregation reachability with SYMBOL_TRAVERSAL_RELATION_TYPES (include RETURNS/THROWS)'
+  selector:
+    type: section
+    matches: '^Requirement: Logical-target impact aggregation$'
+  content: |
+    When symbol impact targets a logical symbol, traversal SHALL seed the requested direction from every physical declaration occurrence belonging to that logical target. It MUST NOT select one primary declaration and discard the remaining declaration routes.
+
+    Dependency reachability SHALL continue over physical relations in `SYMBOL_TRAVERSAL_RELATION_TYPES` from `code-graph:symbol-model` (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`, `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES`). The result SHALL aggregate affected declarations by logical identity when a mapping exists, retain every contributing physical edge and location as evidence, and preserve declaration-only results when no logical mapping exists.
+
+    One logical target SHALL appear once at its shallowest semantic depth even when several declarations or routes reach it. Physical occurrence counts and unique logical-target counts MUST use distinct result fields or explicitly named units. Risk SHALL be computed from the documented semantic unit and MUST NOT vary merely because one logical target has additional equivalent declarations.
+
+    Exact public-binding impact SHALL continue to distinguish consumers of the selected route from dependents of the canonical logical target. Exact declaration impact SHALL remain available as a physical operation and MUST NOT be widened implicitly to every declaration of the logical target.

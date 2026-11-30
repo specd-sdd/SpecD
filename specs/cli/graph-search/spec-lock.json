@@ -17,6 +17,9 @@
     {
       "file": "cli:src/commands/graph/search.ts",
       "symbols": ["registerGraphSearch"]
+    },
+    {
+      "file": "cli:test/commands/graph-search.spec.ts"
     }
   ],
   "optimizations": {

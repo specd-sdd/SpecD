@@ -1,0 +1,18 @@
+- op: added
+  description: 'Count distinct dependents in semantic risk unit across all symbol-dependency relations including RETURNS and THROWS'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Pure function$'
+  content: |
+    ### Requirement: Distinct-dependent scoring across symbol-dependency relations
+
+    `computeHotspots` SHALL obtain incoming symbol dependencies via `GraphStore.getIncomingSymbolDependencies()`, which covers all relation types in `SYMBOL_DEPENDENCY_RELATION_TYPES` (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`).
+
+    For each target symbol, `computeHotspots` SHALL deduplicate incoming dependents by the semantic risk-unit key `dependentLogicalId ?? dependentSymbolId` so that:
+    - A dependent linked to the same target through multiple relation types (for example both `CALLS` and `RETURNS`, or multiple overload declarations of the same `LogicalSymbol`) is counted **once** per target.
+    - A dependent is counted as cross-workspace if **any** linking row for that risk unit originates from a different workspace than the target symbol (conservative), still counted once.
+    - Existing scoring weights, hierarchy contributions, and default output views remain unchanged.

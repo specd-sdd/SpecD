@@ -24,8 +24,10 @@ import { type GraphStatistics } from '../../domain/value-objects/graph-statistic
 import { createRelation, type Relation } from '../../domain/value-objects/relation.js'
 import {
   RelationType,
+  SYMBOL_DEPENDENCY_RELATION_TYPES,
   type RelationType as RelationTypeValue,
 } from '../../domain/value-objects/relation-type.js'
+import { type IncomingSymbolDependency } from '../../domain/ports/graph-store.js'
 import { type SearchOptions } from '../../domain/value-objects/search-options.js'
 import { createSpecNode, type SpecNode } from '../../domain/value-objects/spec-node.js'
 import { createSymbolNode, type SymbolNode } from '../../domain/value-objects/symbol-node.js'
@@ -106,12 +108,6 @@ interface SqliteDatabaseModule {
   readonly default: new (path: string, options?: { readonly?: boolean | undefined }) => unknown
 }
 
-const SYMBOL_DEPENDENCY_RELATION_TYPES = [
-  RelationType.Calls,
-  RelationType.Constructs,
-  RelationType.UsesType,
-] as const
-
 const SQLITE_BATCH_PARAMETER_LIMIT = 900
 
 /**
@@ -138,7 +134,7 @@ function getSqliteInputChunkSize(fixedParameterCount: number, inputMultiplicity 
   return chunkSize
 }
 const SYMBOL_ROW_COLUMNS =
-  'id, name, kind, file_path, project_relative_path, parent_id, line, column_number, end_line, end_column, selection_start_line, selection_start_column, selection_end_line, selection_end_column, comment'
+  'id, name, kind, file_path, project_relative_path, parent_id, line, column_number, end_line, end_column, selection_start_line, selection_start_column, selection_end_line, selection_end_column, comment, declaration_text, return_type_text, return_type_supplement, throws_text, throws_supplement, return_principal_logical_id, return_principal_requires_unwrap'
 
 /**
  * Converts a SqliteRuntimeDescriptor modulePath into a dynamic-import target.
@@ -175,6 +171,13 @@ interface SymbolRow {
   readonly selection_end_line: number
   readonly selection_end_column: number
   readonly comment: string | null
+  readonly declaration_text?: string | null
+  readonly return_type_text?: string | null
+  readonly return_type_supplement?: string | null
+  readonly throws_text?: string | null
+  readonly throws_supplement?: string | null
+  readonly return_principal_logical_id?: string | null
+  readonly return_principal_requires_unwrap?: number | null
 }
 
 /**
@@ -457,7 +460,7 @@ export class SQLiteGraphDatabase {
    */
   getFile(path: string): FileNode | undefined {
     const row = this.statement(
-      'SELECT path, project_relative_path, language, content_hash, workspace, category, embedding, content, namespace, namespace_separator FROM files WHERE path = ?',
+      'SELECT path, project_relative_path, language, content_hash, workspace, category, description, content, namespace, namespace_separator FROM files WHERE path = ?',
     ).get(path) as
       | {
           path: string
@@ -466,7 +469,7 @@ export class SQLiteGraphDatabase {
           content_hash: string
           workspace: string
           category?: string | null
-          embedding: Buffer | null
+          description: string | null
           content: string | null
           namespace?: string | null
           namespace_separator?: string | null
@@ -504,7 +507,7 @@ export class SQLiteGraphDatabase {
    */
   findFilesByProjectRelativePath(projectRelativePath: string): FileNode[] {
     const rows = this.statement(
-      'SELECT path, project_relative_path, language, content_hash, workspace, category, embedding, content, namespace, namespace_separator FROM files WHERE project_relative_path = ?',
+      'SELECT path, project_relative_path, language, content_hash, workspace, category, description, content, namespace, namespace_separator FROM files WHERE project_relative_path = ?',
     ).all(projectRelativePath) as Array<{
       path: string
       project_relative_path: string
@@ -512,7 +515,7 @@ export class SQLiteGraphDatabase {
       content_hash: string
       workspace: string
       category?: string | null
-      embedding: Buffer | null
+      description: string | null
       content: string | null
       namespace?: string | null
       namespace_separator?: string | null
@@ -546,9 +549,7 @@ export class SQLiteGraphDatabase {
    * @returns The result of get symbol.
    */
   getSymbol(id: string): SymbolNode | undefined {
-    const row = this.statement(
-      'SELECT id, name, kind, file_path, project_relative_path, parent_id, line, column_number, end_line, end_column, selection_start_line, selection_start_column, selection_end_line, selection_end_column, comment FROM symbols WHERE id = ?',
-    ).get(id) as
+    const row = this.statement(`SELECT ${SYMBOL_ROW_COLUMNS} FROM symbols WHERE id = ?`).get(id) as
       | {
           id: string
           name: string
@@ -565,6 +566,13 @@ export class SQLiteGraphDatabase {
           selection_end_line: number
           selection_end_column: number
           comment: string | null
+          declaration_text?: string | null
+          return_type_text?: string | null
+          return_type_supplement?: string | null
+          throws_text?: string | null
+          throws_supplement?: string | null
+          return_principal_logical_id?: string | null
+          return_principal_requires_unwrap?: number | null
         }
       | undefined
     return row === undefined ? undefined : this.mapSymbolRow(row)
@@ -712,7 +720,7 @@ export class SQLiteGraphDatabase {
     for (const chunk of chunksOf(uniquePaths, SQLITE_BATCH_PARAMETER_LIMIT)) {
       const placeholders = chunk.map(() => '?').join(', ')
       const rows = this.statement(
-        `SELECT path, project_relative_path, language, content_hash, workspace, category, embedding, content, namespace, namespace_separator FROM files WHERE path IN (${placeholders})`,
+        `SELECT path, project_relative_path, language, content_hash, workspace, category, description, content, namespace, namespace_separator FROM files WHERE path IN (${placeholders})`,
       ).all(...chunk) as Array<{
         path: string
         project_relative_path: string
@@ -720,7 +728,7 @@ export class SQLiteGraphDatabase {
         content_hash: string
         workspace: string
         category?: string | null
-        embedding: Buffer | null
+        description: string | null
         content: string | null
         namespace?: string | null
         namespace_separator?: string | null
@@ -1092,11 +1100,12 @@ export class SQLiteGraphDatabase {
   }
 
   /**
-   * Retrieves symbol callers.
+   * Retrieves incoming symbol dependencies across `SYMBOL_DEPENDENCY_RELATION_TYPES`.
    *
-   * @returns The result of get symbol callers.
+   * @returns Incoming symbol dependency rows with dependent physical and nullable logical ids.
    */
-  getSymbolCallers(): Array<{ symbol: SymbolNode; callerFilePath: string }> {
+  getIncomingSymbolDependencies(): IncomingSymbolDependency[] {
+    const placeholders = SYMBOL_DEPENDENCY_RELATION_TYPES.map(() => '?').join(', ')
     const rows = this.ensureOpen()
       .prepare(
         `
@@ -1116,18 +1125,36 @@ export class SQLiteGraphDatabase {
             target.selection_end_line,
             target.selection_end_column,
             target.comment,
-            caller.file_path AS caller_file_path
+            target.declaration_text,
+            target.return_type_text,
+            target.return_type_supplement,
+            target.throws_text,
+            target.throws_supplement,
+            target.return_principal_logical_id,
+            target.return_principal_requires_unwrap,
+            r.source AS dependent_symbol_id,
+            ld.logical_symbol_id AS dependent_logical_id,
+            caller.file_path AS dependent_file_path
           FROM relations r
           INNER JOIN symbols target ON target.id = r.target
           INNER JOIN symbols caller ON caller.id = r.source
-          WHERE r.type IN (?, ?, ?)
+          LEFT JOIN logical_declarations ld ON ld.symbol_id = r.source
+          WHERE r.type IN (${placeholders})
         `,
       )
-      .all(...SYMBOL_DEPENDENCY_RELATION_TYPES) as Array<SymbolRow & { caller_file_path: string }>
+      .all(...SYMBOL_DEPENDENCY_RELATION_TYPES) as Array<
+      SymbolRow & {
+        dependent_symbol_id: string
+        dependent_logical_id: string | null
+        dependent_file_path: string
+      }
+    >
 
     return rows.map((row) => ({
       symbol: this.mapSymbolRow(row),
-      callerFilePath: row.caller_file_path,
+      dependentSymbolId: row.dependent_symbol_id,
+      dependentLogicalId: row.dependent_logical_id ?? undefined,
+      dependentFilePath: row.dependent_file_path,
     }))
   }
 
@@ -1179,7 +1206,7 @@ export class SQLiteGraphDatabase {
   getAllFiles(): FileNode[] {
     const rows = this.ensureOpen()
       .prepare(
-        'SELECT path, project_relative_path, language, content_hash, workspace, category, embedding, content, namespace, namespace_separator FROM files',
+        'SELECT path, project_relative_path, language, content_hash, workspace, category, description, content, namespace, namespace_separator FROM files',
       )
       .all() as Array<{
       path: string
@@ -1188,7 +1215,7 @@ export class SQLiteGraphDatabase {
       content_hash: string
       workspace: string
       category?: string | null
-      embedding: Buffer | null
+      description: string | null
       content: string | null
       namespace?: string | null
       namespace_separator?: string | null
@@ -1462,7 +1489,11 @@ export class SQLiteGraphDatabase {
       const whereConditions =
         extraCondition === undefined ? conditions : [...conditions, extraCondition]
       const where = whereConditions.length > 0 ? ` WHERE ${whereConditions.join(' AND ')}` : ''
-      return this.statement(`SELECT ${SYMBOL_ROW_COLUMNS} FROM symbols${where}`).all(
+      const orderBy =
+        query.filePath !== undefined && !needsFilePathPatternFilter
+          ? ' ORDER BY line ASC, column_number ASC, id ASC'
+          : ''
+      return this.statement(`SELECT ${SYMBOL_ROW_COLUMNS} FROM symbols${where}${orderBy}`).all(
         ...params,
         ...extraParams,
       ) as SymbolRow[]
@@ -1580,7 +1611,7 @@ export class SQLiteGraphDatabase {
           WITH raw_candidates AS (
             SELECT
               s.id,
-              (-bm25(symbol_fts)) AS text_score
+              (-bm25(symbol_fts, 0.0, 10.0, 5.0, 2.0, 2.0, 2.0)) AS text_score
             FROM symbol_fts
             INNER JOIN symbols s ON s.id = symbol_fts.id
             WHERE symbol_fts MATCH ?
@@ -1614,6 +1645,13 @@ export class SQLiteGraphDatabase {
             s.selection_end_line,
             s.selection_end_column,
             s.comment,
+            s.declaration_text,
+            s.return_type_text,
+            s.return_type_supplement,
+            s.throws_text,
+            s.throws_supplement,
+            s.return_principal_logical_id,
+            s.return_principal_requires_unwrap,
             f.content AS file_content,
             ${ranking.selectSql},
             c.text_score
@@ -1642,6 +1680,13 @@ export class SQLiteGraphDatabase {
       selection_end_line: number
       selection_end_column: number
       comment: string | null
+      declaration_text: string | null
+      return_type_text: string | null
+      return_type_supplement: string | null
+      throws_text: string | null
+      throws_supplement: string | null
+      return_principal_logical_id: string | null
+      return_principal_requires_unwrap: number | null
       file_content: string | null
       identity_tier: number
       identity_token_hits: number
@@ -1988,7 +2033,7 @@ export class SQLiteGraphDatabase {
                   f.content_hash,
                   f.workspace,
                   f.category,
-                  f.embedding,
+                  f.description,
                   f.content,
                   f.namespace,
                   f.namespace_separator,
@@ -2012,7 +2057,7 @@ export class SQLiteGraphDatabase {
             content_hash: string
             workspace: string
             category?: string | null
-            embedding: Buffer | null
+            description: string | null
             content: string | null
             namespace?: string | null
             namespace_separator?: string | null
@@ -2028,7 +2073,7 @@ export class SQLiteGraphDatabase {
                   f.content_hash,
                   f.workspace,
                   f.category,
-                  f.embedding,
+                  f.description,
                   f.content,
                   f.namespace,
                   f.namespace_separator,
@@ -2047,7 +2092,7 @@ export class SQLiteGraphDatabase {
             content_hash: string
             workspace: string
             category?: string | null
-            embedding: Buffer | null
+            description: string | null
             content: string | null
             namespace?: string | null
             namespace_separator?: string | null
@@ -2819,7 +2864,7 @@ export class SQLiteGraphDatabase {
   private insertFile(db: SqliteDatabase, file: FileNode): void {
     db.prepare(
       `
-        INSERT INTO files (path, project_relative_path, language, content_hash, workspace, category, embedding, content, namespace, namespace_separator)
+        INSERT INTO files (path, project_relative_path, language, content_hash, workspace, category, description, content, namespace, namespace_separator)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
           project_relative_path = excluded.project_relative_path,
@@ -2827,7 +2872,7 @@ export class SQLiteGraphDatabase {
           content_hash = excluded.content_hash,
           workspace = excluded.workspace,
           category = excluded.category,
-          embedding = excluded.embedding,
+          description = excluded.description,
           content = excluded.content,
           namespace = excluded.namespace,
           namespace_separator = excluded.namespace_separator
@@ -2839,7 +2884,7 @@ export class SQLiteGraphDatabase {
       file.contentHash,
       file.workspace,
       file.category,
-      this.serializeEmbedding(file.embedding),
+      file.description ?? null,
       file.content ?? null,
       file.namespace ?? null,
       file.namespaceSeparator ?? null,
@@ -2855,7 +2900,7 @@ export class SQLiteGraphDatabase {
   private insertFiles(db: SqliteDatabase, files: readonly FileNode[]): void {
     executeBatchedInsert(
       db,
-      'INSERT INTO files (path, project_relative_path, language, content_hash, workspace, category, embedding, content, namespace, namespace_separator)',
+      'INSERT INTO files (path, project_relative_path, language, content_hash, workspace, category, description, content, namespace, namespace_separator)',
       files.map((file) => [
         file.path,
         file.projectRelativePath,
@@ -2863,7 +2908,7 @@ export class SQLiteGraphDatabase {
         file.contentHash,
         file.workspace,
         file.category,
-        this.serializeEmbedding(file.embedding),
+        file.description ?? null,
         file.content ?? null,
         file.namespace ?? null,
         file.namespaceSeparator ?? null,
@@ -2874,7 +2919,7 @@ export class SQLiteGraphDatabase {
         content_hash = excluded.content_hash,
         workspace = excluded.workspace,
         category = excluded.category,
-        embedding = excluded.embedding,
+        description = excluded.description,
         content = excluded.content,
         namespace = excluded.namespace,
         namespace_separator = excluded.namespace_separator`,
@@ -2992,7 +3037,8 @@ export class SQLiteGraphDatabase {
       `INSERT INTO symbols (
         id, name, kind, file_path, project_relative_path, parent_id, line, column_number, end_line, end_column,
         selection_start_line, selection_start_column, selection_end_line, selection_end_column,
-        comment, search_text
+        comment, declaration_text, return_type_text, return_type_supplement, throws_text, throws_supplement,
+        return_principal_logical_id, return_principal_requires_unwrap, search_text
       )`,
       symbols.map((symbol) => [
         symbol.id,
@@ -3010,6 +3056,17 @@ export class SQLiteGraphDatabase {
         symbol.selectionRange.endLine,
         symbol.selectionRange.endColumn,
         symbol.comment ?? null,
+        symbol.declarationText ?? null,
+        symbol.returnTypeText ?? null,
+        symbol.returnTypeSupplement ?? null,
+        symbol.throwsText ?? null,
+        symbol.throwsSupplement ?? null,
+        symbol.returnPrincipalLogicalId ?? null,
+        symbol.returnPrincipalRequiresUnwrap === undefined
+          ? null
+          : symbol.returnPrincipalRequiresUnwrap
+            ? 1
+            : 0,
         expandSymbolName(symbol.name),
       ]),
       `ON CONFLICT(id) DO UPDATE SET
@@ -3027,6 +3084,13 @@ export class SQLiteGraphDatabase {
         selection_end_line = excluded.selection_end_line,
         selection_end_column = excluded.selection_end_column,
         comment = excluded.comment,
+        declaration_text = excluded.declaration_text,
+        return_type_text = excluded.return_type_text,
+        return_type_supplement = excluded.return_type_supplement,
+        throws_text = excluded.throws_text,
+        throws_supplement = excluded.throws_supplement,
+        return_principal_logical_id = excluded.return_principal_logical_id,
+        return_principal_requires_unwrap = excluded.return_principal_requires_unwrap,
         search_text = excluded.search_text`,
     )
   }
@@ -3630,7 +3694,7 @@ export class SQLiteGraphDatabase {
     db.prepare('DELETE FROM file_content_fts').run()
 
     const symbolInsert = db.prepare(
-      'INSERT INTO symbol_fts (id, search_text, comment) VALUES (?, ?, ?)',
+      'INSERT INTO symbol_fts (id, search_text, declaration_text, comment, return_type_supplement, throws_supplement) VALUES (?, ?, ?, ?, ?, ?)',
     )
     const symbolRows = db
       .prepare(
@@ -3638,7 +3702,10 @@ export class SQLiteGraphDatabase {
           SELECT
             s.id,
             s.name,
+            s.declaration_text,
             s.comment,
+            s.return_type_supplement,
+            s.throws_supplement,
             COALESCE(
               group_concat(DISTINCT (
                 l.workspace || ' ' || l.surface || ' ' || l.name || ' ' ||
@@ -3653,13 +3720,16 @@ export class SQLiteGraphDatabase {
           LEFT JOIN logical_symbols l ON l.id = ld.logical_symbol_id
           LEFT JOIN public_bindings pb ON pb.target_id = l.id
           LEFT JOIN local_bindings lb ON lb.target_id = l.id
-          GROUP BY s.id, s.name, s.comment
+          GROUP BY s.id, s.name, s.declaration_text, s.comment, s.return_type_supplement, s.throws_supplement
         `,
       )
       .all() as Array<{
       id: string
       name: string
+      declaration_text: string | null
       comment: string | null
+      return_type_supplement: string | null
+      throws_supplement: string | null
       reference_search: string
       logical_ids: string
     }>
@@ -3689,7 +3759,10 @@ export class SQLiteGraphDatabase {
       symbolInsert.run(
         row.id,
         expandSymbolName(`${row.name} ${row.reference_search} ${qualified}`),
+        row.declaration_text ?? '',
         row.comment ?? '',
+        row.return_type_supplement ?? '',
+        row.throws_supplement ?? '',
       )
     }
 
@@ -3812,7 +3885,7 @@ export class SQLiteGraphDatabase {
    * @param row.language - The language value.
    * @param row.content_hash - The content hash value.
    * @param row.workspace - The workspace value.
-   * @param row.embedding - The embedding value.
+   * @param row.description - The description value.
    * @param row.content - The content value.
    * @param row.category - The category value.
    * @param row.namespace - The namespace value.
@@ -3826,7 +3899,7 @@ export class SQLiteGraphDatabase {
     content_hash: string
     workspace: string
     category?: string | null
-    embedding: Buffer | null
+    description: string | null
     content: string | null
     namespace?: string | null
     namespace_separator?: string | null
@@ -3838,7 +3911,7 @@ export class SQLiteGraphDatabase {
       contentHash: row.content_hash,
       workspace: row.workspace,
       category: (row.category as FileCategory | undefined) ?? 'source',
-      ...(row.embedding !== null ? { embedding: this.deserializeEmbedding(row.embedding) } : {}),
+      ...(row.description !== null ? { description: row.description } : {}),
       ...(row.content !== null ? { content: row.content } : {}),
       ...(row.namespace !== null && row.namespace !== undefined
         ? {
@@ -3897,6 +3970,13 @@ export class SQLiteGraphDatabase {
    * @param row.selection_end_line - The selection end line value.
    * @param row.selection_end_column - The selection end column value.
    * @param row.comment - The comment value.
+   * @param row.declaration_text - Canonical declaration text for the symbol contract.
+   * @param row.return_type_text - Canonical return type text for the symbol contract.
+   * @param row.return_type_supplement - Supplemental return type text (e.g. doc-only).
+   * @param row.throws_text - Canonical throws contract text.
+   * @param row.throws_supplement - Supplemental throws contract text (e.g. doc-only).
+   * @param row.return_principal_logical_id - Logical id of the return principal type.
+   * @param row.return_principal_requires_unwrap - Whether the return principal requires unwrap (0/1).
    * @returns The result of map symbol row.
    */
   private mapSymbolRow(row: {
@@ -3915,6 +3995,13 @@ export class SQLiteGraphDatabase {
     selection_end_line: number
     selection_end_column: number
     comment: string | null
+    declaration_text?: string | null
+    return_type_text?: string | null
+    return_type_supplement?: string | null
+    throws_text?: string | null
+    throws_supplement?: string | null
+    return_principal_logical_id?: string | null
+    return_principal_requires_unwrap?: number | null
   }): SymbolNode {
     return createSymbolNode({
       name: row.name,
@@ -3933,6 +4020,19 @@ export class SQLiteGraphDatabase {
       },
       parentId: row.parent_id ?? undefined,
       ...(row.comment !== null ? { comment: row.comment } : {}),
+      ...(row.declaration_text != null ? { declarationText: row.declaration_text } : {}),
+      ...(row.return_type_text != null ? { returnTypeText: row.return_type_text } : {}),
+      ...(row.return_type_supplement != null
+        ? { returnTypeSupplement: row.return_type_supplement }
+        : {}),
+      ...(row.throws_text != null ? { throwsText: row.throws_text } : {}),
+      ...(row.throws_supplement != null ? { throwsSupplement: row.throws_supplement } : {}),
+      ...(row.return_principal_logical_id != null
+        ? { returnPrincipalLogicalId: row.return_principal_logical_id }
+        : {}),
+      ...(row.return_principal_requires_unwrap != null
+        ? { returnPrincipalRequiresUnwrap: row.return_principal_requires_unwrap !== 0 }
+        : {}),
     })
   }
 
@@ -4060,28 +4160,6 @@ export class SQLiteGraphDatabase {
       dependsOn: JSON.parse(row.depends_on_json) as readonly string[],
       workspace: row.workspace,
     })
-  }
-
-  /**
-   * Executes serialize embedding operation.
-   *
-   * @param embedding - Embedding parameter.
-   * @returns The result of serialize embedding.
-   */
-  private serializeEmbedding(embedding: Float32Array | undefined): Buffer | null {
-    if (embedding === undefined) return null
-    return Buffer.from(embedding.buffer.slice(0))
-  }
-
-  /**
-   * Executes deserialize embedding operation.
-   *
-   * @param buffer - Buffer parameter.
-   * @returns The result of deserialize embedding.
-   */
-  private deserializeEmbedding(buffer: Buffer): Float32Array {
-    const copy = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
-    return new Float32Array(copy)
   }
 }
 
@@ -4817,6 +4895,8 @@ function relationEndpointsExist(relation: Relation, ids: RelationEndpointIds): b
     case RelationType.Calls:
     case RelationType.Constructs:
     case RelationType.UsesType:
+    case RelationType.Returns:
+    case RelationType.Throws:
       return (
         ids.symbols.has(relation.source) &&
         (ids.symbols.has(relation.target) || ids.publicBindings.has(relation.target))

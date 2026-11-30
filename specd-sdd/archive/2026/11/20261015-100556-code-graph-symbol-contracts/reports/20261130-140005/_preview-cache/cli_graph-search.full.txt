@@ -1,0 +1,814 @@
+--- spec.md ---
+# Graph Search
+
+## Purpose
+
+The code graph contains symbols with names and comments, and specs with titles, descriptions, and full content. Users and agents need to find relevant symbols and specs by concept or keyword without knowing exact names. The `specd graph search` command provides relevance-ranked search across both through the abstract code-graph search capabilities.
+
+## Requirements
+
+### Requirement: Command signature
+
+```text
+specd graph search <query> [--symbols] [--files] [--specs] [--documents] [--snippet] [--kind <kinds>] [--file <path>] [--workspace <name>] [--exclude-path <pattern>] [--exclude-workspace <name>] [--limit <n>] [--include-tests] [--include-ignored] [--all] [--category <categories>] [--spec-content] [--config <path> | --path <path>] [--format text|json|toon]
+```
+
+`<query>` is required and supports multiple whitespace-delimited terms plus the shared separator/CamelCase expansion. `--symbols`, `--files`, `--specs`, and `--documents` select only those categories; when none is supplied, all four are searched.
+
+`--files` selects arbitrary indexed source-content results. It is distinct from `--file <path>`, which remains a path filter and applies to symbol and source-file categories. An exact file selector SHALL accept canonical workspace-relative, config/project-relative, and absolute path forms. A selector containing wildcards SHALL retain case-insensitive pattern semantics. Existing workspace, exclusion, kind, limit, snippet, spec-content, context, and format options retain their meanings.
+
+The command SHALL support category inclusion and restriction options:
+
+- `--include-tests`: include `test` category files and symbols alongside `source`
+- `--include-ignored`: include `ignored` category files and symbols
+- `--all`: include all categories (`source`, `test`, `ignored`)
+- `--category <categories>`: restrict admitted categories strictly to the specified category or comma-separated list of categories (e.g. `test`, `source,test`, `ignored`)
+
+Category flags MAY be combined. The CLI SHALL send the query, selected categories, filters, per-category limit, and snippet preference in one unified Code Graph search request. `--config` and `--path` remain mutually exclusive.
+
+The requested limit is per category and SHALL be applied by Code Graph after logical grouping and symbol/file occurrence suppression. The CLI MUST NOT pre-limit, merge, rerank, or deduplicate category results.
+
+### Requirement: Search behaviour
+
+The command uses the shared graph CLI context to resolve bootstrap and provider lifecycle, obtains platform types from `@specd/sdk`, and delegates exactly once to the unified Code Graph search operation.
+
+Code Graph owns query expansion, semantic and content candidate lanes, cross-category symbol/file deduplication, deterministic ranking/grouping, and final limits. The CLI MUST NOT call lower-level symbol, source-file, spec, or document search methods independently to reconstruct the result.
+
+The shared query plan preserves the normalized complete query, raw whitespace-delimited terms, and separator/CamelCase-expanded terms. Observable ranking SHALL prefer:
+
+1. a contiguous complete-query match;
+2. candidates containing all raw terms;
+3. individual raw-term matches; and
+4. expanded-component-only matches.
+
+Source-file results SHALL contain precise occurrences verified against indexed content. An occurrence SHALL be suppressed only when it overlaps the declared-name `selectionRange` of a symbol group that survives the requested symbol-category limit and represents the same query match. Symbol candidates omitted by that limit MUST NOT suppress source occurrences. Other occurrences inside the symbol's complete construct range, including strings, comments, calls, and body text, SHALL remain.
+
+Code Graph SHALL consume every backend candidate page needed to establish the complete visible file candidate set, or SHALL use a backend order proven equivalent to the final semantic file score, before applying the requested file-category limit. It MUST NOT stop after the first page containing `limit` visible files and then rerank only that prefix. A later complete-query or all-raw-terms match SHALL therefore outrank earlier expanded-token-only candidates.
+
+A source file SHALL be omitted only when every occurrence was suppressed. For general and wildcard-path searches, Code Graph SHALL rank visible occurrences before retaining at most ten per file. Occurrence ordering SHALL prefer `full-query`, then `raw-token`, then `expanded-token`, with source range as the deterministic tie-breaker inside each tier. Consequently, a later complete-query occurrence MUST NOT be omitted merely because earlier expanded-token occurrences filled the cap.
+
+Each file result SHALL expose `totalMatches`, the retained `matches`, and `omittedMatches`, with counts computed from the complete visible occurrence set before capping. An exact selector resolving to one source file SHALL retain every visible occurrence and SHALL order those exhaustive matches by source range for inspection rather than by relevance tier. Category limits SHALL be applied after suppression, so duplicate file hits do not consume result slots. Search MUST NOT read live source files or perform a repository-wide filesystem scan.
+
+The command MUST NOT perform a host-managed pre-open lock probe. Busy and stale availability semantics remain provider-owned.
+
+### Requirement: Output format
+
+Text, JSON, and TOON SHALL remain category-grouped in deterministic `symbols`, `files`, `specs`, and `documents` order. Text category headers SHALL show the number returned and active per-category limit.
+
+The command SHALL delegate graph querying and path projection to `sdk:run-graph-search`.
+
+Structured symbol entries SHALL expose logical identity, declarations, bindings, directly matched bindings, match tier/reasons, the symbol's complete construct plus declared-name selection ranges, and `projectRelativePath` on every declaration location (`location.projectRelativePath`), symbol hit (`symbol.projectRelativePath`), and logical target / public binding surface (`projectRelativePath`). Text symbol entries SHALL show real declaration locations and SHALL NOT print serialized canonical identifiers by default. When a public export or barrel alias caused the match, text SHALL show `matched export: <project-relative-path>::<exported-name>` followed by the underlying declaration location; other bindings MAY be summarized by count rather than enumerated.
+
+Source-file entries SHALL expose file identity (`workspace` and canonical `path`), `projectRelativePath`, retained precise matches, `totalMatches`, and `omittedMatches`; each match identifies whether it came from the complete query, a raw term, or an expanded term. Source-file entries in structured output SHALL NOT expose `configRelativePath`. General and wildcard-path output SHALL preserve the relevance-tier ordering of retained occurrences, while exact single-file output SHALL preserve source order. Text SHALL render `N more matches in this file` when matches were omitted. Spec and document entries retain their existing identities and match locations; document entries in structured output SHALL expose `projectRelativePath` and SHALL NOT expose `configRelativePath`.
+
+Without `--snippet`, structured output omits snippet content but retains precise match ranges, and text renders compact locations. With `--snippet`, every category MAY include sanitized match-centered preview blocks with a snippet range distinct from the underlying match or symbol range.
+
+A file containing several occurrences SHALL be rendered once with its ordered matches. A file whose declaration occurrence duplicates a symbol result but also contains a call, string, comment, or other non-symbol occurrence SHALL render only the remaining occurrences.
+
+`--spec-content` continues to include full spec content only in JSON/TOON. When every selected category is empty, text output SHALL be `No results found.`
+
+When `omittedCounts` indicates that results were filtered out (`tests > 0` or `ignored > 0`), text mode output SHALL display an omission notice:
+`ℹ Excluded from results: <count> test files, <count> ignored files. Use --include-tests, --include-ignored, or --all to view them.`
+
+In `json` or `toon` mode, the output object SHALL include `omittedCounts: { tests: number, ignored: number }`.
+
+### Requirement: Error cases
+
+If the provider cannot be opened, the command exits with code 3 (same as other graph commands).
+
+If the provider reports `GRAPH_BUSY` or `GRAPH_PROVIDER_STALE` while serving the search request, the command SHALL exit with code 3 through the standard infrastructure error path.
+
+### Requirement: Command signature (filters)
+
+The command accepts the following filter options applied at the store level:
+
+- `--kind <kinds>` — filter symbols by kind (e.g., `class,method`)
+- `--file <path>` — filter symbols by file path pattern (supports `*` wildcards)
+- `--workspace <name>` — filter to a single workspace
+- `--exclude-path <pattern>` — exclude symbols/specs matching the glob pattern
+- `--exclude-workspace <name>` — exclude results from the given workspace
+- `--include-tests` — include `test` category files alongside `source`
+- `--include-ignored` — include `ignored` category files alongside `source`
+- `--all` — include all categories (`source`, `test`, `ignored`)
+- `--category <categories>` — restrict search results to the given category or comma-separated categories (e.g. `test`, `source,test`)
+
+### Requirement: Reference-aware symbol results
+
+Symbol search SHALL match simple names and rendered canonical owner-qualified references. Structured results SHALL expose the logical target, contributing declarations, symbol space, member form, all public-binding summaries, and the public binding or bindings that directly caused the match.
+
+Bindings SHALL be grouped under their canonical logical target without losing independently addressable aliases or re-export routes. Ordering SHALL be deterministic and backend-independent.
+
+Existing `--kind` behavior SHALL remain based on the closed broad `SymbolKind`; symbol space and member form are additive output/filter dimensions and MUST NOT redefine `--kind`.
+
+### Requirement: Semantic-first candidate lanes
+
+Symbol search SHALL obtain semantic-identity candidates independently from backend full-text and raw-symbol candidates. It SHALL merge and logically group both lanes before applying the requested limit.
+
+Symbol search SHALL always run the existing full-query symbol search, including full-text search and bare-name identity, and MUST NOT remove any token from that query. It SHALL additionally extract every whitespace token that is wholly a canonical logical id or a `Tipo.miembro` / `Tipo::miembro` spelling and look each one up by exact identity. Every equal logical symbol SHALL be included and SHALL rank ahead of the normal full-query hits. If an extracted spelling matches nothing, the normal search result MUST remain unchanged. A bare name such as `execute` MUST NOT be treated as a qualified spelling. The CLI MUST NOT parse member syntax; the provider extracts and resolves those tokens.
+
+An exact rendered canonical logical ID SHALL add its logical target directly to the result candidate set even when that target has no public binding and its rendered ID produces no backend text hit. Its declarations SHALL be loaded from logical identity and it SHALL receive the exact-logical-identity tier. Matching only a logical target's simple name MUST NOT be labeled exact logical identity.
+
+When the exact lookup proves one or more targets, ordering SHALL place every exact target first, then the existing tiers: exact logical identity, exact public binding, exact declaration with matching case, exact declaration after language-appropriate case normalization, logical prefix or structural-component match, exact local symbol, then textual relevance. Declaration tiers SHALL apply only to hits proven to belong to a logical target; a case-exact hit without a logical target SHALL use the exact-local-symbol tier, which MUST remain reachable after logical-component candidates. Backend-native scores SHALL order candidates only within the same semantic tier. Full-text search MUST NOT be identity proof for the exact lane.
+
+Structured output SHALL expose stable `matchTier` and `matchReasons`. Explicit kind, workspace, and path filters SHALL remain authoritative. An unfiltered search for `Change` MUST rank the exact `Change` logical declaration ahead of CLI or test variables or helper functions named `change`; `--kind variable` SHALL continue to expose those local values. Command signature, filters, snippets, and output formats MUST stay unchanged.
+
+### Requirement: Declaration text in search output
+
+`specd graph search` SHALL surface the flat `declarationText` field from `runGraphSearch` symbol summaries in `text`, `json`, and `toon` output formats (omitting or leaving it absent when `undefined`), and SHALL update its CLI output schema and `docs/cli/graph.md` documentation to reflect the explicit symbol summary shape with `declarationText` rather than raw `SymbolNode`.
+
+## Constraints
+
+- The CLI contains no search-plan, candidate-merging, ranking, deduplication, or limit logic; it delegates one request to the Code Graph search use case.
+- Search depends on active graph-store semantic and source-content indexes prepared during indexing or store maintenance.
+- `--file` remains a Code Graph-normalized path filter; `--files` is the source-content category selector.
+- Busy and stale availability semantics are enforced by the provider after open.
+- The `process.exit(0)` pattern remains required after closing the provider.
+
+## Examples
+
+```
+$ specd graph search "hook execution"
+Symbols (10 shown, limit 10):
+  [core] method execute
+    src/use-cases/run-step-hooks.ts:108:7
+  ...
+
+Specs (10 shown, limit 10):
+  [core] core:hook-execution-model
+    match @ L42-L48
+  [cli] cli:change-run-hooks
+    match @ L12-L18
+  ...
+
+$ specd graph search "hook execution" --snippet
+Symbols (10 shown, limit 10):
+  [core] method execute
+    src/use-cases/run-step-hooks.ts:108:7
+    snippet @ L105-L112:
+      >>>
+      execute(...) {
+        ...
+      }
+      <<<
+  ...
+
+$ specd graph search "Change" --documents
+Documents (10 shown, limit 10):
+  [default] docs/cli/cli-reference.md
+    match @ L80-L88
+  ...
+```
+
+## Spec Dependencies
+
+- `cli:entrypoint` — CLI conventions
+- `core:config` — graph configuration
+- `code-graph:composition` — provider search surface
+- `code-graph:document-model` — document results
+- `code-graph:graph-store` — indexed reference fields
+- `cli:graph-cli-context` — lifecycle and selectors
+- `code-graph:resolve-symbol-reference` — canonical reference semantics
+- `sdk:run-graph-search` — SDK graph search orchestration and path projection
+
+--- verify.md ---
+# Verification: Graph Search
+
+## Requirements
+
+### Requirement: Command signature
+
+#### Scenario: Search both categories by default
+
+- **WHEN** `specd graph search "hook execution"` is run
+- **THEN** both symbol and spec results are returned
+
+#### Scenario: Search symbols only
+
+- **WHEN** `specd graph search "transition" --symbols` is run
+- **THEN** only symbol results are returned
+- **AND** no spec results are shown
+
+#### Scenario: Search specs only
+
+- **WHEN** `specd graph search "workspace" --specs` is run
+- **THEN** only spec results are returned
+- **AND** no symbol results are shown
+
+#### Scenario: Custom limit
+
+- **WHEN** `specd graph search "hook" --limit 3` is run
+- **THEN** at most 3 symbols and 3 specs are returned
+
+#### Scenario: Explicit config path bypasses discovery
+
+- **GIVEN** the current directory would autodiscover a different `specd.yaml`
+- **WHEN** `specd graph search "kernel" --config /tmp/other/specd.yaml` is run
+- **THEN** the command uses `/tmp/other/specd.yaml` directly
+
+#### Scenario: Explicit path enters bootstrap mode
+
+- **GIVEN** a `specd.yaml` exists under the current repository
+- **WHEN** `specd graph search "kernel" --path /tmp/repo` is run
+- **THEN** config discovery is ignored
+- **AND** the command searches a synthetic single workspace `default` rooted at `/tmp/repo`
+
+#### Scenario: Search supports document filter
+
+- **WHEN** `specd graph search "ADR" --documents` is run
+- **THEN** the command successfully executes
+- **AND** it passes the document category filter to the graph provider
+
+#### Scenario: Snippet flag enables preview emission
+
+- **WHEN** `specd graph search "hook" --snippet` is run
+- **THEN** the command includes snippet previews in its output
+- **AND** omitting `--snippet` keeps previews out of the rendered payload by default
+
+#### Scenario: Identity-oriented partial query still prefers the intended result
+
+- **GIVEN** a spec with canonical identity `default:_global/architecture`
+- **AND** other specs contain the word `architecture` more times in their body content
+- **WHEN** `specd graph search "architecture" --specs` is run
+- **THEN** the identity-oriented target ranks ahead of results whose match is body-content frequency only
+
+#### Scenario: Files category is distinct from file-path filter
+
+- **WHEN** `graph search "needle" --files --file "src/*.ts"` is run
+- **THEN** only indexed source-content results matching the path filter are requested
+- **AND** `--files` is not interpreted as a path filter
+
+#### Scenario: Default request includes four categories
+
+- **WHEN** no category flag is supplied
+- **THEN** symbols, files, specs, and documents are selected in one request
+
+#### Scenario: CLI delegates one unified request
+
+- **GIVEN** several category flags, filters, a limit, and snippet preference
+- **WHEN** the command executes
+- **THEN** the CLI sends all inputs in exactly one Code Graph search call
+- **AND** it does not pre-limit or combine category responses
+
+#### Scenario: Exact file selector accepts every supported path form
+
+- **GIVEN** one indexed source file
+- **WHEN** `--file` receives its canonical workspace path, config-relative path, or absolute path
+- **THEN** each form selects the same one file
+- **AND** a wildcard selector retains pattern semantics
+
+### Requirement: Search behaviour
+
+#### Scenario: Results ranked by relevance
+
+- **GIVEN** specs `hook-execution-model` (contains `hook execution` many times) and `architecture` (contains `hook` once)
+- **WHEN** `specd graph search "hook execution"` is run
+- **THEN** `hook-execution-model` appears before `architecture`
+- **AND** the higher-ranked result has the stronger relevance score
+
+#### Scenario: Search matches symbol comments
+
+- **GIVEN** a symbol with comment containing `executing the workflow hook`
+- **WHEN** `specd graph search "execution"` is run
+- **THEN** the symbol may be returned by the active backend's search implementation
+
+#### Scenario: Multi-word query matches across fields
+
+- **GIVEN** a spec with title `Workspace Integration` and content containing `import resolution`
+- **WHEN** `specd graph search "workspace import"` is run
+- **THEN** the spec is returned
+
+#### Scenario: No results
+
+- **WHEN** `specd graph search "xyznonexistent"` is run
+- **THEN** `No results found.` is output
+
+#### Scenario: Missing config falls back to bootstrap mode
+
+- **GIVEN** no `specd.yaml` is found by autodiscovery
+- **WHEN** `specd graph search "kernel"` is run inside a repository
+- **THEN** the command searches in bootstrap mode against the resolved VCS root as workspace `default`
+
+#### Scenario: Multiple kinds are passed through to the query layer
+
+- **WHEN** `specd graph search "transition" --kind class,method,function` is run
+- **THEN** the command trims and validates all three kind tokens
+- **AND** the provider receives the full kind list rather than only the last token
+
+#### Scenario: Invalid kind token fails before query execution
+
+- **WHEN** `specd graph search "transition" --kind method,unknownKind"` is run
+- **THEN** the command exits with code 1
+- **AND** the search query is not executed
+
+#### Scenario: Search surfaces provider busy after open
+
+- **GIVEN** the provider reports `GRAPH_BUSY` while serving the search request
+- **WHEN** `specd graph search "kernel"` is run
+- **THEN** the command exits with code 3 through the standard infrastructure error path
+- **AND** it does not query a host-managed pre-open lock state
+
+#### Scenario: Search delegates document queries to the provider
+
+- **WHEN** `specd graph search "Change" --documents` is run
+- **THEN** the command delegates to `CodeGraphProvider.searchDocuments`
+- **AND** it does not implement document ranking or matching logic in the CLI
+
+#### Scenario: Symbol hit from comment still uses code snippet preview
+
+- **GIVEN** a symbol is returned because its attached comment matches the query
+- **WHEN** `specd graph search` renders the symbol result
+- **THEN** the preview is derived from source-file content around the symbol location
+- **AND** the preview is not limited to a truncated comment excerpt
+
+#### Scenario: Spec preview comes from body content when body content drives the hit
+
+- **GIVEN** a spec result matches because of text in spec body content rather than only in the description
+- **WHEN** `specd graph search` renders the spec result
+- **THEN** the preview is derived from matched spec body content
+- **AND** the preview is not forced to the description field
+
+#### Scenario: Document preview is centered on the best textual match
+
+- **GIVEN** a document contains the best match far from the start of the file
+- **WHEN** `specd graph search` renders the document result
+- **THEN** the preview is centered around the matched text
+- **AND** it is not rendered from the beginning of the file unless the beginning contains the best match
+
+#### Scenario: Search results include 1-based line range metadata
+
+- **WHEN** a search result is returned in `json` or `toon` mode
+- **THEN** the entry includes `startLine` and `endLine` fields
+- **AND** the values represent the 1-based line range of the snippet in the source content
+
+#### Scenario: Spec-id segment outranks body-only hits
+
+- **GIVEN** a spec with identity `default:_global/architecture`
+- **AND** another spec contains the word `architecture` more times in its body content
+- **WHEN** `specd graph search "architecture" --specs` is run
+- **THEN** `default:_global/architecture` ranks ahead of the body-only hit
+
+#### Scenario: Symbol declared name outranks comment-only hit
+
+- **GIVEN** one symbol is named `SearchSpecs`
+- **AND** another symbol mentions `search specs` only in its comment text
+- **WHEN** `specd graph search "SearchSpecs" --symbols` is run
+- **THEN** the declared-name hit ranks ahead of the comment-only hit
+
+#### Scenario: Document path component outranks body-only hit
+
+- **GIVEN** one document path contains `graph-search`
+- **AND** another document mentions `graph search` only in its body text
+- **WHEN** `specd graph search "graph-search" --documents` is run
+- **THEN** the path-identity hit ranks ahead of the body-only hit
+
+#### Scenario: Search expands specd-shaped query tokens before identity-aware ranking
+
+- **GIVEN** a spec with identity `core:change`
+- **AND** another spec mentions `core change` only in body content
+- **WHEN** `specd graph search "core:change" --specs` is run
+- **THEN** the backend may use tokens including `core:change`, `core`, and `change`
+- **AND** the spec-id hit ranks ahead of the body-only hit
+
+#### Scenario: Search expands CamelCase query tokens before identity-aware ranking
+
+- **GIVEN** a symbol named `ArchiveChange`
+- **AND** another symbol mentions `archive change` only in comment text
+- **WHEN** `specd graph search "ArchiveChange" --symbols` is run
+- **THEN** the declared-name hit ranks ahead of the comment-only hit
+
+#### Scenario: Exact token identity match outranks prefix token match in rendered results
+
+- **GIVEN** one visible result matches token `change` exactly in identity
+- **AND** another visible result matches `change` only by prefix in identity
+- **WHEN** `specd graph search "change"` is run
+- **THEN** the exact-token hit is shown before the prefix-only hit
+
+#### Scenario: Prefix token identity match outranks suffix token match in rendered results
+
+- **GIVEN** one visible result matches token `repo` by prefix in identity
+- **AND** another visible result matches `repo` only by suffix in identity
+- **WHEN** `specd graph search "repo"` is run
+- **THEN** the prefix-token hit is shown before the suffix-only hit
+
+#### Scenario: Suffix token identity match outranks arbitrary substring token match in rendered results
+
+- **GIVEN** one visible result matches token `repository` by suffix in identity
+- **AND** another visible result matches `repository` only as an arbitrary identity substring
+- **WHEN** `specd graph search "repository"` is run
+- **THEN** the suffix-token hit is shown before the arbitrary-substring hit
+
+#### Scenario: Real identity component outranks arbitrary substring in rendered results
+
+- **GIVEN** one visible result has identity component `core`
+- **AND** another visible result contains substring `core` only inside a larger token such as `score`
+- **WHEN** `specd graph search "core"` is run
+- **THEN** the real identity-component hit is shown before the arbitrary-substring hit
+
+#### Scenario: Search uses SDK graph context
+
+- **WHEN** `specd graph search` is executed
+- **THEN** it resolves context via `resolveGraphCliContext` and opens via `withProvider`
+- **AND** platform symbols are sourced from `@specd/sdk`
+
+#### Scenario: Shared query plan preserves multi-word intent
+
+- **GIVEN** a query containing several whitespace terms and a CamelCase or separator-shaped token
+- **WHEN** unified search builds its plan
+- **THEN** it preserves the normalized complete query, raw terms, and expanded components
+- **AND** contiguous full-query matches outrank all-raw-term, individual-raw-term, and expanded-only matches
+
+#### Scenario: Declaration occurrence is suppressed but body matches remain
+
+- **GIVEN** a returned symbol whose declared name matches the query
+- **AND** the same file also contains the query in a call, string, comment, or function body
+- **WHEN** file occurrences are grouped
+- **THEN** only the occurrence overlapping that symbol's declared-name `selectionRange` is suppressed
+- **AND** occurrences elsewhere in the complete construct range remain in the file result
+
+#### Scenario: A fully represented file result disappears
+
+- **GIVEN** every matching occurrence in a file is a returned symbol declaration for the same query
+- **WHEN** cross-category suppression runs
+- **THEN** the file is omitted
+- **AND** its suppressed hits do not consume the file-category limit
+
+#### Scenario: Symbol omitted by the limit does not suppress its file occurrence
+
+- **GIVEN** more symbol groups match than the requested symbol-category limit
+- **AND** a declaration occurrence belongs only to a symbol group omitted by that limit
+- **WHEN** cross-category suppression runs
+- **THEN** the omitted symbol group does not suppress the occurrence
+- **AND** the matching source file remains eligible for the file-category result
+
+#### Scenario: Source matching uses indexed content only
+
+- **WHEN** unified source search verifies and groups exact occurrences
+- **THEN** it uses persisted FileNode content and Store candidates
+- **AND** it does not read live files or scan the repository with a delivery-layer tool
+
+#### Scenario: Code Graph owns all cross-category semantics
+
+- **WHEN** unified search executes through the provider
+- **THEN** Code Graph expands, merges, suppresses, ranks, groups, and applies final limits
+- **AND** the CLI performs none of those operations
+
+#### Scenario: General matches are ranked before the per-file cap
+
+- **GIVEN** one file has more than ten early expanded-token occurrences and a later full-query occurrence after symbol suppression
+- **WHEN** a general or wildcard-path search runs
+- **THEN** the retained matches place the full-query occurrence before raw-token and expanded-token occurrences
+- **AND** source range orders matches within each relevance tier
+- **AND** `totalMatches` and `omittedMatches` describe the complete visible set before capping
+
+#### Scenario: Later candidate page can win the final file limit
+
+- **GIVEN** an early backend page fills the requested file limit with expanded-token-only matches
+- **AND** a later page contains a full-query or all-raw-terms file match
+- **WHEN** Code Graph produces final file results
+- **THEN** it evaluates all required candidate pages before limiting
+- **AND** the later stronger match displaces a weaker early candidate
+
+#### Scenario: Exact single-file matches remain exhaustive source inspection
+
+- **GIVEN** one exact file selector resolves to a file with more than ten visible occurrences across several match kinds
+- **WHEN** source-content search runs
+- **THEN** every visible occurrence is returned
+- **AND** the matches are ordered by source range rather than relevance tier
+
+### Requirement: Error cases
+
+#### Scenario: Provider cannot be opened exits with code 3
+
+- **WHEN** the provider fails to open
+- **THEN** the command exits with code 3
+
+#### Scenario: Provider busy or stale exits with code 3
+
+- **WHEN** the provider reports `GRAPH_BUSY` or `GRAPH_PROVIDER_STALE` while serving the search request
+- **THEN** the command exits with code 3 through the standard infrastructure error path
+
+### Requirement: Output format
+
+#### Scenario: Text output groups by category
+
+- **WHEN** results include both symbols and specs in text mode
+- **THEN** symbols are listed under a category header
+- **AND** specs are listed under a category header
+- **AND** each result renders identity separately from snippet content
+
+#### Scenario: Text output omits snippet blocks by default
+
+- **WHEN** `specd graph search "hook"` is run in text mode without `--snippet`
+- **THEN** each visible result remains a compact identity block
+- **AND** no snippet block is rendered
+- **AND** location metadata remains visible for each result
+
+#### Scenario: Text output renders snippets when requested
+
+- **WHEN** `specd graph search "hook" --snippet` is run in text mode
+- **THEN** visible results may include snippet blocks
+- **AND** the location metadata still appears alongside the result identity
+
+#### Scenario: Category headers show explicit limits in text mode
+
+- **WHEN** `specd graph search "hook" --limit 5` is run in text mode
+- **THEN** the `Symbols` header matches `Symbols (N shown, limit 5):`
+- **AND** the `Specs` header matches `Specs (M shown, limit 5):`
+
+#### Scenario: JSON output includes workspace and scores but excludes full content
+
+- **WHEN** `specd graph search "hook" --format json` is run
+- **THEN** output is `{"symbols":[...],"specs":[...],"documents":[...]}`
+- **AND** each entry includes a `workspace` field and a `score` field
+- **AND** each entry includes `startLine` and `endLine` fields
+- **AND** no entry includes a `snippet` field unless `--snippet` was passed
+- **AND** spec entries include `specId`, `path`, `title`, `description` but NOT `content`
+- **AND** document entries include `path`, `projectRelativePath` but NOT `content`
+- **AND** document entries do NOT include `configRelativePath`
+- **AND** file entries include `path`, `projectRelativePath` but NOT `configRelativePath`
+- **AND** symbol entries include `projectRelativePath` on declarations, hits, and logical targets
+
+#### Scenario: JSON output includes snippet only when requested
+
+- **WHEN** `specd graph search "hook" --format json --snippet` is run
+- **THEN** visible result entries include a `snippet` field
+- **AND** the entries still include `startLine` and `endLine`
+
+#### Scenario: Toon output omits snippet unless requested
+
+- **WHEN** `specd graph search "hook" --format toon` is run without `--snippet`
+- **THEN** visible result entries omit the `snippet` field
+- **AND** the entries still include `startLine` and `endLine`
+
+#### Scenario: Toon output includes snippet when requested
+
+- **WHEN** `specd graph search "hook" --format toon --snippet` is run
+- **THEN** visible result entries include a `snippet` field
+- **AND** the entries still include `startLine` and `endLine`
+
+#### Scenario: JSON with --spec-content includes full spec content
+
+- **WHEN** `specd graph search "hook" --format json --spec-content` is run
+- **THEN** spec entries include a `content` field with the full spec text
+- **AND** spec entries omit the `snippet` field unless `--snippet` is also passed
+
+#### Scenario: --spec-content with text format fails
+
+- **WHEN** `specd graph search "hook" --spec-content` is run (text format)
+- **THEN** the command exits with code 1
+- **AND** an error message explains that `--spec-content` requires `--format json` or `--format toon`
+
+#### Scenario: Text output shows workspace in brackets
+
+- **WHEN** results are displayed in text mode
+- **THEN** each result shows `[workspace]` before the identity
+
+#### Scenario: Text output groups document results separately
+
+- **GIVEN** document search returns one or more matching documents
+- **WHEN** `specd graph search "Change"` is run in text mode
+- **THEN** stdout contains a `Documents (` section
+- **AND** each document result shows the owning workspace and match location metadata without requiring a snippet block
+
+#### Scenario: Structured output includes documents array
+
+- **GIVEN** document search returns one or more matching documents
+- **WHEN** `specd graph search "Change" --format json` is run
+- **THEN** stdout is valid JSON containing `symbols`, `specs`, and `documents`
+
+#### Scenario: Text-mode symbol snippet uses normalized indentation
+
+- **GIVEN** a symbol preview is cut from indented source code
+- **WHEN** the result is rendered in text mode with `--snippet`
+- **THEN** tabs in the snippet are expanded to spaces using tab width 2 before indentation normalization
+- **AND** the smallest common leading indentation across non-blank lines is removed
+- **AND** the rendered snippet preserves the relative indentation of the code
+
+#### Scenario: Text-mode snippet block uses line range header and custom markers
+
+- **WHEN** any symbol, spec, or document preview is rendered in text mode with `--snippet`
+- **THEN** the snippet is preceded by a header matching `snippet @ L<start>-L<end>:`
+- **AND** the snippet is wrapped in `>>>` and `<<<` markers
+- **AND** no triple-backtick fences are used for the block
+
+#### Scenario: Text-mode snippet sanitizes terminal control sequences
+
+- **GIVEN** a matched snippet source contains ANSI escape sequences or other non-printable terminal control characters
+- **WHEN** `specd graph search` renders that preview in text mode with `--snippet`
+- **THEN** the rendered snippet does not emit those control sequences literally
+- **AND** the remaining visible text stays readable
+
+#### Scenario: Exact identity hit does not require raw boosted score as primary cue
+
+- **GIVEN** a result is ranked first because of an exact identity boost
+- **WHEN** the result is rendered in text mode
+- **THEN** text rendering does not rely on the raw boosted score magnitude as the primary readability cue for that result
+
+#### Scenario: File result groups precise occurrences
+
+- **GIVEN** one indexed file has complete-query, raw-token, and expanded-token matches
+- **WHEN** it is emitted in text, JSON, or TOON
+- **THEN** the file appears once with ordered exact match ranges
+- **AND** every match exposes `matchKind`, matched text, and `sourceToken`
+
+#### Scenario: Match and snippet ranges remain distinct
+
+- **WHEN** `--snippet` is enabled for a file or symbol result
+- **THEN** exact match, symbol construct, symbol selection, and preview ranges retain their separate meanings
+- **AND** omitting `--snippet` removes preview content without removing exact ranges
+
+#### Scenario: Structured category order includes files
+
+- **WHEN** JSON or TOON output contains all categories
+- **THEN** it is grouped deterministically as `symbols`, `files`, `specs`, and `documents`
+
+#### Scenario: Structured symbol output retains matched bindings
+
+- **GIVEN** a public alias directly causes one logical-symbol match
+- **WHEN** JSON or TOON output is rendered
+- **THEN** the symbol group includes both `publicBindings` and `matchedPublicBindings`
+- **AND** a machine consumer can identify the exact public route that caused the match
+
+#### Scenario: Text favors declaration and matched export
+
+- **GIVEN** a query matches a barrel export whose target is declared in another file
+- **WHEN** text output is rendered
+- **THEN** it prints the project-relative matched-export path and exported name followed by the declaration location
+- **AND** it does not print the serialized canonical id or enumerate unrelated bindings by default
+
+#### Scenario: Omitted file matches are summarized
+
+- **GIVEN** a general file result has more visible occurrences than its per-file cap
+- **WHEN** text, JSON, and TOON are rendered
+- **THEN** text reports `N more matches in this file`
+- **AND** structured output preserves retained, total, and omitted counts
+
+#### Scenario: Structured file output retains truncation counts
+
+- **GIVEN** one source file has more than ten visible matches
+- **WHEN** JSON or TOON output is rendered
+- **THEN** its file result includes `totalMatches` and `omittedMatches` alongside retained `matches`
+
+#### Scenario: Omission notice displayed in text mode when search prunes non-admitted files
+
+- **GIVEN** a search query where 8 test files matched but were omitted by default
+- **WHEN** `specd graph search "helper"` is run in text mode
+- **THEN** stdout includes `Excluded from results: 8 test files`
+
+#### Scenario: Search JSON output includes omittedCounts
+
+- **WHEN** `specd graph search "helper" --format json` is run
+- **THEN** stdout JSON includes `omittedCounts: { tests: number, ignored: number }`
+
+### Requirement: Command signature (filters)
+
+#### Scenario: Filter by multiple symbol kinds
+
+- **WHEN** `specd graph search "transition" --kind class,method` is run
+- **THEN** only symbols with kind `class` or `method` are returned
+- **AND** symbols of other kinds are excluded
+
+#### Scenario: Filter by file path wildcard
+
+- **WHEN** `specd graph search "create" --file "*/composition/*"` is run
+- **THEN** only symbols in files matching the pattern are returned
+
+#### Scenario: Filter by workspace
+
+- **WHEN** `specd graph search "kernel" --workspace core` is run
+- **THEN** only symbols from workspace `core` are returned
+- **AND** only specs from workspace `core` are returned
+
+#### Scenario: Filter by category
+
+- **GIVEN** symbols in source, test, and ignored files
+- **WHEN** `specd graph search "helper" --category test` is run
+- **THEN** only results from `test` category files are returned
+
+#### Scenario: Filter by comma-separated categories
+
+- **GIVEN** symbols in source, test, and ignored files
+- **WHEN** `specd graph search "helper" --category "source,test"` is run
+- **THEN** results from both `source` and `test` category files are returned
+- **AND** results from `ignored` category files are excluded
+
+#### Scenario: Include tests alongside source
+
+- **GIVEN** symbols in source and test files
+- **WHEN** `specd graph search "helper" --include-tests` is run
+- **THEN** results from both `source` and `test` categories are returned
+
+### Requirement: Reference-aware symbol results
+
+#### Scenario: Search groups target without losing aliases
+
+- **GIVEN** one logical symbol has multiple declarations and public bindings
+- **WHEN** searched by owner-qualified reference or alias
+- **THEN** one target group exposes every declaration, binding, directly matched binding, space, and form in deterministic order
+- **AND** existing `--kind` semantics remain unchanged
+
+### Requirement: Semantic-first candidate lanes
+
+#### Scenario: Exact logical identity outranks local textual names
+
+- **GIVEN** a logical class `Change` and CLI/test variables or helper functions named `change`
+- **WHEN** an unfiltered search for `Change` runs
+- **THEN** the exact logical declaration ranks first
+- **AND** `--kind variable` still exposes the local values
+
+#### Scenario: Logical-name equality is not canonical-identity equality
+
+- **GIVEN** a logical target is named `run` and an exact public binding also exports `run`
+- **WHEN** symbol search receives the ordinary text `run` rather than the target's canonical id
+- **THEN** the public binding receives the exact-public-binding tier
+- **AND** the logical target is not labeled exact-logical-identity solely because its name equals the query
+
+#### Scenario: Canonical identity returns a non-exported target without text hits
+
+- **GIVEN** a non-exported logical target has declarations but no public binding or backend text hit for its rendered canonical ID
+- **WHEN** symbol search receives that exact canonical ID
+- **THEN** the target is included directly with its declarations
+- **AND** it receives the exact-logical-identity tier
+
+#### Scenario: Prefix discovery remains visibly partial
+
+- **GIVEN** `ValidateArtifacts` exists and `ValidateArtifact` does not
+- **WHEN** symbol search receives `ValidateArtifact`
+- **THEN** `ValidateArtifacts` MAY be returned after exact candidates as a prefix match
+- **AND** its structured tier does not claim an exact match
+
+#### Scenario: Semantic and textual lanes are limited after merge
+
+- **GIVEN** semantic and backend text lanes return overlapping logical symbols
+- **WHEN** the requested category limit is applied
+- **THEN** duplicates are grouped before limiting
+- **AND** stable `matchTier` and `matchReasons` explain the deterministic order
+
+#### Scenario: Exact local tier remains reachable after logical components
+
+- **GIVEN** one case-exact local symbol has no logical target
+- **AND** another logical target matches only through a structural identity component
+- **WHEN** both semantic lanes are classified and ordered
+- **THEN** the logical component uses `logical-component`
+- **AND** the local symbol uses `exact-local-symbol` rather than a declaration tier
+
+#### Scenario: Ordinary text does not extract a qualified token
+
+- **WHEN** symbol search receives `execute`
+- **THEN** no qualified-name lookup runs
+- **AND** the full query still uses the existing declaration, public-binding, and lexical tiers
+- **AND** full-text rank is not treated as proof of an owner-qualified member
+
+#### Scenario: Qualified text is an exact hit and the full query is still searched
+
+- **GIVEN** `qualified_name` `EditChange.execute` exists and no file is supplied
+- **WHEN** symbol search receives `EditChange.execute`
+- **THEN** that member is an exact hit ahead of lexical relatives
+- **AND** the original query is still searched, including full-text search
+- **AND** the CLI did not parse the delimiter itself
+
+#### Scenario: Extra words do not drop the qualified token or the rest of the query
+
+- **GIVEN** `qualified_name` `GetStatus.execute` exists
+- **WHEN** symbol search receives `GetStatus.execute otra cosa`
+- **THEN** that member is an exact hit
+- **AND** the full original query is still searched
+- **AND** no token is removed from that search
+
+#### Scenario: Several equal qualified names are all exact hits
+
+- **GIVEN** two logical symbols store `Owner.execute`
+- **WHEN** symbol search receives `Owner.execute`
+- **THEN** both are exact hits
+- **AND** the full-query results are still present
+
+#### Scenario: A missing qualified token leaves the normal search
+
+- **GIVEN** no logical symbol stores `EditChange.missing`
+- **WHEN** symbol search receives `EditChange.missing`
+- **THEN** there is no exact qualified hit
+- **AND** the normal full-query search result remains
+
+#### Scenario: Filters still apply after the exact lookup
+
+- **GIVEN** `EditChange.execute` resolves to a method
+- **WHEN** symbol search receives that text with `--kind variable`
+- **THEN** the method is excluded by the kind filter
+
+#### Scenario: PHP spelling is the same exact lookup
+
+- **GIVEN** `qualified_name` is `ArchiveChange.execute` and no language or file is supplied
+- **WHEN** symbol search receives `ArchiveChange::execute`
+- **THEN** that member is an exact hit
+- **AND** the full query is still searched
+- **AND** the CLI does not treat `::` as its own syntax
+
+### Requirement: Declaration text in search output
+
+#### Scenario: CLI graph search surfaces declarationText across text, json, and toon formats
+
+- **GIVEN** a symbol hit from `runGraphSearch` carrying `declarationText`
+- **WHEN** `specd graph search` runs with `--format text`, `--format json`, and `--format toon`
+- **THEN** each format displays or serializes the flat `declarationText` field
+- **AND** no other internal contract fields appear in the serialized output
+

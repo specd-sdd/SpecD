@@ -369,4 +369,84 @@ describe('runGraphSearch', () => {
     expect(result.specs[0]!.snippet).toBe('# Auth Spec\nRequirement')
     expect(result.documents[0]!.snippet).toBe('# Overview\nAuth is core.')
   })
+
+  describe('symbol contracts', () => {
+    const LEAKED_CONTRACT_FIELDS = [
+      'returnTypeText',
+      'returnTypeSupplement',
+      'throwsText',
+      'throwsSupplement',
+      'returnPrincipalLogicalId',
+      'returnPrincipalRequiresUnwrap',
+    ] as const
+
+    it('exposes flat declarationText without leaking other contract fields', async () => {
+      const rawWithContracts = {
+        ...mockRawSearchResult,
+        symbols: [
+          {
+            ...mockRawSearchResult.symbols[0]!,
+            hits: [
+              {
+                symbol: {
+                  id: 'sym1',
+                  name: 'Auth',
+                  kind: 'class',
+                  filePath: 'core:src/auth.ts',
+                  projectRelativePath: 'packages/core/src/auth.ts',
+                  line: 10,
+                  column: 5,
+                  endLine: 20,
+                  endColumn: 1,
+                  selectionRange: {
+                    startLine: 10,
+                    startColumn: 5,
+                    endLine: 10,
+                    endColumn: 9,
+                  },
+                  comment: 'Authenticate the current user.',
+                  declarationText: 'class Auth',
+                  returnTypeText: 'Auth',
+                  returnTypeSupplement: 'Auth instance',
+                  throwsText: 'AuthError',
+                  throwsSupplement: 'AuthError',
+                  returnPrincipalLogicalId: 'logical:Auth',
+                  returnPrincipalRequiresUnwrap: false,
+                },
+                score: 100,
+                startLine: 10,
+                endLine: 20,
+              },
+            ],
+          },
+        ],
+      }
+
+      const mockProvider = {
+        search: vi.fn().mockResolvedValue(rawWithContracts),
+        open: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as CodeGraphProvider
+
+      const ctx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => mockProvider,
+      }
+
+      const result = await runGraphSearch(ctx, { query: 'auth', provider: mockProvider })
+      const projected = result.symbols[0]!.hits[0]!.symbol
+
+      expect(projected.declarationText).toBe('class Auth')
+      expect(projected.comment).toBe('Authenticate the current user.')
+      for (const field of LEAKED_CONTRACT_FIELDS) {
+        expect(projected).not.toHaveProperty(field)
+      }
+    })
+  })
 })

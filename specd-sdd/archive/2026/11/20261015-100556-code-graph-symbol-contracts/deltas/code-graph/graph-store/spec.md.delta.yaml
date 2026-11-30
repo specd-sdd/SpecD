@@ -1,0 +1,120 @@
+- op: modified
+  description: 'Include RETURNS and THROWS in getCallers/getCallees minimum relation set'
+  selector:
+    type: section
+    matches: '^Requirement: Query methods$'
+  content: |
+    `GraphStore` SHALL provide the following query methods:
+
+    - **`getFile(path: string): Promise<FileNode | undefined>`** — retrieve a file node by canonical workspace-prefixed path
+    - **`getSymbol(id: string): Promise<SymbolNode | undefined>`** — retrieve a symbol by id
+    - **`getCallers(symbolId: string): Promise<Relation[]>`** — all incoming symbol dependency relations where `target` matches. At minimum this includes `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS`.
+    - **`getCallees(symbolId: string): Promise<Relation[]>`** — all outgoing symbol dependency relations where `source` matches. At minimum this includes `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS`.
+    - **`getImporters(filePath: string): Promise<Relation[]>`** — all `IMPORTS` relations where `target` matches
+    - **`getImportees(filePath: string): Promise<Relation[]>`** — all `IMPORTS` relations where `source` matches
+    - **`getExtenders(symbolId: string): Promise<Relation[]>`** — all `EXTENDS` relations where `target` matches
+    - **`getExtendedTargets(symbolId: string): Promise<Relation[]>`** — all `EXTENDS` relations where `source` matches
+    - **`getImplementors(symbolId: string): Promise<Relation[]>`** — all `IMPLEMENTS` relations where `target` matches
+    - **`getImplementedTargets(symbolId: string): Promise<Relation[]>`** — all `IMPLEMENTS` relations where `source` matches
+    - **`getOverriders(symbolId: string): Promise<Relation[]>`** — all `OVERRIDES` relations where `target` matches
+    - **`getOverriddenTargets(symbolId: string): Promise<Relation[]>`** — all `OVERRIDES` relations where `source` matches
+    - **`getSpec(specId: string): Promise<SpecNode | undefined>`** — retrieve a spec node by id
+    - **`getSpecDependencies(specId: string): Promise<Relation[]>`** — all `DEPENDS_ON` relations where `source` matches
+    - **`getSpecDependents(specId: string): Promise<Relation[]>`** — all `DEPENDS_ON` relations where `target` matches
+    - **`getCoveredFiles(specId: string): Promise<Relation[]>`** — all `COVERS_FILE` relations where `source` matches
+    - **`getCoveringSpecsForFile(filePath: string): Promise<Relation[]>`** — all `COVERS_FILE` relations where `target` matches
+    - **`getCoveredSymbols(specId: string): Promise<Relation[]>`** — all `COVERS_SYMBOL` relations where `source` matches
+    - **`getCoveringSpecsForSymbol(symbolId: string): Promise<Relation[]>`** — all `COVERS_SYMBOL` relations where `target` matches
+    - **`findSymbols(query: SymbolQuery): Promise<SymbolNode[]>`** — search symbols by name pattern, kind, file path, or category
+
+    `SymbolQuery` is a value object with optional fields: `name` (glob or regex), `kinds` (array of `SymbolKind` for filtering by one or more kinds), `filePath` (exact match or glob), `comment` (substring match for full-text search within symbol comments), `caseSensitive` (boolean, defaults to `false` — when `false`, `name` and `comment` matching is case insensitive), and `categories` (array of `FileCategory` for filtering symbols by the category of their declaring file).
+
+    - **`findFilesByProjectRelativePath(projectRelativePath: string): Promise<FileNode[]>`** — retrieve all file nodes whose `projectRelativePath` exactly matches the given normalized project-relative path
+
+- op: modified
+  description: 'Add RETURNS and THROWS to batched symbol traversal relation support'
+  selector:
+    type: section
+    matches: '^Requirement: Batched symbol traversal reads$'
+  content: |
+    `GraphStore` SHALL expose storage-neutral batch queries for traversal:
+
+    - `getSymbolsByIds(symbolIds: readonly string[]): Promise<SymbolNode[]>`
+      retrieves every existing requested symbol.
+    - `getIncomingSymbolRelations(symbolIds: readonly string[], relationTypes: readonly RelationType[]): Promise<Relation[]>`
+      retrieves relations whose target is one of the requested symbols and whose type
+      is requested.
+    - `getOutgoingSymbolRelations(symbolIds: readonly string[], relationTypes: readonly RelationType[]): Promise<Relation[]>`
+      retrieves relations whose source is one of the requested symbols and whose type
+      is requested.
+
+    These operations MUST support `CALLS`, `CONSTRUCTS`, `USES_TYPE`,
+    `RETURNS`, `THROWS`, `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES`. Inputs SHALL be deduplicated
+    without changing observable meaning. Unknown symbol ids SHALL be omitted.
+    Results MUST be deterministic across backends: symbols ordered by requested id
+    order and relations ordered by source, type, then target. Empty symbol-id or
+    relation-type input MUST return an empty array without backend work.
+
+    A backend MUST execute each logical batch without requiring one storage call per
+    symbol or per relation type. Physical parameter chunking is permitted when it is
+    transparent to the result.
+
+- op: added
+  description: 'Add contract persistence, deterministic file symbol ordering, getIncomingSymbolDependencies, and contract-aware FTS search to GraphStore'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Single-session bulk indexing$'
+  content: |
+    ### Requirement: Symbol contract and file description persistence
+
+    All existing `GraphStore` write operations (`upsertFile`, bulk file/symbol upserts) SHALL persist `FileNode.description` and the seven optional `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) along with cleaned `SymbolNode.comment`, and SHALL NOT persist or expose `FileNode.embedding`.
+
+    All existing `GraphStore` read operations (`getFilesByPaths`, `findFilesByProjectRelativePath`, `getSymbolsByIds`, `findSymbols`, and search reads) SHALL return the persisted `description` and symbol contract fields. No new outline or detail-specific read methods SHALL be added to `GraphStore`.
+
+    When `findSymbols` is filtered by `filePath`, it SHALL return symbols in deterministic order: construct start `line` ascending, construct start `column` ascending, then `id` ascending.
+
+    `RETURNS` and `THROWS` relations SHALL be accepted with the same endpoint validation rules as `CALLS`, `CONSTRUCTS`, and `USES_TYPE` (physical symbol source → physical symbol or `public_bindings` target), driven by the shared `SYMBOL_DEPENDENCY_RELATION_TYPES` vocabulary from `code-graph:symbol-model`.
+
+- op: added
+  description: 'Replace getSymbolCallers with getIncomingSymbolDependencies for distinct-dependent hotspots'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Symbol contract and file description persistence$'
+  content: |
+    ### Requirement: Incoming symbol dependencies query
+
+    `GraphStore` SHALL replace `getSymbolCallers()` with `getIncomingSymbolDependencies()`, returning one row per incoming relation whose type belongs to `SYMBOL_DEPENDENCY_RELATION_TYPES` (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`).
+
+    Each returned row SHALL include:
+    - **`symbol`** (`SymbolNode`) — the target symbol (with its contract fields)
+    - **`dependentSymbolId`** (`string`) — the physical symbol ID of the dependent source symbol
+    - **`dependentLogicalId`** (`string | undefined`) — the nullable `LogicalSymbol.id` mapped to `dependentSymbolId`, when one exists
+    - **`dependentFilePath`** (`string`) — the workspace-prefixed file path of the dependent symbol
+
+    `GraphStore` SHALL only perform the join; risk-unit deduplication and cross-workspace aggregation SHALL remain in the domain hotspot service.
+
+- op: added
+  description: 'Include declarationText and contract supplements in symbol search while preserving semantic tiers'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Incoming symbol dependencies query$'
+  content: |
+    ### Requirement: Contract-aware symbol search
+
+    Symbol full-text search SHALL index `declarationText`, `returnTypeSupplement`, and `throwsSupplement` alongside symbol name/binding text and `comment` so queries match signatures, documented return types, and thrown error types without double-counting tokens already present in `declarationText`.
+
+    `FileNode.description` SHALL NOT be indexed in symbol FTS (file-level content search already covers file headers).
+
+    Ranking SHALL preserve primary-identity and name-match semantic tiers ahead of textual `bm25` relevance so symbols named like the query always outrank symbols that merely mention the query in a signature or supplement.

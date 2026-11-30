@@ -675,8 +675,9 @@
 
 - **GIVEN** a database persisted as schema version 15 whose `local_bindings` table lacks `start_line`
 - **WHEN** the adapter opens it
-- **THEN** open fails with `GraphSchemaIncompatibleError` and reason `SCHEMA_INCOMPATIBLE`
-- **AND** `graph index`, with or without `--force`, recreates the database and completes without a raw SQLite error
+- **THEN** open fails with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE`
+- **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+- **AND** `graph index`, with or without `--force`, recreates the database as version 17 and completes without a raw SQLite error
 
 ### Requirement: Backend-specific companion files
 
@@ -690,12 +691,12 @@
 
 ### Requirement: Reference schema upgrade
 
-#### Scenario: SQLite schema 14 rebuilds safely as 15
+#### Scenario: SQLite schema 14 rebuilds safely as 17
 
-- **GIVEN** `meta.schemaVersion` is 14 and the reference schema expects 15
+- **GIVEN** `meta.schemaVersion` is 14 and the reference schema expects 17
 - **WHEN** a normal read and then `graph index` are attempted
-- **THEN** the read rejects with `GraphSchemaIncompatibleError` and recovery reason `SCHEMA_INCOMPATIBLE` without empty recreation
-- **AND** indexing rotates the storage epoch, rebuilds fields and search indexes, and opens schema 15
+- **THEN** the read rejects with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE` without empty recreation
+- **AND** indexing rotates the storage epoch, rebuilds fields and search indexes, and opens schema 17
 - **AND** no in-place `ALTER TABLE` migration is executed
 
 #### Scenario: Version 15 persists occurrence form and project-relative paths
@@ -706,19 +707,13 @@
 - **AND** `logical_declarations` has `occurrence_form`
 - **AND** `logical_symbols` has `member_kind`, `member_dispatch`, `member_accessor`, `native_kind`, and indexed `qualified_name`
 
-#### Scenario: Version 15 opens without rebuild
-
-- **GIVEN** `meta.schemaVersion` is already 15
-- **WHEN** the store opens for a read
-- **THEN** it does not throw `GraphSchemaIncompatibleError`
-- **AND** it does not recreate the database
-
 #### Scenario: Unsupported schema versions are incompatible
 
-- **GIVEN** `meta.schemaVersion` is older than 14 or newer than 15
+- **GIVEN** `meta.schemaVersion` is any value other than 17
 - **WHEN** the store opens
-- **THEN** the error is `GraphSchemaIncompatibleError`
-- **AND** no rows are read beside schema 15 rows
+- **THEN** the public error is `GraphStorageRecoveryRequiredError` with recovery reason `SCHEMA_INCOMPATIBLE`
+- **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+- **AND** no rows are read from the incompatible store
 - **AND** no `ALTER TABLE` is executed
 
 #### Scenario: Qualified spelling is an equality column
@@ -777,4 +772,21 @@
 - **WHEN** the public store is opened for an ordinary read
 - **THEN** it fails with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE`
 - **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
-- **AND** `graph index` recreates derived storage as version 16 and rotates `storage.epoch`
+- **AND** `graph index` recreates derived storage as version 17 and rotates `storage.epoch`
+
+### Requirement: Symbol contract schema v17 and weighted FTS
+
+#### Scenario: Schema v17 persists contract columns without files.embedding and rejects v16 stores
+
+- **GIVEN** a freshly opened `SQLiteGraphStore`
+- **WHEN** the SQLite schema is inspected
+- **THEN** `SQLITE_SCHEMA_VERSION` is `17`
+- **AND** `files` contains `description` and does NOT contain `embedding`
+- **AND** `symbols` contains all seven contract columns
+- **AND** opening a schema v16 database surfaces `GRAPH_STORAGE_RECOVERY_REQUIRED`
+
+#### Scenario: Weighted symbol FTS ranks declaration matches above supplement-only matches
+
+- **GIVEN** one symbol mentioning `"ArchiveError"` in `declarationText` and another mentioning `"ArchiveError"` only in `throwsSupplement`
+- **WHEN** `searchSymbols` executes a textual FTS query for `"ArchiveError"`
+- **THEN** both symbols match and the `declarationText` match scores higher than the supplement-only match

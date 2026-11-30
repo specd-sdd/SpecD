@@ -1,0 +1,63 @@
+- op: modified
+  description: 'JSDoc comment scenario expects cleaned text without delimiters'
+  selector:
+    type: section
+    matches: '^Scenario: Comment extracted from JSDoc$'
+  content: |
+    - **GIVEN** a TypeScript file with `/** Computes the hash. */` immediately before `function computeHash()`
+    - **WHEN** the symbol is extracted
+    - **THEN** `comment` is `'Computes the hash.'`
+
+- op: added
+  description: 'Add FileNode description and embedding removal scenario'
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: File node$'
+  content: |
+    #### Scenario: FileNode carries optional description without embedding
+
+    - **GIVEN** a `FileNode` created with `description: "Domain model"`
+    - **WHEN** the file node is inspected and compared against another `FileNode` with the same `path` and a different `description`
+    - **THEN** equality still holds based solely on `path`
+    - **AND** `FileNode` exposes no `embedding` property
+
+- op: added
+  description: 'Add SymbolNode contract fields and supplement no-duplication scenario'
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: Symbol node$'
+  content: |
+    #### Scenario: SymbolNode stores optional contract fields and cleaned comment
+
+    - **GIVEN** a `SymbolNode` with `declarationText`, `returnTypeText`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`, and cleaned `comment`
+    - **WHEN** `returnTypeText` is already present in `declarationText`
+    - **THEN** `returnTypeSupplement` is `undefined` while `throwsSupplement` carries only thrown types not shown in `declarationText`
+
+- op: added
+  description: 'Add shared relation sets scenario including RETURNS and THROWS'
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: Relation types$'
+  content: |
+    #### Scenario: Shared relation sets include RETURNS and THROWS
+
+    - **WHEN** `SYMBOL_DEPENDENCY_RELATION_TYPES` and `SYMBOL_TRAVERSAL_RELATION_TYPES` are inspected
+    - **THEN** `SYMBOL_DEPENDENCY_RELATION_TYPES` contains exactly `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, and `THROWS`
+    - **AND** `SYMBOL_TRAVERSAL_RELATION_TYPES` contains those five plus `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES`
+
+- op: added
+  description: 'Add RETURNS replacing USES_TYPE and THROWS replacing CONSTRUCTS scenario'
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: Scoped binding relation output$'
+  content: |
+    #### Scenario: Return position emits RETURNS and direct throw construction emits THROWS without duplicates
+
+    - **GIVEN** a resolved return-position type reference to `Change` and a resolved direct throw operand `new InvalidChangeError()`
+    - **WHEN** scoped binding and call resolution emits relations
+    - **THEN** a `RETURNS` relation (and no `USES_TYPE` relation for that return position) is emitted to `Change`
+    - **AND** a `THROWS` relation (and no `CONSTRUCTS` relation for that throw operand) is emitted to `InvalidChangeError`

@@ -1,0 +1,64 @@
+- op: added
+  description: 'Add language-agnostic file description and comment cleaning contract to LanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Bounded per-file structural analysis$'
+  content: |
+    ### Requirement: File description and comment cleaning
+
+    Language adapters SHALL be the sole producers of `FileNode.description` and cleaned `SymbolNode.comment` text from the parse tree without regex re-scanning of parser-visible syntax.
+
+    File description extraction SHALL follow this language-agnostic precedence rule:
+    1. Language-defined module documentation wins when the language has one (e.g. Python module docstring, Go package comment).
+    2. Otherwise, a header documentation block explicitly tagged with `@fileoverview`, `@file`, `@module`, or `@package` SHALL be extracted as the description even when the block also contains license lines; only the tagged description text SHALL be retained and license lines SHALL be excluded.
+    3. An untagged header block containing license markers (`SPDX-License-Identifier`, a line starting with `Copyright`, `All rights reserved`, or `Licensed under`) SHALL be skipped and the next header block considered.
+    4. An untagged, license-free header block not attached to the first declaration (separated by at least one blank line) SHALL be extracted as the description.
+    5. A doc comment directly preceding the first declaration belongs to that declaration and MUST NOT be used as `FileNode.description`.
+    6. Otherwise `FileNode.description` SHALL be `undefined`.
+
+    Adapters SHALL strip comment delimiters column-aware when producing `SymbolNode.comment` and `FileNode.description`: single-line markers (`//`, `#`) plus at most one following space; Python docstrings dedented without quotes; block comments lose `/*`, `/**`, `*/`, and a leading `*` column only when every non-empty interior line has it, preserving inner formatting such as markdown bullet lists.
+
+- op: added
+  description: 'Add language-agnostic symbol contract extraction contract to LanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: File description and comment cleaning$'
+  content: |
+    ### Requirement: Symbol contract extraction
+
+    Language adapters SHALL be the sole producers of per-declaration contract text (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`) and shape-member declarations from the parse tree, using only sources within the declaration's own file.
+
+    - **`declarationText`** SHALL be the normalized declaration header in the language's native syntax (whitespace and newlines collapsed to single spaces, no body, no trailing delimiter, no annotations/decorators, no initializer values for variables or properties). Adapters MUST NOT rewrite headers into a synthetic cross-language grammar.
+    - **`returnTypeText`** SHALL capture the complete return type from the highest-precedence source in the declaration's own file (`declaration header > annotation > documentation`). When the declaration header carries a return type, lower-precedence sources SHALL be ignored.
+    - **`returnTypeSupplement`** SHALL equal `returnTypeText` if and only if the declaration header does not already show it; otherwise `undefined`.
+    - **`throwsText`** SHALL list exceptional error types the symbol can raise from its own declaration or body (header throws clause, own-body `throw`/`raise`, annotations, documentation), joined with `", "` in canonical order (`header clause > own-body first appearance > annotations > documentation`) and deduplicated by adapter-normalized type name. Errors-as-values belong to `returnTypeText`, never `throwsText`.
+    - **`throwsSupplement`** SHALL contain the subset of `throwsText` not already shown in `declarationText`, preserving canonical order, or `undefined` when empty.
+    - **Shape members**: adapters SHALL emit properties/fields of classes, interfaces, structs, type aliases, and enums as `SymbolKind.Property`, and interface and abstract method signatures as `SymbolKind.Method` with `DeclarationOccurrenceForm.Signature`, all with `parentId` set to their container.
+
+- op: added
+  description: 'Add return principal, throw facts, and call-initialized binding facts to LanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Symbol contract extraction$'
+  content: |
+    ### Requirement: Return principal, throw, and call-initialized binding facts
+
+    Language adapters SHALL emit language-neutral facts through the common `FileAnalysisDraft` contract so the indexer and resolver never branch on language or inspect source text:
+
+    - **Return-position type references**: adapters SHALL emit `BindingSourceKind.ReturnType` (or equivalent shared return-position facts) for return-position type references so the shared resolution pipeline emits `RETURNS` rather than `USES_TYPE`.
+    - **Principal return-type reference**: for each declaration with a declared or documented return type, the adapter SHALL emit the unwrapped principal type reference (stripping language wrappers such as `Promise`/`Future`/`Task`, nullable unions, or selecting the language's primary success result) together with `requiresUnwrap: boolean` (`true` only when callers must apply an explicit unwrap operator such as `await` or `?`; `false` for nullable unions). When the return type is absent, void, built-in/primitive, or a language top type (`any`, `unknown`, `mixed`, `interface{}`), the adapter SHALL omit the principal reference.
+    - **Throw facts**: adapters SHALL emit throw-type reference facts for every source contributing to `throwsText` (header clause, own-body `throw`/`raise` construction or bare type reference, annotations, documentation) and mark direct throw-operand constructions or factory calls so the shared resolver emits `THROWS` (replacing `CONSTRUCTS` for direct throw constructions) without ad-hoc per-adapter relation creation. Rethrown `catch` variables SHALL NOT emit throw facts.
+    - **Call-initialized binding facts**: adapters SHALL emit a call-initialized binding fact for a local binding if and only if it has a single call initializer and is never reassigned within its scope, excluding destructuring and tuple unpacking (except language-defined primary result bindings such as Go's `x, err := f()`).
+    - **Call-site unwrap flag**: adapters SHALL record `unwrappedAtCallSite: boolean` on call facts when the call site applies the language's explicit unwrap operator.

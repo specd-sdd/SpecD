@@ -4,11 +4,14 @@ import {
   type HotspotOptions,
   type RiskLevel,
   type SymbolKind,
-  type SymbolNode,
 } from '@specd/code-graph'
 import { type SdkHostContext } from '../composition/host-context.js'
 import { withOpenGraphProvider } from '../composition/with-open-graph-provider.js'
 import { splitWorkspaceIdentity, toProjectRelativePath } from './project-relative-path.js'
+import {
+  projectGraphSymbolSummary,
+  type GraphSymbolSummary,
+} from './_shared/graph-symbol-summary.js'
 
 /**
  * Input options for {@link runGraphHotspots}.
@@ -48,7 +51,7 @@ export interface RunGraphHotspotsInput {
  * A hotspot entry with unified project-relative path.
  */
 export interface ProjectedHotspotEntry {
-  readonly symbol: SymbolNode
+  readonly symbol: GraphSymbolSummary
   readonly score: number
   readonly directCallers: number
   readonly crossWorkspaceCallers: number
@@ -105,17 +108,20 @@ export async function runGraphHotspots(
 
     const raw = await provider.getHotspots(options)
 
-    const entries: ProjectedHotspotEntry[] = raw.entries.map((e) => ({
-      symbol: e.symbol,
-      score: e.score,
-      directCallers: e.directCallers,
-      crossWorkspaceCallers: e.crossWorkspaceCallers,
-      fileImporters: e.fileImporters,
-      riskLevel: e.riskLevel,
-      workspace: splitWorkspaceIdentity(e.symbol.filePath)?.workspace ?? '',
-      projectRelativePath:
-        e.symbol.projectRelativePath || toProjectRelativePath(config, e.symbol.filePath),
-    }))
+    const entries: ProjectedHotspotEntry[] = raw.entries.map((e) => {
+      const projectRelativePath =
+        e.symbol.projectRelativePath || toProjectRelativePath(config, e.symbol.filePath)
+      return {
+        symbol: projectGraphSymbolSummary(e.symbol, projectRelativePath),
+        score: e.score,
+        directCallers: e.directCallers,
+        crossWorkspaceCallers: e.crossWorkspaceCallers,
+        fileImporters: e.fileImporters,
+        riskLevel: e.riskLevel,
+        workspace: splitWorkspaceIdentity(e.symbol.filePath)?.workspace ?? '',
+        projectRelativePath,
+      }
+    })
 
     return {
       totalSymbols: raw.totalSymbols,

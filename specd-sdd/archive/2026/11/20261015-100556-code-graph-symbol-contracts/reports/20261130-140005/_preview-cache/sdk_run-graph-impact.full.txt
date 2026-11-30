@@ -1,0 +1,209 @@
+--- spec.md ---
+# SDK Run Graph Impact
+
+## Purpose
+
+Provides a host-agnostic SDK orchestration function `runGraphImpact` that performs file, symbol, and spec impact analysis across the code graph and projects all target and affected paths onto `projectRelativePath`. Hosts (CLI, MCP, IDE plugins) consume this orchestrator directly.
+
+## Requirements
+
+### Requirement: runGraphImpact orchestration
+
+`runGraphImpact(ctx: SdkHostContext, input: RunGraphImpactInput): Promise<RunGraphImpactResult>` SHALL:
+
+1. Accept target selectors across all four supported target types:
+   - `files`: one or more file selectors (`workspace:path`, config-relative, or absolute).
+   - `symbol`: symbol identifier or qualified name.
+   - `spec`: specification identifier (`workspace:capability-path`).
+   - `export` and `from` (or `surface`): public export route name and surface file.
+2. Accept traversal direction (`upstream`, `downstream`, `both`, `dependents`, `dependencies`) and `depth` (positive integer, defaulting to 3).
+3. Accept provider-side filter constraints `filter: ImpactResultFilter` covering `types`, `kinds`, `workspaces`, `excludeWorkspaces`, `categories`, `includeTests`, and `includeIgnored`.
+4. When `input.provider` is omitted, open a transient provider using `withOpenGraphProvider(ctx, ...)`. When provided, execute on the supplied open provider directly.
+5. For file targets: resolve selectors using `provider.resolveFileSelector` and execute `provider.analyzeFileImpact` (or `provider.analyzeFilesImpact` for multiple files).
+6. For spec targets: validate spec existence using `provider.getSpec` and execute `provider.analyzeSpecImpact`.
+7. For public export targets: resolve public surface and binding using `provider.resolveSymbolReference` and `provider.getExactPublicBinding`, and execute `provider.analyzePublicBindingImpact`.
+8. Forward traversal direction, depth, and `filter` options to the corresponding provider method.
+9. Project all target and affected file/symbol locations to `projectRelativePath` using project and workspace configuration alone (`ctx.kernel.project.getConfig.execute()`):
+   - Single-file impact: target exposes `canonicalPath` and `projectRelativePath`.
+   - Multi-file impact: targets expose `targets` (canonical) and `projectRelativeTargets`.
+   - Symbol impact: target symbol location exposes `projectRelativePath`.
+   - Public export impact: public surface exposes `projectRelativeSurface`.
+   - Affected files: list paths formatted as `projectRelativePath`.
+   - Affected symbols: reference locations projected to `projectRelativePath`.
+10. Return `RunGraphImpactResult` containing aggregate metrics (`riskLevel`, `directDepsCount`, `indirectDepsCount`, `transitiveDepsCount`, `affectedFilesCount`, `omittedCounts`).
+
+6) For symbol targets: resolve the selector through the provider and execute the typed discriminated `provider.analyzeResolvedSymbolImpact` operation, as required by "Resolution-preserving symbol impact orchestration".
+
+### Requirement: Resolution-preserving symbol impact orchestration
+
+For a symbol target, `runGraphImpact` SHALL preserve the discriminated provider resolution through impact execution. A logical-target resolution MUST be passed to the provider impact operation with its canonical logical symbol, complete declaration set, and ordered resolution evidence. The SDK MUST NOT load one declaration and invoke impact using only that declaration's physical ID. It MUST NOT retain a compatibility branch that selects `declarations[0]` or calls a physical-only provider method for a logical target; provider implementations used by this API SHALL implement the typed discriminated operation.
+
+Deprecated legacy summary fields such as `symbol` and `impact.target` MAY remain in `RunGraphImpactResult` only as display projections derived from the typed result after traversal. They MUST NOT select, widen, or narrow what is traversed. For a logical target, `impact.target` SHALL carry the canonical logical identity, not a physical declaration ID, and a human-readable name SHALL come from the canonical logical symbol rather than from parsing a physical ID.
+
+An exact-declaration selector SHALL retain physical impact semantics. A public export selector SHALL continue to retain the exact binding route separately from canonical-target impact. Ambiguous or unresolved results MUST NOT start traversal.
+
+`RunGraphImpactResult` SHALL expose the resolved target kind, canonical logical identity when present, contributing declaration locations, physical dependency evidence, logical affected targets, declaration-only affected evidence, and covering specs. Aggregate count and risk fields MUST document whether they count unique logical targets or physical occurrences.
+
+Path projection SHALL project every retained declaration and evidence location to `projectRelativePath` without additional graph reads. This includes locations nested under `resolvedTarget`, resolution evidence, declaration sets, affected logical targets, declaration-only evidence, public-binding surfaces, and covering-spec evidence. No nested location returned by the public result MAY expose only a canonical workspace path when a project-relative projection is part of the result contract.
+
+### Requirement: Elimination of displayPath and displayTargets
+
+`RunGraphImpactResult` SHALL expose `projectRelativePath` and `projectRelativeTargets`, and SHALL NOT expose `displayPath` or `displayTargets`.
+
+### Requirement: Pure path projection
+
+Path projection SHALL NOT perform graph store reads or availability validation, deriving project-relative paths exclusively from project configuration.
+
+### Requirement: No presenter formatting
+
+`runGraphImpact` SHALL return pure structured data. Terminal text blocks, trees, depth annotations, and ANSI formatting remain in host presenters.
+
+### Requirement: Explicit stable symbol summary
+
+`runGraphImpact` SHALL project all symbol objects in its result (`candidates[].symbol`, `ProjectedPhysicalOnlyAffectedTarget.declaration`, and the deprecated `ResolvedSymbolImpactResult.symbol`) through an explicit, flat, stable symbol summary containing only today's fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`) instead of embedding raw `SymbolNode`.
+
+None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into impact output.
+
+## Spec Dependencies
+
+- [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access
+- [`sdk:with-open-graph-provider`](../with-open-graph-provider/spec.md) — provider lifecycle helper
+- [`core:config`](../../../../specs/core/config/spec.md) — project configuration and workspace code roots
+- [`code-graph:traversal`](../../../../specs/code-graph/traversal/spec.md) — impact traversal algorithms
+- [`code-graph:workspace-integration`](../../../../specs/code-graph/workspace-integration/spec.md) — workspace selector resolution
+
+--- verify.md ---
+# Verification: SDK Run Graph Impact
+
+## Requirements
+
+### Requirement: runGraphImpact orchestration
+
+#### Scenario: File impact with transient provider
+
+- **GIVEN** a file selector
+- **WHEN** `runGraphImpact(ctx, { files: ["src/auth.ts"] })` is executed without a caller-provided provider
+- **THEN** selectors are resolved and `analyzeFileImpact` is executed
+- **AND** the returned target exposes `canonicalPath` and `projectRelativePath`
+- **AND** affected files and symbols expose `projectRelativePath`
+- **AND** the transient provider is cleanly closed
+
+#### Scenario: Multi-file impact exposes projectRelativeTargets
+
+- **GIVEN** multiple file selectors
+- **WHEN** `runGraphImpact(ctx, { files: ["src/auth.ts", "src/user.ts"] })` is executed
+- **THEN** the returned result exposes `targets` (canonical) and `projectRelativeTargets`
+
+#### Scenario: Symbol impact analysis
+
+- **GIVEN** a symbol selector
+- **WHEN** `runGraphImpact(ctx, { symbol: "createKernel" })` is executed
+- **THEN** the typed `analyzeResolvedSymbolImpact` operation is executed and affected paths are projected to `projectRelativePath`
+
+#### Scenario: Spec impact analysis
+
+- **GIVEN** a spec identifier
+- **WHEN** `runGraphImpact(ctx, { spec: "core:config" })` is executed
+- **THEN** `analyzeSpecImpact` is executed and affected paths are projected to `projectRelativePath`
+
+#### Scenario: Public export route impact analysis
+
+- **GIVEN** an exported name and a public surface file
+- **WHEN** `runGraphImpact(ctx, { export: "createKernel", from: "core:src/public.ts" })` is executed
+- **THEN** public binding resolution and `analyzePublicBindingImpact` are executed
+- **AND** the public surface is projected to `projectRelativeSurface`
+- **AND** binding and canonical affected files and symbols are projected to `projectRelativePath`
+
+#### Scenario: Provider filter forwarding across targets
+
+- **GIVEN** an impact request with `filter: { types, kinds, workspaces, excludeWorkspaces, categories, includeTests, includeIgnored }`
+- **WHEN** `runGraphImpact(ctx, input)` is executed
+- **THEN** the filter object is passed directly to the corresponding provider analysis method
+
+#### Scenario: Traversal direction and depth forwarding
+
+- **GIVEN** an impact request with direction `dependents`, `dependencies`, `upstream`, `downstream`, or `both`, and a custom `depth`
+- **WHEN** `runGraphImpact(ctx, input)` is executed
+- **THEN** the normalized provider direction and depth are forwarded to provider traversal methods
+
+#### Scenario: Impact analysis with caller-owned open provider
+
+- **GIVEN** an open caller-provided `CodeGraphProvider`
+- **WHEN** `runGraphImpact(ctx, { files: ["src/auth.ts"], provider })` is executed
+- **THEN** execution runs on the supplied provider without closing it
+
+### Requirement: Resolution-preserving symbol impact orchestration
+
+#### Scenario: Logical target is not collapsed to one declaration
+
+- **GIVEN** a symbol selector resolves to one logical target with multiple declarations
+- **WHEN** runGraphImpact executes
+- **THEN** it passes the complete discriminated resolution to provider impact
+- **AND** the result retains canonical identity, all declarations, evidence, coverage, and explicit count units
+
+#### Scenario: Legacy first-declaration provider fallback is unavailable
+
+- **GIVEN** a provider implements the public typed impact contract
+- **AND** a logical target contains multiple declarations
+- **WHEN** runGraphImpact executes
+- **THEN** it invokes the discriminated logical-target operation
+- **AND** it never selects `declarations[0]` or calls physical impact as a compatibility fallback
+
+#### Scenario: Ambiguous or unresolved selector does not traverse
+
+- **GIVEN** a symbol selector is ambiguous or unresolved
+- **WHEN** runGraphImpact executes
+- **THEN** no impact traversal starts
+- **AND** the resolution outcome remains available to the caller
+
+#### Scenario: Every evidence path is projected without graph reads
+
+- **GIVEN** an impact result contains locations nested under resolvedTarget, declarations, resolution evidence, affected targets, public surfaces, and covering-spec evidence
+- **WHEN** SDK path projection runs
+- **THEN** every retained location receives projectRelativePath
+- **AND** projection performs no additional provider reads
+
+#### Scenario: Legacy summary fields are derived after traversal
+
+- **GIVEN** a logical target with several declarations
+- **WHEN** `runGraphImpact` returns its result
+- **THEN** `impact.target` carries the canonical logical identity rather than a physical declaration ID
+- **AND** the deprecated `symbol` summary was derived only after the typed traversal completed
+
+### Requirement: Elimination of displayPath and displayTargets
+
+#### Scenario: displayPath and displayTargets are omitted
+
+- **WHEN** `runGraphImpact` returns single-file, multi-file, or symbol results
+- **THEN** neither `displayPath` nor `displayTargets` is present in the result
+
+### Requirement: Pure path projection
+
+#### Scenario: Impact projection uses configuration alone
+
+- **WHEN** impact paths are projected to `projectRelativePath`
+- **THEN** projection uses project and workspace configuration without additional provider reads
+
+#### Scenario: Export and covering-spec locations are projected
+
+- **GIVEN** a public export impact result with resolution evidence and file-based covering-spec evidence
+- **WHEN** paths are projected
+- **THEN** every nested location in `resolution`, `binding`, `target`, `path`, and covering-spec evidence exposes `projectRelativePath`
+- **AND** no additional graph read is performed
+
+### Requirement: No presenter formatting
+
+#### Scenario: Pure structured data returned
+
+- **WHEN** `runGraphImpact` completes
+- **THEN** the output contains structured impact statistics, targets, and affected lists without text trees or ANSI styling
+
+### Requirement: Explicit stable symbol summary
+
+#### Scenario: Impact result omits all new SymbolNode contract fields across all symbol slots
+
+- **GIVEN** symbols persisted with `declarationText`, `returnTypeText`, `throwsText`, and `returnPrincipalLogicalId`
+- **WHEN** `runGraphImpact` returns ambiguous candidates, physical-only targets, or resolved symbol impact
+- **THEN** every returned symbol object contains only the established summary fields and cleaned `comment`
+- **AND** none of the seven new contract fields are present on any returned symbol object
+

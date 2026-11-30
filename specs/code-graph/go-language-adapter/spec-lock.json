@@ -11,7 +11,22 @@
   "implementation": [
     {
       "file": "code-graph:src/infrastructure/tree-sitter/go-language-adapter.ts",
-      "symbols": ["GoLanguageAdapter"]
+      "symbols": [
+        "GoLanguageAdapter",
+        "resolveGoAssignedBindingName",
+        "extractGoReturnPrincipal",
+        "extractBindingFactsFromData"
+      ]
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/go-language-adapter.spec.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/language-adapter-conformance.spec.ts"
     }
   ],
   "optimizations": {

@@ -1830,3 +1830,112 @@ describe('Go last-segment fallback reads no files', () => {
     expect(vi.mocked(readFileSync).mock.calls.length).toBe(before)
   })
 })
+
+describe('symbol contracts', () => {
+  const analyze = (
+    adapter: LanguageAdapter,
+    language: string,
+    filePath: string,
+    content: string,
+  ) => {
+    const session = new InMemoryIndexSession()
+    session.registerFile({
+      filePath,
+      projectRelativePath: filePath,
+      language,
+      contentHash: 'x',
+      workspace: 'ws',
+    })
+    return adapter.analyzeFile(filePath, content, { session, workspaceName: 'ws' })
+  }
+
+  it('Given header return type with matching doc tag, When analyzed, Then returnTypeSupplement is omitted', () => {
+    const ts = analyze(
+      new TypeScriptLanguageAdapter(),
+      'typescript',
+      'ws:src/a.ts',
+      [
+        '/**',
+        ' * @returns {string}',
+        ' */',
+        'export function labeled(): string { return "x" }',
+      ].join('\n'),
+    )
+    const labeled = ts.symbols.find((symbol) => symbol.name === 'labeled')!
+
+    expect(labeled.returnTypeText).toBe('string')
+    expect(labeled.returnTypeSupplement).toBeUndefined()
+  })
+
+  it('Given language top-type returns, When analyzed, Then principal facts are omitted', () => {
+    const ts = analyze(
+      new TypeScriptLanguageAdapter(),
+      'typescript',
+      'ws:src/top.ts',
+      'export function a(): any { return 1 }\nexport function b(): unknown { return 1 }\n',
+    )
+    const py = analyze(
+      new PythonLanguageAdapter(),
+      'python',
+      'ws:src/top.py',
+      'def a() -> Any:\n    return None\n',
+    )
+    const php = analyze(
+      new PhpLanguageAdapter(),
+      'php',
+      'ws:src/top.php',
+      '<?php\nfunction a(): mixed { return 1; }\n',
+    )
+    const go = analyze(
+      new GoLanguageAdapter(),
+      'go',
+      'ws:src/top.go',
+      'package top\n\nfunc a() interface{} { return nil }\n',
+    )
+
+    expect(ts.returnPrincipalFacts ?? []).toEqual([])
+    expect(py.returnPrincipalFacts ?? []).toEqual([])
+    expect(php.returnPrincipalFacts ?? []).toEqual([])
+    expect(go.returnPrincipalFacts ?? []).toEqual([])
+  })
+
+  it('Given rethrown catch/except variables, When analyzed, Then throw facts omit the rethrown binding', () => {
+    const ts = analyze(
+      new TypeScriptLanguageAdapter(),
+      'typescript',
+      'ws:src/rethrow.ts',
+      [
+        'export function rethrow(): void {',
+        '  try { throw new Error("x") } catch (e) { throw e }',
+        '}',
+      ].join('\n'),
+    )
+    const py = analyze(
+      new PythonLanguageAdapter(),
+      'python',
+      'ws:src/rethrow.py',
+      [
+        'class Boom(Exception): pass',
+        '',
+        'def rethrow():',
+        '    try:',
+        '        raise Boom()',
+        '    except Boom as e:',
+        '        raise e',
+      ].join('\n'),
+    )
+    const tsRethrow = ts.symbols.find((symbol) => symbol.name === 'rethrow')!
+    const pyRethrow = py.symbols.find((symbol) => symbol.name === 'rethrow')!
+
+    expect(
+      (ts.throwFacts ?? [])
+        .filter((fact) => fact.sourceSymbolId === tsRethrow.id)
+        .map((fact) => fact.typeName),
+    ).toEqual(['Error'])
+    expect(
+      (py.throwFacts ?? [])
+        .filter((fact) => fact.sourceSymbolId === pyRethrow.id)
+        .map((fact) => fact.typeName),
+    ).toEqual(['Boom'])
+  })
+})

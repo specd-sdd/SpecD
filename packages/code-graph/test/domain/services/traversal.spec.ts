@@ -174,6 +174,43 @@ describe('Traversal services', () => {
       ).toEqual(['NodeHookRunner', 'create'])
     })
 
+    it('includes RETURNS and THROWS as upstream dependency edges', async () => {
+      const change = sym('Change', 'change.ts', 1)
+      const invalidError = sym('InvalidChangeError', 'errors.ts', 1)
+      const loadChange = sym('loadChange', 'load.ts', 1)
+      const validateChange = sym('validateChange', 'validate.ts', 1)
+
+      await store.upsertFile(file('change.ts'), [change], [])
+      await store.upsertFile(file('errors.ts'), [invalidError], [])
+      await store.upsertFile(
+        file('load.ts'),
+        [loadChange],
+        [
+          createRelation({
+            source: loadChange.id,
+            target: change.id,
+            type: RelationType.Returns,
+          }),
+        ],
+      )
+      await store.upsertFile(
+        file('validate.ts'),
+        [validateChange],
+        [
+          createRelation({
+            source: validateChange.id,
+            target: invalidError.id,
+            type: RelationType.Throws,
+          }),
+        ],
+      )
+
+      const returnsUpstream = await getUpstream(store, change.id)
+      const throwsUpstream = await getUpstream(store, invalidError.id)
+      expect(returnsUpstream.levels.get(1)?.map((symbol) => symbol.name)).toEqual(['loadChange'])
+      expect(throwsUpstream.levels.get(1)?.map((symbol) => symbol.name)).toEqual(['validateChange'])
+    })
+
     it('groups callers by depth', async () => {
       const a = sym('a', 'x.ts', 1)
       const b = sym('b', 'x.ts', 2)
@@ -423,6 +460,43 @@ describe('Traversal services', () => {
           ?.map((symbol) => symbol.name)
           .sort(),
       ).toEqual(['GraphStore', 'TemplateExpander'])
+    })
+
+    it('includes RETURNS and THROWS as downstream dependency edges', async () => {
+      const loadChange = sym('loadChange', 'load.ts', 1)
+      const validateChange = sym('validateChange', 'validate.ts', 1)
+      const change = sym('Change', 'change.ts', 1)
+      const invalidError = sym('InvalidChangeError', 'errors.ts', 1)
+
+      await store.upsertFile(
+        file('load.ts'),
+        [loadChange, change],
+        [
+          createRelation({
+            source: loadChange.id,
+            target: change.id,
+            type: RelationType.Returns,
+          }),
+        ],
+      )
+      await store.upsertFile(
+        file('validate.ts'),
+        [validateChange, invalidError],
+        [
+          createRelation({
+            source: validateChange.id,
+            target: invalidError.id,
+            type: RelationType.Throws,
+          }),
+        ],
+      )
+
+      const returnsDownstream = await getDownstream(store, loadChange.id)
+      const throwsDownstream = await getDownstream(store, validateChange.id)
+      expect(returnsDownstream.levels.get(1)?.map((symbol) => symbol.name)).toEqual(['Change'])
+      expect(throwsDownstream.levels.get(1)?.map((symbol) => symbol.name)).toEqual([
+        'InvalidChangeError',
+      ])
     })
 
     it('includes hierarchy targets as downstream dependencies', async () => {
@@ -1772,6 +1846,508 @@ describe('Traversal services', () => {
       const reached = result.semanticAffectedTargets[0]!
       expect(reached.kind).toBe('physical-only')
       if (reached.kind === 'physical-only') expect(reached.declaration.id).toBe(callerDecl.id)
+    })
+  })
+
+  describe('symbol contracts', () => {
+    function declOccWithForm(
+      symbol: ReturnType<typeof createSymbolNode>,
+      form: (typeof DeclarationOccurrenceForm)[keyof typeof DeclarationOccurrenceForm],
+      logicalId?: string,
+    ) {
+      return {
+        logicalId,
+        symbolId: symbol.id,
+        location: {
+          filePath: symbol.filePath,
+          line: symbol.line,
+          column: symbol.column,
+          endLine: symbol.endLine,
+          endColumn: symbol.endColumn,
+        },
+        kind: symbol.kind,
+        form,
+      }
+    }
+
+    it('preserves impact recall for RETURNS and THROWS dependents', async () => {
+      const change = createSymbolNode({
+        name: 'Change',
+        kind: SymbolKind.Class,
+        filePath: 'change.ts',
+        line: 1,
+        column: 0,
+      })
+      const invalidError = createSymbolNode({
+        name: 'InvalidChangeError',
+        kind: SymbolKind.Class,
+        filePath: 'errors.ts',
+        line: 1,
+        column: 0,
+      })
+      const loadChange = createSymbolNode({
+        name: 'loadChange',
+        kind: SymbolKind.Function,
+        filePath: 'load.ts',
+        line: 1,
+        column: 0,
+      })
+      const validateChange = createSymbolNode({
+        name: 'validateChange',
+        kind: SymbolKind.Function,
+        filePath: 'validate.ts',
+        line: 1,
+        column: 0,
+      })
+
+      await store.upsertFile(file('change.ts'), [change], [])
+      await store.upsertFile(file('errors.ts'), [invalidError], [])
+      await store.upsertFile(
+        file('load.ts'),
+        [loadChange],
+        [
+          createRelation({
+            source: loadChange.id,
+            target: change.id,
+            type: RelationType.Returns,
+          }),
+        ],
+      )
+      await store.upsertFile(
+        file('validate.ts'),
+        [validateChange],
+        [
+          createRelation({
+            source: validateChange.id,
+            target: invalidError.id,
+            type: RelationType.Throws,
+          }),
+        ],
+      )
+
+      const changeImpact = await analyzeImpact(store, change.id, 'upstream')
+      expect(changeImpact.affectedSymbols.map((s) => s.name)).toContain('loadChange')
+
+      const throwsImpact = await analyzeImpact(store, invalidError.id, 'upstream')
+      expect(throwsImpact.affectedSymbols.map((s) => s.name)).toContain('validateChange')
+    })
+
+    it('propagates shape-member Property impact to container and declaration-merged siblings', async () => {
+      const sourceRange = createSymbolNode({
+        name: 'SourceRange',
+        kind: SymbolKind.Type,
+        filePath: 'source-range.ts',
+        line: 1,
+        column: 0,
+      })
+      const symbolNode = createSymbolNode({
+        name: 'SymbolNode',
+        kind: SymbolKind.Class,
+        filePath: 'symbol-node.ts',
+        line: 1,
+        column: 0,
+        endLine: 30,
+        endColumn: 1,
+      })
+      const symbolNodeSibling = createSymbolNode({
+        name: 'SymbolNode',
+        kind: SymbolKind.Class,
+        filePath: 'symbol-node.d.ts',
+        line: 1,
+        column: 0,
+        endLine: 30,
+        endColumn: 1,
+      })
+      const selectionRange = createSymbolNode({
+        name: 'selectionRange',
+        kind: SymbolKind.Property,
+        filePath: 'symbol-node.ts',
+        line: 10,
+        column: 2,
+        endLine: 10,
+        endColumn: 40,
+        parentId: symbolNode.id,
+      })
+      const consumer = createSymbolNode({
+        name: 'useSymbolNode',
+        kind: SymbolKind.Function,
+        filePath: 'consumer.ts',
+        line: 1,
+        column: 0,
+      })
+
+      await store.upsertFile(file('source-range.ts'), [sourceRange], [])
+      await store.upsertFile(
+        file('symbol-node.ts'),
+        [symbolNode, selectionRange],
+        [
+          createRelation({
+            source: selectionRange.id,
+            target: sourceRange.id,
+            type: RelationType.UsesType,
+          }),
+        ],
+      )
+      await store.upsertFile(file('symbol-node.d.ts'), [symbolNodeSibling], [])
+      await store.upsertFile(
+        file('consumer.ts'),
+        [consumer],
+        [
+          createRelation({
+            source: consumer.id,
+            target: symbolNode.id,
+            type: RelationType.Calls,
+          }),
+        ],
+      )
+
+      const sourceLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'source-range.ts',
+        name: 'SourceRange',
+        space: 'type',
+      })
+      const containerLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'symbol-node',
+        name: 'SymbolNode',
+        space: 'type',
+      })
+      const propLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'symbol-node',
+        name: 'selectionRange',
+        space: 'property',
+      })
+      const consumerLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'consumer.ts',
+        name: 'useSymbolNode',
+        space: 'value',
+      })
+
+      await store.replaceReferenceFacts({
+        logicalSymbols: [sourceLogical, containerLogical, propLogical, consumerLogical],
+        declarations: [
+          {
+            logicalSymbolId: sourceLogical.id,
+            declaration: declOccWithForm(
+              sourceRange,
+              DeclarationOccurrenceForm.Definition,
+              sourceLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: containerLogical.id,
+            declaration: declOccWithForm(
+              symbolNode,
+              DeclarationOccurrenceForm.Definition,
+              containerLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: containerLogical.id,
+            declaration: declOccWithForm(
+              symbolNodeSibling,
+              DeclarationOccurrenceForm.Declaration,
+              containerLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: propLogical.id,
+            declaration: declOccWithForm(
+              selectionRange,
+              DeclarationOccurrenceForm.Definition,
+              propLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: consumerLogical.id,
+            declaration: declOccWithForm(
+              consumer,
+              DeclarationOccurrenceForm.Definition,
+              consumerLogical.id,
+            ),
+          },
+        ],
+        steps: [],
+        publicBindings: [],
+        localBindings: [],
+        coverage: [],
+      })
+
+      const result = await analyzeResolvedSymbolImpact(
+        store,
+        {
+          kind: 'logical-target',
+          logicalSymbol: sourceLogical,
+          declarations: [
+            declOccWithForm(sourceRange, DeclarationOccurrenceForm.Definition, sourceLogical.id),
+          ],
+          path: [],
+        },
+        'upstream',
+      )
+
+      const byId = new Map(result.affectedSymbols.map((s) => [s.id, s]))
+      expect(byId.get(selectionRange.id)?.depth).toBe(1)
+      expect(byId.get(symbolNode.id)?.depth).toBe(2)
+      expect(byId.get(symbolNodeSibling.id)?.depth).toBe(2)
+      expect(byId.get(consumer.id)?.depth).toBe(3)
+    })
+
+    it('propagates Method+Signature shape members to their parent container', async () => {
+      const helperType = createSymbolNode({
+        name: 'HelperType',
+        kind: SymbolKind.Type,
+        filePath: 'helper.ts',
+        line: 1,
+        column: 0,
+      })
+      const iface = createSymbolNode({
+        name: 'Readable',
+        kind: SymbolKind.Interface,
+        filePath: 'readable.ts',
+        line: 1,
+        column: 0,
+        endLine: 20,
+        endColumn: 1,
+      })
+      const abstractMethod = createSymbolNode({
+        name: 'read',
+        kind: SymbolKind.Method,
+        filePath: 'readable.ts',
+        line: 5,
+        column: 2,
+        endLine: 5,
+        endColumn: 30,
+        parentId: iface.id,
+      })
+
+      await store.upsertFile(file('helper.ts'), [helperType], [])
+      await store.upsertFile(
+        file('readable.ts'),
+        [iface, abstractMethod],
+        [
+          createRelation({
+            source: abstractMethod.id,
+            target: helperType.id,
+            type: RelationType.UsesType,
+          }),
+        ],
+      )
+
+      const helperLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'helper.ts',
+        name: 'HelperType',
+        space: 'type',
+      })
+      const ifaceLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'readable.ts',
+        name: 'Readable',
+        space: 'type',
+      })
+      const methodLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'readable.ts',
+        name: 'read',
+        space: 'property',
+      })
+
+      await store.replaceReferenceFacts({
+        logicalSymbols: [helperLogical, ifaceLogical, methodLogical],
+        declarations: [
+          {
+            logicalSymbolId: helperLogical.id,
+            declaration: declOccWithForm(
+              helperType,
+              DeclarationOccurrenceForm.Definition,
+              helperLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: ifaceLogical.id,
+            declaration: declOccWithForm(
+              iface,
+              DeclarationOccurrenceForm.Definition,
+              ifaceLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: methodLogical.id,
+            declaration: declOccWithForm(
+              abstractMethod,
+              DeclarationOccurrenceForm.Signature,
+              methodLogical.id,
+            ),
+          },
+        ],
+        steps: [],
+        publicBindings: [],
+        localBindings: [],
+        coverage: [],
+      })
+
+      const result = await analyzeResolvedSymbolImpact(
+        store,
+        {
+          kind: 'logical-target',
+          logicalSymbol: helperLogical,
+          declarations: [
+            declOccWithForm(helperType, DeclarationOccurrenceForm.Definition, helperLogical.id),
+          ],
+          path: [],
+        },
+        'upstream',
+      )
+
+      const byId = new Map(result.affectedSymbols.map((s) => [s.id, s]))
+      expect(byId.get(abstractMethod.id)?.depth).toBe(1)
+      expect(byId.get(iface.id)?.depth).toBe(2)
+    })
+
+    it('does not climb from implemented methods or Variable locals to their containers', async () => {
+      const helperType = createSymbolNode({
+        name: 'HelperType',
+        kind: SymbolKind.Type,
+        filePath: 'helper.ts',
+        line: 1,
+        column: 0,
+      })
+      const service = createSymbolNode({
+        name: 'Service',
+        kind: SymbolKind.Class,
+        filePath: 'service.ts',
+        line: 1,
+        column: 0,
+        endLine: 40,
+        endColumn: 1,
+      })
+      const implementedMethod = createSymbolNode({
+        name: 'process',
+        kind: SymbolKind.Method,
+        filePath: 'service.ts',
+        line: 5,
+        column: 2,
+        endLine: 20,
+        endColumn: 3,
+        parentId: service.id,
+      })
+      const localVar = createSymbolNode({
+        name: 'tmp',
+        kind: SymbolKind.Variable,
+        filePath: 'service.ts',
+        line: 8,
+        column: 4,
+        endLine: 8,
+        endColumn: 20,
+        parentId: implementedMethod.id,
+      })
+
+      await store.upsertFile(file('helper.ts'), [helperType], [])
+      await store.upsertFile(
+        file('service.ts'),
+        [service, implementedMethod, localVar],
+        [
+          createRelation({
+            source: implementedMethod.id,
+            target: helperType.id,
+            type: RelationType.UsesType,
+          }),
+          createRelation({
+            source: localVar.id,
+            target: helperType.id,
+            type: RelationType.UsesType,
+          }),
+        ],
+      )
+
+      const helperLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'helper.ts',
+        name: 'HelperType',
+        space: 'type',
+      })
+      const serviceLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'service.ts',
+        name: 'Service',
+        space: 'type',
+      })
+      const methodLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'service.ts',
+        name: 'process',
+        space: 'property',
+      })
+      const localLogical = createLogicalSymbol({
+        workspace: 'default',
+        surface: 'service.ts',
+        name: 'tmp',
+        space: 'value',
+      })
+
+      await store.replaceReferenceFacts({
+        logicalSymbols: [helperLogical, serviceLogical, methodLogical, localLogical],
+        declarations: [
+          {
+            logicalSymbolId: helperLogical.id,
+            declaration: declOccWithForm(
+              helperType,
+              DeclarationOccurrenceForm.Definition,
+              helperLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: serviceLogical.id,
+            declaration: declOccWithForm(
+              service,
+              DeclarationOccurrenceForm.Definition,
+              serviceLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: methodLogical.id,
+            declaration: declOccWithForm(
+              implementedMethod,
+              DeclarationOccurrenceForm.Definition,
+              methodLogical.id,
+            ),
+          },
+          {
+            logicalSymbolId: localLogical.id,
+            declaration: declOccWithForm(
+              localVar,
+              DeclarationOccurrenceForm.Definition,
+              localLogical.id,
+            ),
+          },
+        ],
+        steps: [],
+        publicBindings: [],
+        localBindings: [],
+        coverage: [],
+      })
+
+      const result = await analyzeResolvedSymbolImpact(
+        store,
+        {
+          kind: 'logical-target',
+          logicalSymbol: helperLogical,
+          declarations: [
+            declOccWithForm(helperType, DeclarationOccurrenceForm.Definition, helperLogical.id),
+          ],
+          path: [],
+        },
+        'upstream',
+      )
+
+      const reachedIds = new Set(result.affectedSymbols.map((s) => s.id))
+      expect(reachedIds.has(implementedMethod.id)).toBe(true)
+      expect(reachedIds.has(localVar.id)).toBe(true)
+      expect(reachedIds.has(service.id)).toBe(false)
     })
   })
 })

@@ -47,6 +47,12 @@ The orchestration SHALL project canonical graph paths (`<workspace>:<relPath>`) 
 
 `runGraphSearch` SHALL return pure structured data. Terminal layout, ANSI styling, text table formatting, and CLI omission notices remain in host presenters.
 
+### Requirement: Explicit symbol summary with declarationText
+
+`runGraphSearch` SHALL project each symbol search hit through an explicit, flat, TOON-friendly symbol summary that adds `declarationText?: string` alongside the existing summary fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`).
+
+Other internal `SymbolNode` contract fields (`returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL NOT be exposed on search hit summaries.
+
 ## Spec Dependencies
 
 - [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access

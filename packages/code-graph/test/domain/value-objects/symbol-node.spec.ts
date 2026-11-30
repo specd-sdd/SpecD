@@ -133,6 +133,56 @@ describe('SymbolNode', () => {
     expect(node.comment).toBeUndefined()
   })
 
+  it('accepts and preserves all seven optional contract fields', () => {
+    const node = createSymbolNode({
+      name: 'load',
+      kind: SymbolKind.Function,
+      filePath: 'a.ts',
+      line: 1,
+      column: 0,
+      ...rangeAt(1, 0, 4),
+      declarationText: 'function load(id: string)',
+      returnTypeText: 'Promise<Change>',
+      returnTypeSupplement: 'Promise<Change>',
+      throwsText: 'ValidationError, StorageError',
+      throwsSupplement: 'StorageError',
+      returnPrincipalLogicalId: 'logical:Change',
+      returnPrincipalRequiresUnwrap: true,
+    })
+    expect(node.declarationText).toBe('function load(id: string)')
+    expect(node.returnTypeText).toBe('Promise<Change>')
+    expect(node.returnTypeSupplement).toBe('Promise<Change>')
+    expect(node.throwsText).toBe('ValidationError, StorageError')
+    expect(node.throwsSupplement).toBe('StorageError')
+    expect(node.returnPrincipalLogicalId).toBe('logical:Change')
+    expect(node.returnPrincipalRequiresUnwrap).toBe(true)
+  })
+
+  it('defaults all seven optional contract fields to undefined when omitted', () => {
+    const node = createSymbolNode({
+      name: 'load',
+      kind: SymbolKind.Function,
+      filePath: 'a.ts',
+      line: 1,
+      column: 0,
+      ...rangeAt(1, 0, 4),
+    })
+    expect(node.declarationText).toBeUndefined()
+    expect(node.returnTypeText).toBeUndefined()
+    expect(node.returnTypeSupplement).toBeUndefined()
+    expect(node.throwsText).toBeUndefined()
+    expect(node.throwsSupplement).toBeUndefined()
+    expect(node.returnPrincipalLogicalId).toBeUndefined()
+    expect(node.returnPrincipalRequiresUnwrap).toBeUndefined()
+    expect('declarationText' in node).toBe(false)
+    expect('returnTypeText' in node).toBe(false)
+    expect('returnTypeSupplement' in node).toBe(false)
+    expect('throwsText' in node).toBe(false)
+    expect('throwsSupplement' in node).toBe(false)
+    expect('returnPrincipalLogicalId' in node).toBe(false)
+    expect('returnPrincipalRequiresUnwrap' in node).toBe(false)
+  })
+
   it('same name/kind/file/line with different column produces different id', () => {
     const a = createSymbolNode({
       name: 'fn',

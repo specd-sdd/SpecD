@@ -32,6 +32,7 @@ import {
   MemberKind,
   MemberDispatch,
   MemberAccessor,
+  DeclarationOccurrenceForm,
 } from '../../../src/domain/value-objects/symbol-reference.js'
 import {
   setStructuralWorkObserverForTesting,
@@ -495,7 +496,7 @@ class Service {
       const code = `/** Greets. */\nfunction greet() { }`
       const symbols = adapter.extractSymbols('main.ts', code)
       expect(symbols).toHaveLength(1)
-      expect(symbols[0]!.comment).toBe('/** Greets. */')
+      expect(symbols[0]!.comment).toBe('Greets.')
     })
 
     it('returns undefined comment when no comment precedes symbol', () => {
@@ -3134,5 +3135,222 @@ function App() {
       expect(closeResult.registered).toBe(1)
       expect(session.parserResources.size).toBe(0)
     })
+  })
+})
+
+describe('symbol contracts', () => {
+  const analyze = (filePath: string, content: string) => {
+    const session = new InMemoryIndexSession()
+    session.registerFile({
+      filePath,
+      projectRelativePath: filePath,
+      language: 'typescript',
+      contentHash: 'x',
+      workspace: 'ws',
+    })
+    return baseAdapter.analyzeFile(filePath, content, { session, workspaceName: 'ws' })
+  }
+
+  it('Given abstract_method_signature, When analyzed, Then Method + Signature form and Promise principal requiresUnwrap', () => {
+    const draft = analyze(
+      'ws:src/repo.ts',
+      [
+        'abstract class Repo {',
+        '  abstract load(id: string): Promise<Change>;',
+        '}',
+        'interface Change { id: string }',
+      ].join('\n'),
+    )
+    const load = draft.symbols.find((symbol) => symbol.name === 'load')!
+    const occurrence = draft.referenceFacts?.declarations?.find(
+      (declaration) => declaration.symbolId === load.id,
+    )
+    const principal = draft.returnPrincipalFacts?.find((fact) => fact.symbolId === load.id)
+
+    expect(load.kind).toBe(SymbolKind.Method)
+    expect(load.parentId).toBe(draft.symbols.find((symbol) => symbol.name === 'Repo')!.id)
+    expect(occurrence?.occurrenceForm).toBe(DeclarationOccurrenceForm.Signature)
+    expect(load.declarationText).toBe('abstract load(id: string): Promise<Change>')
+    expect(principal).toMatchObject({ typeName: 'Change', requiresUnwrap: true })
+  })
+
+  it('Given function/method/class/interface, When analyzed, Then native declarationText is emitted', () => {
+    const draft = analyze(
+      'ws:src/forms.ts',
+      [
+        'export function helper(): number { return 1 }',
+        'export class Widget {',
+        '  run(): void {}',
+        '}',
+        'export interface Shape { x: number }',
+      ].join('\n'),
+    )
+
+    expect(draft.symbols.find((symbol) => symbol.name === 'helper')?.declarationText).toBe(
+      'function helper(): number',
+    )
+    expect(draft.symbols.find((symbol) => symbol.name === 'Widget')?.declarationText).toBe(
+      'class Widget',
+    )
+    expect(draft.symbols.find((symbol) => symbol.name === 'run')?.declarationText).toBe(
+      'run(): void',
+    )
+    expect(draft.symbols.find((symbol) => symbol.name === 'Shape')?.declarationText).toBe(
+      'interface Shape',
+    )
+  })
+
+  it('Given export default function, When analyzed, Then declarationText omits export default', () => {
+    const draft = analyze('ws:src/default-export.ts', 'export default function hidden(): void {}\n')
+
+    expect(draft.symbols.find((symbol) => symbol.name === 'hidden')?.declarationText).toBe(
+      'function hidden(): void',
+    )
+  })
+
+  it('Given JSDoc @returns/@throws without header types, When analyzed, Then supplements are populated', () => {
+    const draft = analyze(
+      'ws:src/docs.ts',
+      [
+        '/**',
+        ' * @returns {Change}',
+        ' * @throws {NotFoundError}',
+        ' */',
+        'export function load(id: string) {',
+        '  throw new NotFoundError(id)',
+        '}',
+        'class NotFoundError extends Error {}',
+        'interface Change { id: string }',
+      ].join('\n'),
+    )
+    const load = draft.symbols.find((symbol) => symbol.name === 'load')!
+
+    expect(load.returnTypeText).toBe('Change')
+    expect(load.returnTypeSupplement).toBe('Change')
+    expect(load.throwsText).toBe('NotFoundError')
+    expect(load.throwsSupplement).toBe('NotFoundError')
+  })
+
+  it('Given @fileoverview with optional license lines, When analyzed, Then draft.fileDescription is set', () => {
+    const draft = analyze(
+      'ws:src/overview.ts',
+      [
+        '/**',
+        ' * SPDX-License-Identifier: MIT',
+        ' * Copyright 2026 SpecD',
+        ' * @fileoverview Domain symbol contracts.',
+        ' * Handles normalization.',
+        ' */',
+        'export function helper(): void {}',
+      ].join('\n'),
+    )
+
+    expect(draft.fileDescription).toBe('Domain symbol contracts.\nHandles normalization.')
+  })
+
+  it('Given duplicate body throws and distinct @throws tags, When analyzed, Then throwsText dedups canonically', () => {
+    const draft = analyze(
+      'ws:src/throws-dedup.ts',
+      [
+        '/**',
+        ' * @throws {ValidationError}',
+        ' * @throws {StorageError}',
+        ' */',
+        'export function save(id: string): void {',
+        '  if (!id) throw new ValidationError("missing")',
+        '  throw new ValidationError("again")',
+        '}',
+        'class ValidationError extends Error {}',
+        'class StorageError extends Error {}',
+      ].join('\n'),
+    )
+    const save = draft.symbols.find((symbol) => symbol.name === 'save')!
+
+    expect(save.throwsText).toBe('ValidationError, StorageError')
+  })
+
+  it('Given await and throw new/factory, When analyzed, Then unwrap and throw operand flags are set', () => {
+    const draft = analyze(
+      'ws:src/async.ts',
+      [
+        'async function run(repo: Repo, id: string): Promise<void> {',
+        '  const item = await repo.load(id)',
+        '  throw new NotFoundError(id)',
+        '}',
+        'function boom(): void { throw factory() }',
+        'function factory(): Error { return new Error("x") }',
+        'class NotFoundError extends Error {}',
+        'interface Repo { load(id: string): Promise<Change> }',
+        'interface Change { id: string }',
+      ].join('\n'),
+    )
+    const loadCall = draft.callFacts.find((fact) => fact.name === 'load')
+    const ctorCall = draft.callFacts.find((fact) => fact.name === 'NotFoundError')
+    const factoryCall = draft.callFacts.find((fact) => fact.name === 'factory')
+    const run = draft.symbols.find((symbol) => symbol.name === 'run')!
+
+    expect(loadCall?.unwrappedAtCallSite).toBe(true)
+    expect(loadCall?.assignedBindingName).toBe('item')
+    expect(ctorCall?.isDirectThrowOperand).toBe(true)
+    expect(factoryCall?.isDirectThrowOperand).toBe(true)
+    expect(draft.throwFacts?.some((fact) => fact.sourceSymbolId === run.id)).toBe(true)
+  })
+
+  it('Given reassigned let, When analyzed, Then CallInitialized and assignedBindingName are suppressed', () => {
+    const draft = analyze(
+      'ws:src/reassign.ts',
+      [
+        'function reassign(): void {',
+        '  let x = helper()',
+        '  x = other()',
+        '}',
+        'function keep(): void {',
+        '  const item = helper()',
+        '}',
+        'function helper(): number { return 1 }',
+        'function other(): number { return 2 }',
+      ].join('\n'),
+    )
+    const reassigned = draft.callFacts.find(
+      (fact) =>
+        fact.name === 'helper' &&
+        fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'reassign')?.id,
+    )
+    const kept = draft.callFacts.find(
+      (fact) =>
+        fact.name === 'helper' &&
+        fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'keep')?.id,
+    )
+
+    expect(reassigned?.assignedBindingName).toBeUndefined()
+    expect(
+      draft.bindingFacts.some(
+        (fact) => fact.sourceKind === BindingSourceKind.CallInitialized && fact.name === 'x',
+      ),
+    ).toBe(false)
+    expect(kept?.assignedBindingName).toBe('item')
+    expect(
+      draft.bindingFacts.some(
+        (fact) => fact.sourceKind === BindingSourceKind.CallInitialized && fact.name === 'item',
+      ),
+    ).toBe(true)
+  })
+
+  it('Given sibling .js and .d.ts, When analyzed, Then each keeps literal filePath surface', () => {
+    const jsDraft = analyze('ws:src/helper.js', 'export function helper() {}\n')
+    const dtsDraft = analyze('ws:src/helper.d.ts', 'export declare function helper(): void;\n')
+    const jsSurface = parseLogicalSymbol(
+      jsDraft.referenceFacts?.declarations?.find((declaration) =>
+        declaration.symbolId.includes('helper'),
+      )?.logicalId ?? '',
+    )?.surface
+    const dtsSurface = parseLogicalSymbol(
+      dtsDraft.referenceFacts?.declarations?.find((declaration) =>
+        declaration.symbolId.includes('helper'),
+      )?.logicalId ?? '',
+    )?.surface
+
+    expect(jsSurface).toBe('ws:src/helper.js')
+    expect(dtsSurface).toBe('ws:src/helper.d.ts')
   })
 })

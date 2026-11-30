@@ -1339,3 +1339,67 @@
 - **WHEN** indexed callable containment resolves each call position
 - **THEN** the same innermost eligible callable is selected as by the established latest-start, earliest-end, stable-ID ordering
 - **AND** a position at the exclusive end of a callable is not attributed to that callable
+
+### Requirement: File description and comment cleaning
+
+#### Scenario: Tagged header block takes precedence over license lines
+
+- **GIVEN** a source file whose header comment block contains both an `SPDX-License-Identifier` line and a `@fileoverview` description
+- **WHEN** the language adapter analyzes the file
+- **THEN** `FileNode.description` contains only the cleaned `@fileoverview` description text
+- **AND** license lines are excluded
+
+#### Scenario: Untagged license-only header block is skipped
+
+- **GIVEN** a source file whose only top-of-file comment is an untagged copyright/license block followed by a doc comment directly attached to the first declaration
+- **WHEN** the language adapter analyzes the file
+- **THEN** `FileNode.description` is `undefined`
+- **AND** the declaration's doc comment is assigned only to that first symbol
+
+#### Scenario: Column-aware comment cleaning preserves markdown lists
+
+- **GIVEN** a symbol documented with a block comment containing a markdown bullet list inside leading `* ` columns
+- **WHEN** the language adapter extracts `SymbolNode.comment`
+- **THEN** the outer comment delimiters and shared leading `* ` column are stripped
+- **AND** the inner markdown list indentation and bullets are preserved
+
+### Requirement: Symbol contract extraction
+
+#### Scenario: Header return type suppresses supplement duplication
+
+- **GIVEN** a declaration whose native header specifies a return type and whose doc comment also includes a `@returns` tag
+- **WHEN** the language adapter extracts the symbol contract
+- **THEN** `returnTypeText` equals the normalized header return type
+- **AND** `returnTypeSupplement` is `undefined`
+
+#### Scenario: Documented return type populates supplement when header omits it
+
+- **GIVEN** a declaration with no return type in its native header and a documented return type in its doc comment
+- **WHEN** the language adapter extracts the symbol contract
+- **THEN** both `returnTypeText` and `returnTypeSupplement` equal the normalized documented return type
+
+#### Scenario: Throws text deduplicates and preserves canonical order
+
+- **GIVEN** a declaration that throws `ValidationError` twice in its body and documents `@throws ValidationError` and `@throws StorageError`
+- **WHEN** the language adapter extracts the symbol contract
+- **THEN** `throwsText` is `"ValidationError, StorageError"` without duplicates
+
+### Requirement: Return principal, throw, and call-initialized binding facts
+
+#### Scenario: Top-type return omits principal reference
+
+- **GIVEN** a declaration whose return type is a language top type (e.g. `any`, `unknown`, `mixed`, `interface{}`)
+- **WHEN** the language adapter analyzes the file
+- **THEN** no principal return-type reference fact is emitted for that declaration
+
+#### Scenario: Reassigned local binding omits call-initialized binding fact
+
+- **GIVEN** a local variable initialized from a call and later reassigned in the same scope
+- **WHEN** the language adapter analyzes the file
+- **THEN** no call-initialized binding fact is emitted for that variable
+
+#### Scenario: Rethrown catch variable emits no throw fact
+
+- **GIVEN** a routine that catches an error variable and rethrows that caught variable
+- **WHEN** the language adapter analyzes the file
+- **THEN** no throw type reference fact is emitted for the rethrown variable

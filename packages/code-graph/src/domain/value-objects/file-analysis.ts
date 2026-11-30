@@ -3,7 +3,11 @@ import { type DocumentNode } from './document-node.js'
 import { type SymbolNode } from './symbol-node.js'
 import { type ImportDeclaration } from './import-declaration.js'
 import { type BindingFact } from './binding-fact.js'
-import { type CallFact } from './call-fact.js'
+import {
+  type CallFact,
+  type ReturnPrincipalReferenceFact,
+  type ThrowTypeFact,
+} from './call-fact.js'
 import { type QualifiedReferenceFact } from './qualified-reference-fact.js'
 import { type ReferenceFacts } from './symbol-reference.js'
 
@@ -33,12 +37,18 @@ export interface FileAnalysisDraft {
   readonly namespace?: string
   /** Separator joining `namespace` and a symbol name in qualified names; defaults to `.`. */
   readonly namespaceSeparator?: string
+  /** Optional cleaned file-level documentation extracted by the language adapter. */
+  readonly fileDescription?: string | undefined
   readonly fileNode?: FileNode
   readonly documentNode?: DocumentNode
   readonly symbols: readonly SymbolNode[]
   readonly imports: readonly ImportDeclaration[]
   readonly bindingFacts: readonly BindingFact[]
   readonly callFacts: readonly CallFact[]
+  /** Optional adapter-emitted unwrapped principal return-type reference facts. */
+  readonly returnPrincipalFacts?: readonly ReturnPrincipalReferenceFact[] | undefined
+  /** Optional adapter-emitted throw error-type reference facts. */
+  readonly throwFacts?: readonly ThrowTypeFact[] | undefined
   /** Optional language-semantic reference facts, additive to legacy nodes and relations. */
   readonly referenceFacts?: ReferenceFacts
   /** Optional syntactic evidence of `qualifier.name` references (see QualifiedReferenceFact). */

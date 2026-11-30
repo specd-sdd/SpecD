@@ -99,6 +99,8 @@ function setup() {
         CALLS: 0,
         CONSTRUCTS: 0,
         USES_TYPE: 0,
+        RETURNS: 0,
+        THROWS: 0,
         EXPORTS: 0,
         DEPENDS_ON: 0,
         COVERS_FILE: 0,

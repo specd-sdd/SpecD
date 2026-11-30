@@ -3168,3 +3168,113 @@ class LoginController {
     })
   })
 })
+
+describe('symbol contracts', () => {
+  const analyze = (filePath: string, content: string) => {
+    const session = new InMemoryIndexSession()
+    session.registerFile({
+      filePath,
+      projectRelativePath: filePath,
+      language: 'php',
+      contentHash: 'x',
+      workspace: 'ws',
+    })
+    return baseAdapter.analyzeFile(filePath, content, { session, workspaceName: 'ws' })
+  }
+
+  it('Given header PHPDoc and @return/@throws, When analyzed, Then description supplements and namespace throws dedup', () => {
+    const draft = analyze(
+      'ws:src/Repo.php',
+      [
+        '<?php',
+        '/**',
+        ' * App domain helpers.',
+        ' */',
+        'namespace App\\Domain;',
+        '',
+        'use App\\Domain\\NotFoundError;',
+        '',
+        'class Repo {',
+        '  /**',
+        '   * @return ?Change',
+        '   * @throws \\App\\Domain\\NotFoundError',
+        '   */',
+        '  public function load($id) {',
+        '    throw new NotFoundError();',
+        '  }',
+        '}',
+        '',
+        'class Change {}',
+        'class NotFoundError extends \\Exception {}',
+      ].join('\n'),
+    )
+    const load = draft.symbols.find((symbol) => symbol.name === 'load')!
+    const principal = draft.returnPrincipalFacts?.find((fact) => fact.symbolId === load.id)
+    const ctorCall = draft.callFacts.find((fact) => fact.name === 'NotFoundError')
+
+    expect(draft.fileDescription).toBe('App domain helpers.')
+    expect(load.returnTypeText).toBe('?Change')
+    expect(load.returnTypeSupplement).toBe('?Change')
+    expect(principal).toMatchObject({ typeName: 'Change', requiresUnwrap: false })
+    expect(load.throwsText).toBe('NotFoundError')
+    expect(load.throwsText?.split(', ')).toHaveLength(1)
+    expect(ctorCall?.isDirectThrowOperand).toBe(true)
+  })
+
+  it('Given never-reassigned $var = call(), When analyzed, Then CallInitialized emits; reassignment suppresses', () => {
+    const draft = analyze(
+      'ws:src/assign.php',
+      [
+        '<?php',
+        'function assign_ok() {',
+        '  $x = helper();',
+        '  return $x;',
+        '}',
+        'function assign_re() {',
+        '  $x = helper();',
+        '  $x = other();',
+        '  return $x;',
+        '}',
+        'function helper() { return 1; }',
+        'function other() { return 2; }',
+      ].join('\n'),
+    )
+    const okCall = draft.callFacts.find(
+      (fact) =>
+        fact.name === 'helper' &&
+        fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'assign_ok')?.id,
+    )
+    const reCalls = draft.callFacts.filter(
+      (fact) =>
+        fact.callerSymbolId === draft.symbols.find((symbol) => symbol.name === 'assign_re')?.id,
+    )
+
+    expect(okCall?.assignedBindingName).toBe('x')
+    expect(
+      draft.bindingFacts.some(
+        (fact) => fact.sourceKind === BindingSourceKind.CallInitialized && fact.name === 'x',
+      ),
+    ).toBe(true)
+    expect(reCalls.every((fact) => fact.assignedBindingName === undefined)).toBe(true)
+  })
+
+  it('Given ?Change and Change|null returns, When analyzed, Then ReturnType targets terminal Change', () => {
+    const draft = analyze(
+      'ws:src/Returns.php',
+      [
+        '<?php',
+        'class Change {}',
+        'function nullable(): ?Change { return null; }',
+        'function union_null(): Change|null { return null; }',
+      ].join('\n'),
+    )
+    const returnFacts = draft.bindingFacts.filter(
+      (fact) => fact.sourceKind === BindingSourceKind.ReturnType,
+    )
+
+    expect(returnFacts.some((fact) => fact.targetName === 'Change')).toBe(true)
+    expect(returnFacts.every((fact) => fact.targetName !== '?Change')).toBe(true)
+    expect(returnFacts.every((fact) => fact.targetName !== 'Change|null')).toBe(true)
+    expect(returnFacts.every((fact) => fact.targetName?.toLowerCase() !== 'null')).toBe(true)
+  })
+})

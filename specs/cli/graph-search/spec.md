@@ -111,6 +111,10 @@ When the exact lookup proves one or more targets, ordering SHALL place every exa
 
 Structured output SHALL expose stable `matchTier` and `matchReasons`. Explicit kind, workspace, and path filters SHALL remain authoritative. An unfiltered search for `Change` MUST rank the exact `Change` logical declaration ahead of CLI or test variables or helper functions named `change`; `--kind variable` SHALL continue to expose those local values. Command signature, filters, snippets, and output formats MUST stay unchanged.
 
+### Requirement: Declaration text in search output
+
+`specd graph search` SHALL surface the flat `declarationText` field from `runGraphSearch` symbol summaries in `text`, `json`, and `toon` output formats (omitting or leaving it absent when `undefined`), and SHALL update its CLI output schema and `docs/cli/graph.md` documentation to reflect the explicit symbol summary shape with `declarationText` rather than raw `SymbolNode`.
+
 ## Constraints
 
 - The CLI contains no search-plan, candidate-merging, ranking, deduplication, or limit logic; it delegates one request to the Code Graph search use case.

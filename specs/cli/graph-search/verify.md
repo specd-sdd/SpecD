@@ -629,3 +629,12 @@
 - **THEN** that member is an exact hit
 - **AND** the full query is still searched
 - **AND** the CLI does not treat `::` as its own syntax
+
+### Requirement: Declaration text in search output
+
+#### Scenario: CLI graph search surfaces declarationText across text, json, and toon formats
+
+- **GIVEN** a symbol hit from `runGraphSearch` carrying `declarationText`
+- **WHEN** `specd graph search` runs with `--format text`, `--format json`, and `--format toon`
+- **THEN** each format displays or serializes the flat `declarationText` field
+- **AND** no other internal contract fields appear in the serialized output

@@ -1,6 +1,16 @@
 import { type FileCategory, type FileNode } from '../value-objects/file-node.js'
 import { type DocumentNode } from '../value-objects/document-node.js'
 import { type SymbolNode } from '../value-objects/symbol-node.js'
+
+/**
+ * Incoming symbol-dependency row returned by {@link GraphStore.getIncomingSymbolDependencies}.
+ */
+export interface IncomingSymbolDependency {
+  readonly symbol: SymbolNode
+  readonly dependentSymbolId: string
+  readonly dependentLogicalId: string | undefined
+  readonly dependentFilePath: string
+}
 import { type SpecNode } from '../value-objects/spec-node.js'
 import { type Relation } from '../value-objects/relation.js'
 import { type RelationType } from '../value-objects/relation-type.js'
@@ -874,11 +884,13 @@ export abstract class GraphStore {
   abstract rebuildFtsIndexes(): Promise<void>
 
   /**
-   * Returns all (symbol, caller) pairs in the graph, one row per caller.
+   * Returns all incoming symbol-dependency rows across `SYMBOL_DEPENDENCY_RELATION_TYPES`
+   * (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`).
    * Used for batch hotspot computation — avoids N+1 per-symbol queries.
-   * @returns An array of objects containing the target symbol and its caller's file path.
+   * The store only performs the join; risk-unit deduplication remains in the domain service.
+   * @returns Incoming symbol dependency rows with dependent physical and nullable logical identities.
    */
-  abstract getSymbolCallers(): Promise<Array<{ symbol: SymbolNode; callerFilePath: string }>>
+  abstract getIncomingSymbolDependencies(): Promise<IncomingSymbolDependency[]>
 
   /**
    * Returns the number of files that import each file in the graph.

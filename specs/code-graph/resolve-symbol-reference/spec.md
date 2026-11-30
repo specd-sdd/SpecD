@@ -139,6 +139,18 @@ cycle-safe bounded traversal rather than scan the complete graph once per refere
 Candidate ordering, provenance ordering, status, and reason codes SHALL be identical
 across supported graph-store backends for equivalent graph contents.
 
+### Requirement: Return principal resolution and return-driven binding typing
+
+The symbol resolver SHALL resolve adapter-emitted principal return-type references and perform conservative return-driven local binding typing using only language-neutral facts from the shared model:
+
+- **Logical return principal derivation**: for each declaration carrying an adapter-emitted principal return-type reference, resolve the reference conservatively to a single indexed `LogicalSymbol.id` (`returnPrincipalLogicalId`). When a callee `LogicalSymbol` has multiple declaration occurrences, inspect `DeclarationOccurrence.form`: if any `signature` occurrences exist, consider only `signature` occurrences; ignore occurrences with no principal reference (which includes language top types already omitted by the adapter); accept the principal if and only if all remaining occurrences agree on the same `LogicalSymbol.id`, otherwise treat as ambiguous and record the rejection reason.
+- **Return-driven binding typing**: when a local binding carries a call-initialized binding fact (emitted by the adapter only for single-initializer never-reassigned bindings), resolve the callee and adopt its logical `returnPrincipalLogicalId` if and only if:
+  1. the callee resolves deterministically to a single logical target with an unambiguous `returnPrincipalLogicalId`,
+  2. if `returnPrincipalRequiresUnwrap` is `true`, the call fact has `unwrappedAtCallSite === true`, and
+  3. the typing chain depth within the routine does not exceed **3** (covering direct call chains such as `repo.load(id).archive()` and bindings initialized from previously typed bindings).
+- **Owner-based member resolution and `throw factory()`**: member calls on a return-typed receiver SHALL resolve directly against members owned by the resolved `returnPrincipalLogicalId` (avoiding per-file candidate bias). A call marked as a direct throw operand (`throw factory()`) SHALL emit a `THROWS` relation to the callee's resolved `returnPrincipalLogicalId` target when unambiguous.
+- **Resolution steps**: every accepted or rejected return-principal and return-driven typing step SHALL record a named deterministic reason in `resolution_steps` (e.g. `return-principal-resolved`, `return-type-missing`, `return-principal-ambiguous`, `overload-return-mismatch`, `callee-unresolved`, `unwrap-required-missing`, `inference-depth-exceeded`) anchored to a file-mappable `fromId` so incremental closure reaches dependents on subsequent contract edits.
+
 ## Constraints
 
 - Resolution MUST NOT mutate stored implementation links or archived sidecars.

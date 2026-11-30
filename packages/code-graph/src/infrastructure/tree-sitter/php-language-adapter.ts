@@ -42,7 +42,20 @@ import {
 import { type ImportDeclaration } from '../../domain/value-objects/import-declaration.js'
 import { ImportDeclarationKind } from '../../domain/value-objects/import-declaration-kind.js'
 import { BindingSourceKind, type BindingFact } from '../../domain/value-objects/binding-fact.js'
-import { CallForm, type CallFact } from '../../domain/value-objects/call-fact.js'
+import {
+  CallForm,
+  type CallFact,
+  type ReturnPrincipalReferenceFact,
+  type ThrowTypeFact,
+} from '../../domain/value-objects/call-fact.js'
+import { type SourceLocation } from '../../domain/value-objects/source-location.js'
+import {
+  cleanCommentText,
+  extractFileDescription,
+  formatCanonicalThrows,
+  normalizeContractText,
+  type HeaderCommentBlock,
+} from './comment-and-doc-helpers.js'
 import { ensureLanguagesRegistered } from './register-languages.js'
 import {
   type FileAnalysisDraft,
@@ -308,17 +321,767 @@ function nodeKind(node: SgNode): string {
   return String(node.kind())
 }
 
+const PHP_OMITTED_RETURN_TYPES = new Set<string>([
+  'void',
+  'never',
+  'mixed',
+  'object',
+  'string',
+  'int',
+  'integer',
+  'float',
+  'double',
+  'bool',
+  'boolean',
+  'array',
+  'callable',
+  'iterable',
+  'null',
+  'true',
+  'false',
+  'resource',
+  'numeric',
+  'scalar',
+  'list',
+  'class-string',
+  'non-empty-string',
+  'positive-int',
+  'negative-int',
+])
+
+const PHP_RETURN_TYPE_NODE_KINDS = new Set<string>([
+  'optional_type',
+  'named_type',
+  'primitive_type',
+  'union_type',
+  'intersection_type',
+  'disjunctive_normal_form_type',
+  'bottom_type',
+  'return_type',
+])
+
+const PHP_NESTED_SCOPE_KINDS = new Set<string>([
+  'function_definition',
+  'method_declaration',
+  'anonymous_function',
+  'arrow_function',
+  'class_declaration',
+  'anonymous_class',
+  'interface_declaration',
+  'trait_declaration',
+  'enum_declaration',
+])
+
+const PHP_TOP_LEVEL_DECLARATION_KINDS = new Set<string>([
+  'function_definition',
+  'class_declaration',
+  'interface_declaration',
+  'enum_declaration',
+  'trait_declaration',
+  'const_declaration',
+])
+
 /**
- * Extracts the preceding comment text for a node, if any.
- * @param node - The AST node.
- * @returns The comment text, or undefined.
+ * Converts an AST node into a 1-based SourceLocation.
+ * @param node - AST node.
+ * @param filePath - Workspace-prefixed file path.
+ * @returns SourceLocation for the node.
  */
-function extractComment(node: SgNode): string | undefined {
+function phpNodeLocation(node: SgNode, filePath: string): SourceLocation {
+  const range = node.range()
+  return {
+    filePath,
+    line: range.start.line + 1,
+    column: range.start.column,
+    endLine: range.end.line + 1,
+    endColumn: range.end.column,
+  }
+}
+
+/**
+ * Returns whether raw comment text is a single-line comment (`//` or `#`).
+ * @param raw - Raw comment text.
+ * @returns True if single-line comment.
+ */
+function isPhpLineComment(raw: string): boolean {
+  const trimmed = raw.trimStart()
+  return trimmed.startsWith('//') || trimmed.startsWith('#')
+}
+
+/**
+ * Extracts the preceding raw comment text for a node, merging adjacent single-line comments.
+ * @param node - The AST node.
+ * @returns The raw comment text, or undefined.
+ */
+function extractRawComment(node: SgNode): string | undefined {
   const prev = node.prev()
-  if (prev && nodeKind(prev) === 'comment') {
-    return prev.text()
+  if (!prev || nodeKind(prev) !== 'comment') return undefined
+  const prevText = prev.text()
+  if (!isPhpLineComment(prevText)) {
+    return prevText
+  }
+  const parts: string[] = [prevText]
+  let cursor: SgNode = prev
+  while (true) {
+    const earlier = cursor.prev()
+    if (!earlier || nodeKind(earlier) !== 'comment') break
+    const earlierText = earlier.text()
+    if (!isPhpLineComment(earlierText)) break
+    if (earlier.range().end.line + 1 !== cursor.range().start.line) break
+    parts.unshift(earlierText)
+    cursor = earlier
+  }
+  return parts.join('\n')
+}
+
+/**
+ * Extracts cleaned file-level description from leading PHP header comment blocks.
+ * @param root - Parsed PHP program root node.
+ * @param symbols - Extracted symbols in the file.
+ * @returns Cleaned file description or undefined.
+ */
+function extractPhpFileDescription(
+  root: SgNode,
+  symbols: readonly SymbolNode[],
+): string | undefined {
+  const headerBlocks: HeaderCommentBlock[] = []
+  let firstDeclarationLine: number | undefined
+
+  const pushComment = (commentNode: SgNode): void => {
+    const text = commentNode.text()
+    const range = commentNode.range()
+    const startLine = range.start.line + 1
+    const endLine = range.end.line + 1
+    const prevBlock = headerBlocks.at(-1)
+    if (
+      prevBlock !== undefined &&
+      isPhpLineComment(prevBlock.text) &&
+      isPhpLineComment(text) &&
+      prevBlock.endLine + 1 === startLine
+    ) {
+      headerBlocks[headerBlocks.length - 1] = {
+        text: `${prevBlock.text}\n${text}`,
+        startLine: prevBlock.startLine,
+        endLine,
+      }
+      return
+    }
+    headerBlocks.push({ text, startLine, endLine })
+  }
+
+  const collectFromContainer = (container: SgNode): boolean => {
+    for (const child of container.children()) {
+      const k = nodeKind(child)
+      if (k === 'php_tag' || k === 'declare_statement' || k === 'namespace_use_declaration') {
+        continue
+      }
+      if (k === 'comment') {
+        pushComment(child)
+        continue
+      }
+      if (k === 'namespace_definition') {
+        const body = child.children().find((c) => nodeKind(c) === 'compound_statement')
+        if (body !== undefined) {
+          if (collectFromContainer(body)) return true
+        }
+        continue
+      }
+      if (PHP_TOP_LEVEL_DECLARATION_KINDS.has(k)) {
+        firstDeclarationLine = child.range().start.line + 1
+        return true
+      }
+      // Stop at any other executable statement before declarations
+      if (child.isNamed()) {
+        firstDeclarationLine = child.range().start.line + 1
+        return true
+      }
+    }
+    return false
+  }
+
+  collectFromContainer(root)
+
+  if (firstDeclarationLine === undefined && symbols.length > 0) {
+    let minLine = Number.POSITIVE_INFINITY
+    for (const sym of symbols) {
+      if (sym.line < minLine) minLine = sym.line
+    }
+    if (Number.isFinite(minLine)) firstDeclarationLine = minLine
+  }
+
+  return extractFileDescription({ headerBlocks, firstDeclarationLine })
+}
+
+/**
+ * Finds the start index of the first child of `node` that is not an `attribute_list`.
+ * @param node - Declaration AST node.
+ * @returns Character start index in source content.
+ */
+function phpDeclarationStartWithoutAttributes(node: SgNode): number {
+  for (const child of node.children()) {
+    if (nodeKind(child) !== 'attribute_list') {
+      return child.range().start.index
+    }
+  }
+  return node.range().start.index
+}
+
+/**
+ * Extracts normalized native declaration header for a function, method, class, interface, trait, or enum.
+ * Excludes leading `#[...]` attributes, `{...}` bodies, and trailing `;`.
+ * @param node - Declaration AST node.
+ * @param content - Full source text.
+ * @returns Normalized declaration text, or undefined.
+ */
+function extractPhpContainerOrCallableDeclarationText(
+  node: SgNode,
+  content: string,
+): string | undefined {
+  const startIndex = phpDeclarationStartWithoutAttributes(node)
+  let endIndex = node.range().end.index
+  for (const child of node.children()) {
+    const k = nodeKind(child)
+    if (k === 'compound_statement' || k === 'declaration_list' || k === 'enum_declaration_list') {
+      endIndex = child.range().start.index
+      break
+    }
+  }
+  if (endIndex <= startIndex) return undefined
+  return normalizeContractText(content.slice(startIndex, endIndex))
+}
+
+/**
+ * Extracts normalized native declaration header for a PHP property element or const element.
+ * Excludes leading `#[...]` attributes, initializers, and trailing `;`.
+ * @param containerNode - Enclosing `property_declaration` or `const_declaration` node.
+ * @param firstElementKind - Child kind (`property_element` or `const_element`).
+ * @param memberNameText - Exact member spelling (e.g. `$foo` or `BAR`).
+ * @param content - Full source text.
+ * @returns Normalized declaration text, or undefined.
+ */
+function extractPhpFieldOrConstDeclarationText(
+  containerNode: SgNode,
+  firstElementKind: 'property_element' | 'const_element',
+  memberNameText: string,
+  content: string,
+): string | undefined {
+  const startIndex = phpDeclarationStartWithoutAttributes(containerNode)
+  const firstElement = containerNode.children().find((c) => nodeKind(c) === firstElementKind)
+  if (!firstElement) return undefined
+  const prefix = content.slice(startIndex, firstElement.range().start.index)
+  return normalizeContractText(`${prefix} ${memberNameText}`)
+}
+
+/**
+ * Extracts normalized native declaration header for a PHP enum case (`case Name`).
+ * Excludes leading `#[...]` attributes, backed value initializer, and trailing `;`.
+ * @param enumCaseNode - `enum_case` AST node.
+ * @param nameNode - Enum case name node.
+ * @param content - Full source text.
+ * @returns Normalized declaration text, or undefined.
+ */
+function extractPhpEnumCaseDeclarationText(
+  enumCaseNode: SgNode,
+  nameNode: SgNode,
+  content: string,
+): string | undefined {
+  const startIndex = phpDeclarationStartWithoutAttributes(enumCaseNode)
+  const endIndex = nameNode.range().end.index
+  if (endIndex <= startIndex) return undefined
+  return normalizeContractText(content.slice(startIndex, endIndex))
+}
+
+/**
+ * Finds the native PHP return type AST node on a function or method declaration.
+ * @param node - `function_definition` or `method_declaration` node.
+ * @returns Return type node, or undefined when untyped.
+ */
+function findPhpReturnTypeNode(node: SgNode): SgNode | undefined {
+  const fromField = node.field('return_type')
+  if (fromField !== null) return fromField
+
+  let seenParams = false
+  for (const child of node.children()) {
+    const k = nodeKind(child)
+    if (k === 'formal_parameters') {
+      seenParams = true
+      continue
+    }
+    if (k === 'compound_statement') break
+    if (seenParams && PHP_RETURN_TYPE_NODE_KINDS.has(k)) {
+      return child
+    }
   }
   return undefined
+}
+
+/**
+ * Extracts the first balanced type expression token from a PHPDoc tag remainder.
+ * @param rest - Text following `@return` or `@throws`.
+ * @returns The extracted type expression, or undefined.
+ */
+function extractFirstPhpDocTypeToken(rest: string): string | undefined {
+  const trimmed = rest.trim()
+  if (trimmed.length === 0) return undefined
+  let depth = 0
+  let i = 0
+  while (i < trimmed.length) {
+    const ch = trimmed[i]
+    if (ch === undefined) break
+    if (ch === '<' || ch === '(' || ch === '{' || ch === '[') {
+      depth++
+    } else if (ch === '>' || ch === ')' || ch === '}' || ch === ']') {
+      if (depth > 0) depth--
+    } else if (depth === 0 && /\s/.test(ch)) {
+      const after = trimmed.slice(i)
+      const opMatch = /^\s*([|&])\s*/.exec(after)
+      if (opMatch !== null) {
+        i += opMatch[0].length
+        continue
+      }
+      break
+    }
+    i++
+  }
+  const token = trimmed.slice(0, i).trim()
+  return token.length > 0 ? token : undefined
+}
+
+/**
+ * Splits a PHP type expression on top-level `|` union separators.
+ * @param typeText - Type expression text.
+ * @returns Array of trimmed union branches.
+ */
+function splitPhpTopLevelUnion(typeText: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < typeText.length; i++) {
+    const ch = typeText[i]
+    if (ch === undefined) break
+    if (ch === '<' || ch === '(' || ch === '{' || ch === '[') {
+      depth++
+    } else if (ch === '>' || ch === ')' || ch === '}' || ch === ']') {
+      if (depth > 0) depth--
+    } else if (ch === '|' && depth === 0) {
+      parts.push(typeText.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(typeText.slice(start).trim())
+  return parts.filter((part) => part.length > 0)
+}
+
+/**
+ * Extracts the normalized `@return` type from a cleaned PHPDoc comment.
+ * @param cleanedComment - Cleaned PHPDoc comment text.
+ * @returns Normalized return type string, or undefined.
+ */
+function extractPhpDocReturnType(cleanedComment: string | undefined): string | undefined {
+  if (cleanedComment === undefined) return undefined
+  for (const line of cleanedComment.split('\n')) {
+    const match = /^\s*@return\s+(.+)$/i.exec(line)
+    if (match === null) continue
+    const token = extractFirstPhpDocTypeToken(match[1] ?? '')
+    if (token !== undefined) {
+      return normalizeContractText(token)
+    }
+  }
+  return undefined
+}
+
+/**
+ * Splits a written PHP type name into its simple type name and optional namespace qualifier.
+ * @param written - Raw PHP type spelling (e.g. `\App\Domain\User` or `User`).
+ * @returns Type name and optional qualifier, or undefined if not a valid PHP type identifier.
+ */
+function splitPhpTypeName(
+  written: string,
+): { readonly typeName: string; readonly qualifier?: string } | undefined {
+  const trimmed = written.trim().replace(/^\\+/, '')
+  if (trimmed.length === 0) return undefined
+  const segments = trimmed.split('\\').filter(Boolean)
+  if (segments.length === 0) return undefined
+  for (const segment of segments) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment)) return undefined
+  }
+  const typeName = segments[segments.length - 1]
+  if (typeName === undefined) return undefined
+  if (segments.length === 1) {
+    return { typeName }
+  }
+  return { typeName, qualifier: segments.slice(0, -1).join('\\') }
+}
+
+/**
+ * Resolves a written PHP type name to a normalized namespace/import-qualified deduplication key.
+ * @param written - Written PHP type spelling.
+ * @param namespace - Current file namespace, if any.
+ * @param imports - File `use` import declarations.
+ * @returns Lowercased canonical qualified type key.
+ */
+function resolvePhpQualifiedTypeKey(
+  written: string,
+  namespace: string | undefined,
+  imports: readonly ImportDeclaration[],
+): string {
+  const trimmed = written.trim()
+  if (trimmed.startsWith('\\')) {
+    return trimmed.replace(/^\\+/, '').toLowerCase()
+  }
+  const [first = '', ...rest] = trimmed.split('\\')
+  const matchedImport = imports.find(
+    (imp) => imp.kind === ImportDeclarationKind.Named && imp.localName === first,
+  )
+  if (matchedImport !== undefined) {
+    const base = matchedImport.specifier.replace(/^\\+/, '')
+    return [base, ...rest].join('\\').toLowerCase()
+  }
+  if (namespace !== undefined && namespace.length > 0) {
+    return `${namespace}\\${trimmed}`.toLowerCase()
+  }
+  return trimmed.toLowerCase()
+}
+
+/**
+ * Extracts a `ReturnPrincipalReferenceFact` from a PHP return type string when a single
+ * non-primitive principal type can be determined.
+ *
+ * @param params - Symbol, return type text, enclosing class name, and location info.
+ * @param params.symbolId - Id of the callable symbol that owns the return type.
+ * @param params.filePath - Absolute path of the file containing the symbol.
+ * @param params.returnTypeText - Canonical return type text to parse.
+ * @param params.enclosingClassName - Enclosing class name for `self`/`static`/`$this` resolution.
+ * @param params.location - Source location of the return type evidence.
+ * @returns ReturnPrincipalReferenceFact or undefined.
+ */
+function extractPhpReturnPrincipal(params: {
+  readonly symbolId: string
+  readonly filePath: string
+  readonly returnTypeText: string
+  readonly enclosingClassName?: string | undefined
+  readonly location: SourceLocation
+}): ReturnPrincipalReferenceFact | undefined {
+  let candidate = params.returnTypeText.trim()
+  while (candidate.startsWith('(') && candidate.endsWith(')')) {
+    candidate = candidate.slice(1, -1).trim()
+  }
+  if (candidate.startsWith('?')) {
+    candidate = candidate.slice(1).trim()
+  }
+
+  const unionParts = splitPhpTopLevelUnion(candidate)
+  const nonNullParts = unionParts.filter((part) => part.toLowerCase() !== 'null')
+  if (nonNullParts.length !== 1) return undefined
+
+  let principal = nonNullParts[0]
+  if (principal === undefined) return undefined
+  if (principal.startsWith('?')) {
+    principal = principal.slice(1).trim()
+  }
+
+  // Omit intersections, generics, array shapes, array suffixes, and callables
+  if (/[&<>\[\](){},\s]/.test(principal)) return undefined
+
+  const lower = principal.toLowerCase()
+  if (lower === 'self' || lower === 'static' || lower === '$this') {
+    if (params.enclosingClassName === undefined) return undefined
+    return {
+      symbolId: params.symbolId,
+      filePath: params.filePath,
+      typeName: params.enclosingClassName,
+      requiresUnwrap: false,
+      location: params.location,
+    }
+  }
+
+  if (PHP_OMITTED_RETURN_TYPES.has(lower)) return undefined
+
+  const parsed = splitPhpTypeName(principal)
+  if (parsed === undefined) return undefined
+
+  return {
+    symbolId: params.symbolId,
+    filePath: params.filePath,
+    typeName: parsed.typeName,
+    ...(parsed.qualifier !== undefined ? { qualifier: parsed.qualifier } : {}),
+    requiresUnwrap: false,
+    location: params.location,
+  }
+}
+
+/**
+ * Internal throw evidence entry before canonical formatting and ThrowTypeFact emission.
+ */
+interface PhpThrowEntry {
+  readonly displayName: string
+  readonly normalizedKey: string
+  readonly typeName: string
+  readonly qualifier?: string | undefined
+  readonly source: 'body' | 'documentation'
+  readonly location: SourceLocation
+}
+
+/**
+ * Collects own-body `throw new X(...)` entries for a function or method without descending
+ * into nested callables or classes. Rethrown variables (`throw $e`) are ignored.
+ * @param callableNode - `function_definition` or `method_declaration` node.
+ * @param filePath - Workspace-prefixed file path.
+ * @param namespace - File namespace, if any.
+ * @param imports - File `use` imports.
+ * @returns Ordered own-body throw entries.
+ */
+function collectOwnBodyThrows(
+  callableNode: SgNode,
+  filePath: string,
+  namespace: string | undefined,
+  imports: readonly ImportDeclaration[],
+): PhpThrowEntry[] {
+  const body = callableNode.children().find((c) => nodeKind(c) === 'compound_statement')
+  if (!body) return []
+
+  const entries: PhpThrowEntry[] = []
+  const walkBody = (node: SgNode): void => {
+    const k = nodeKind(node)
+    if (PHP_NESTED_SCOPE_KINDS.has(k)) return
+
+    if (k === 'throw_expression') {
+      let operand = node.children().find((c) => c.isNamed())
+      while (operand !== undefined && nodeKind(operand) === 'parenthesized_expression') {
+        operand = operand.children().find((c) => c.isNamed())
+      }
+      if (operand !== undefined && nodeKind(operand) === 'object_creation_expression') {
+        const classNode =
+          operand.field('class') ??
+          operand.children().find((c) => {
+            const ck = nodeKind(c)
+            return ck === 'name' || ck === 'qualified_name'
+          })
+        const rawWritten = classNode?.text().trim()
+        if (rawWritten !== undefined && rawWritten.length > 0) {
+          const parsed = splitPhpTypeName(rawWritten)
+          if (parsed !== undefined) {
+            entries.push({
+              displayName: rawWritten,
+              normalizedKey: resolvePhpQualifiedTypeKey(rawWritten, namespace, imports),
+              typeName: parsed.typeName,
+              ...(parsed.qualifier !== undefined ? { qualifier: parsed.qualifier } : {}),
+              source: 'body',
+              location: phpNodeLocation(operand, filePath),
+            })
+          }
+        }
+      }
+      return
+    }
+
+    for (const child of node.children()) {
+      walkBody(child)
+    }
+  }
+
+  walkBody(body)
+  return entries
+}
+
+/**
+ * Extracts PHPDoc `@throws` entries from a cleaned comment.
+ * @param cleanedComment - Cleaned PHPDoc comment text.
+ * @param fallbackLocation - Source location to attribute doc throw facts to.
+ * @param namespace - File namespace, if any.
+ * @param imports - File `use` imports.
+ * @returns Ordered PHPDoc throw entries.
+ */
+function extractPhpDocThrows(
+  cleanedComment: string | undefined,
+  fallbackLocation: SourceLocation,
+  namespace: string | undefined,
+  imports: readonly ImportDeclaration[],
+): PhpThrowEntry[] {
+  if (cleanedComment === undefined) return []
+  const entries: PhpThrowEntry[] = []
+  for (const line of cleanedComment.split('\n')) {
+    const match = /^\s*@throws\s+(.+)$/i.exec(line)
+    if (match === null) continue
+    const token = extractFirstPhpDocTypeToken(match[1] ?? '')
+    if (token === undefined) continue
+    for (const part of splitPhpTopLevelUnion(token)) {
+      const cleanedPart = part.replace(/^\?/, '').trim()
+      const parsed = splitPhpTypeName(cleanedPart)
+      if (parsed === undefined) continue
+      entries.push({
+        displayName: cleanedPart,
+        normalizedKey: resolvePhpQualifiedTypeKey(cleanedPart, namespace, imports),
+        typeName: parsed.typeName,
+        ...(parsed.qualifier !== undefined ? { qualifier: parsed.qualifier } : {}),
+        source: 'documentation',
+        location: fallbackLocation,
+      })
+    }
+  }
+  return entries
+}
+
+/**
+ * Checks whether a call or object-creation AST node is the direct operand of a `throw_expression`.
+ * @param node - Call or object-creation AST node.
+ * @returns True if directly thrown.
+ */
+function isDirectThrowOperandNode(node: SgNode): boolean {
+  let parent = node.parent()
+  while (parent !== null && nodeKind(parent) === 'parenthesized_expression') {
+    parent = parent.parent()
+  }
+  return parent !== null && nodeKind(parent) === 'throw_expression'
+}
+
+/**
+ * Records variable write counts per PHP lexical scope (file, function/method, closure, class).
+ * @param root - Root AST node.
+ * @param filePath - File path used as root scope key.
+ * @returns Map from scope key to map of variable name (without `$`) to write count.
+ */
+function collectPhpScopeVariableWriteCounts(
+  root: SgNode,
+  filePath: string,
+): Map<string, Map<string, number>> {
+  const countsByScope = new Map<string, Map<string, number>>()
+
+  const recordWrite = (scopeKey: string, varName: string): void => {
+    const normalized = varName.replace(/^\$/, '')
+    if (normalized.length === 0 || normalized === 'this') return
+    let scopeCounts = countsByScope.get(scopeKey)
+    if (scopeCounts === undefined) {
+      scopeCounts = new Map<string, number>()
+      countsByScope.set(scopeKey, scopeCounts)
+    }
+    scopeCounts.set(normalized, (scopeCounts.get(normalized) ?? 0) + 1)
+  }
+
+  const recordTargetWrites = (scopeKey: string, target: SgNode): void => {
+    const tk = nodeKind(target)
+    if (tk === 'variable_name') {
+      recordWrite(scopeKey, target.text())
+      return
+    }
+    if (tk === 'list_literal' || tk === 'pair' || tk === 'by_ref') {
+      for (const child of target.children()) {
+        recordTargetWrites(scopeKey, child)
+      }
+    }
+  }
+
+  const walk = (node: SgNode, scopeKey: string): void => {
+    const k = nodeKind(node)
+    if (PHP_NESTED_SCOPE_KINDS.has(k)) {
+      const r = node.range()
+      const innerScopeKey = `${k}:${r.start.line + 1}:${r.start.column}`
+      for (const child of node.children()) {
+        walk(child, innerScopeKey)
+      }
+      return
+    }
+
+    if (
+      k === 'simple_parameter' ||
+      k === 'variadic_parameter' ||
+      k === 'property_promotion_parameter'
+    ) {
+      const varNode =
+        node.field('name') ?? node.children().find((c) => nodeKind(c) === 'variable_name')
+      if (varNode !== undefined && varNode !== null) {
+        recordWrite(scopeKey, varNode.text())
+      }
+    } else if (
+      k === 'assignment_expression' ||
+      k === 'augmented_assignment_expression' ||
+      k === 'reference_assignment_expression'
+    ) {
+      const left = node.field('left') ?? node.children().find((c) => c.isNamed())
+      if (left !== undefined && left !== null) {
+        recordTargetWrites(scopeKey, left)
+      }
+    } else if (k === 'update_expression') {
+      const operand = node.children().find((c) => nodeKind(c) === 'variable_name')
+      if (operand !== undefined) {
+        recordWrite(scopeKey, operand.text())
+      }
+    } else if (k === 'catch_clause') {
+      const varNode =
+        node.field('name') ?? node.children().find((c) => nodeKind(c) === 'variable_name')
+      if (varNode !== undefined && varNode !== null) {
+        recordWrite(scopeKey, varNode.text())
+      }
+    } else if (k === 'foreach_statement') {
+      let seenAs = false
+      for (const child of node.children()) {
+        if (!child.isNamed() && child.text() === 'as') {
+          seenAs = true
+          continue
+        }
+        if (seenAs && child.isNamed()) {
+          recordTargetWrites(scopeKey, child)
+          break
+        }
+      }
+    }
+
+    for (const child of node.children()) {
+      walk(child, scopeKey)
+    }
+  }
+
+  walk(root, filePath)
+  return countsByScope
+}
+
+/**
+ * Returns the assigned local binding name (without `$`) when `callNode` is the single
+ * call initializer of a simple `$var = <call>` assignment that is never reassigned in its scope.
+ * @param callNode - Call or object-creation AST node.
+ * @param scopeKey - Enclosing lexical scope key.
+ * @param writeCounts - Precomputed per-scope variable write counts.
+ * @returns Binding name without `$`, or undefined.
+ */
+function getAssignedBindingNameForCall(
+  callNode: SgNode,
+  scopeKey: string,
+  writeCounts: ReadonlyMap<string, ReadonlyMap<string, number>>,
+): string | undefined {
+  let expr: SgNode = callNode
+  let parent = expr.parent()
+  while (parent !== null && nodeKind(parent) === 'parenthesized_expression') {
+    expr = parent
+    parent = expr.parent()
+  }
+  if (parent === null || nodeKind(parent) !== 'assignment_expression') return undefined
+
+  const left = parent.field('left') ?? parent.children().find((c) => c.isNamed())
+  const right =
+    parent.field('right') ??
+    parent
+      .children()
+      .filter((c) => c.isNamed())
+      .at(-1)
+  if (left === null || left === undefined || right === null || right === undefined) return undefined
+
+  // Ensure `expr` is the exact right-hand side of the assignment (not a sub-expression)
+  const exprRange = expr.range()
+  const rightRange = right.range()
+  if (
+    exprRange.start.index !== rightRange.start.index ||
+    exprRange.end.index !== rightRange.end.index
+  ) {
+    return undefined
+  }
+
+  // Only simple `$var = ...`, excluding destructuring `[$a, $b] = ...` / `list(...)`, properties, etc.
+  if (nodeKind(left) !== 'variable_name') return undefined
+  const varName = left.text().replace(/^\$/, '')
+  if (varName.length === 0 || varName === 'this') return undefined
+
+  const writes = writeCounts.get(scopeKey)?.get(varName)
+  return writes === 1 ? varName : undefined
 }
 
 /**
@@ -364,6 +1127,36 @@ function getPhpClassTail(value: string): string {
       .filter(Boolean)
       .at(-1) ?? value
   )
+}
+
+/**
+ * Collects resolvable terminal class/interface names from a PHP return-type spelling
+ * (`?Change`, `Change|null`, `\App\Foo|Bar`), excluding omitted builtins and `null`.
+ * @param returnTypeText - Raw return-type text (may include a leading `:`).
+ * @returns Unique simple type names suitable for BindingSourceKind.ReturnType targets.
+ */
+function collectPhpReturnTypeReferenceNames(returnTypeText: string): string[] {
+  let candidate = returnTypeText.replace(/^:\s*/, '').trim()
+  while (candidate.startsWith('(') && candidate.endsWith(')')) {
+    candidate = candidate.slice(1, -1).trim()
+  }
+  const names = new Set<string>()
+  for (let part of splitPhpTopLevelUnion(candidate)) {
+    if (part.startsWith('?')) {
+      part = part.slice(1).trim()
+    }
+    if (part.toLowerCase() === 'null') continue
+    // Skip intersections, generics, arrays, callables
+    if (/[&<>\[\](){},\s]/.test(part)) continue
+    const lower = part.toLowerCase()
+    if (PHP_OMITTED_RETURN_TYPES.has(lower)) continue
+    if (lower === 'self' || lower === 'static' || lower === '$this') continue
+    const parsed = splitPhpTypeName(part)
+    if (parsed === undefined) continue
+    if (!/^[A-Z]/.test(parsed.typeName)) continue
+    names.add(parsed.typeName)
+  }
+  return [...names]
 }
 
 /**
@@ -787,6 +1580,12 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     const root = sgRoot.root()
     const symbols: SymbolNode[] = []
     const seenSymbol = new Set<string>()
+    const returnPrincipalFacts: ReturnPrincipalReferenceFact[] = []
+    const throwFacts: ThrowTypeFact[] = []
+
+    const namespace = this.findNamespace(root)
+    const imports: ImportDeclaration[] = []
+    this.extractNamespaceUse(root, imports)
 
     const addSymbol = (
       name: string,
@@ -794,12 +1593,19 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       node: SgNode,
       selectionNode: SgNode | null | undefined,
       comment: string | undefined,
-    ): void => {
-      if (!selectionNode) return
+      contracts?: {
+        readonly declarationText?: string | undefined
+        readonly returnTypeText?: string | undefined
+        readonly returnTypeSupplement?: string | undefined
+        readonly throwsText?: string | undefined
+        readonly throwsSupplement?: string | undefined
+      },
+    ): SymbolNode | undefined => {
+      if (!selectionNode) return undefined
       const line = node.range().start.line + 1
       const col = node.range().start.column
       const key = `${kind}:${name}:${line}:${col}`
-      if (seenSymbol.has(key)) return
+      if (seenSymbol.has(key)) return undefined
       try {
         const symbol = createSymbolNode({
           name,
@@ -815,20 +1621,41 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             endLine: selectionNode.range().end.line + 1,
             endColumn: selectionNode.range().end.column,
           },
-          comment,
+          comment: cleanCommentText(comment),
+          ...(contracts?.declarationText !== undefined
+            ? { declarationText: contracts.declarationText }
+            : {}),
+          ...(contracts?.returnTypeText !== undefined
+            ? { returnTypeText: contracts.returnTypeText }
+            : {}),
+          ...(contracts?.returnTypeSupplement !== undefined
+            ? { returnTypeSupplement: contracts.returnTypeSupplement }
+            : {}),
+          ...(contracts?.throwsText !== undefined ? { throwsText: contracts.throwsText } : {}),
+          ...(contracts?.throwsSupplement !== undefined
+            ? { throwsSupplement: contracts.throwsSupplement }
+            : {}),
         })
         seenSymbol.add(key)
         symbols.push(symbol)
+        return symbol
       } catch (error) {
         if (!(error instanceof RangeError)) throw error
+        return undefined
       }
     }
 
-    this.extractSymbolsFromNode(root, filePath, addSymbol)
-    const namespace = this.findNamespace(root)
-
-    const imports: ImportDeclaration[] = []
-    this.extractNamespaceUse(root, imports)
+    this.extractSymbolsFromNode(
+      root,
+      filePath,
+      content,
+      namespace,
+      imports,
+      addSymbol,
+      returnPrincipalFacts,
+      throwFacts,
+    )
+    const fileDescription = extractPhpFileDescription(root, symbols)
     const walkRequires = (node: SgNode): void => {
       const k = nodeKind(node)
       if (
@@ -905,10 +1732,13 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     return {
       language: 'php',
       ...(namespace ? { namespace, namespaceSeparator: '\\' } : {}),
+      ...(fileDescription !== undefined ? { fileDescription } : {}),
       symbols: withEnclosingTypeParents(symbols),
       imports,
       bindingFacts,
       callFacts,
+      returnPrincipalFacts,
+      throwFacts,
       referenceFacts,
       parserState: {
         kind: 'php',
@@ -1807,15 +2637,10 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         const retTypeNode =
           node.field('return_type') ?? node.children().find((c) => nodeKind(c) === 'return_type')
         if (retTypeNode) {
-          const targetName = getPhpClassTail(retTypeNode.text().replace(/^:\s*/, '').trim())
-          if (targetName && /^[A-Z]/.test(targetName)) {
-            addFact(
-              targetName,
-              BindingSourceKind.ReturnType,
-              targetName,
-              retTypeNode.range().start.line + 1,
-              retTypeNode.range().start.column,
-            )
+          const line = retTypeNode.range().start.line + 1
+          const column = retTypeNode.range().start.column
+          for (const targetName of collectPhpReturnTypeReferenceNames(retTypeNode.text())) {
+            addFact(targetName, BindingSourceKind.ReturnType, targetName, line, column)
           }
         }
       } else if (k === 'property_declaration') {
@@ -1921,6 +2746,43 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     }
 
     walk(root)
+
+    const writeCounts = collectPhpScopeVariableWriteCounts(root, filePath)
+    const emitCallInitialized = (node: SgNode, scopeKey: string): void => {
+      const k = nodeKind(node)
+      if (PHP_NESTED_SCOPE_KINDS.has(k)) {
+        const r = node.range()
+        const innerScopeKey = `${k}:${r.start.line + 1}:${r.start.column}`
+        for (const child of node.children()) {
+          emitCallInitialized(child, innerScopeKey)
+        }
+        return
+      }
+
+      if (
+        k === 'function_call_expression' ||
+        k === 'member_call_expression' ||
+        k === 'scoped_call_expression' ||
+        k === 'object_creation_expression'
+      ) {
+        const bindingName = getAssignedBindingNameForCall(node, scopeKey, writeCounts)
+        if (bindingName !== undefined) {
+          addFact(
+            bindingName,
+            BindingSourceKind.CallInitialized,
+            undefined,
+            node.range().start.line + 1,
+            node.range().start.column,
+          )
+        }
+      }
+
+      for (const child of node.children()) {
+        emitCallInitialized(child, scopeKey)
+      }
+    }
+    emitCallInitialized(root, filePath)
+
     return facts
   }
 
@@ -1947,6 +2809,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       createCallableContainmentIndex(symbols, {
         callableKinds: PHP_CALLABLE_KINDS,
       })
+    const writeCounts = collectPhpScopeVariableWriteCounts(root, filePath)
 
     const addFact = (
       form: CallForm,
@@ -1956,10 +2819,15 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       column: number,
       endLine = line,
       endColumn = column,
+      options?: {
+        readonly isDirectThrowOperand?: boolean
+        readonly assignedBindingName?: string | undefined
+      },
     ): void => {
       const location = { filePath, line, column, endLine, endColumn }
       const key = `${form}:${receiverName ?? ''}:${name}:${location.line}:${location.column}`
       if (seen.has(key)) return
+      seen.add(key)
       const callerSymbol = callables.find({ line: location.line, column: location.column })
       facts.push({
         filePath,
@@ -1971,12 +2839,25 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         targetName: name,
         arity: undefined,
         location,
+        ...(options?.isDirectThrowOperand === true ? { isDirectThrowOperand: true } : {}),
+        ...(options?.assignedBindingName !== undefined
+          ? { assignedBindingName: options.assignedBindingName }
+          : {}),
         metadata: undefined,
       })
     }
 
-    const walk = (node: SgNode): void => {
+    const walk = (node: SgNode, scopeKey: string): void => {
       const k = nodeKind(node)
+      if (PHP_NESTED_SCOPE_KINDS.has(k)) {
+        const r = node.range()
+        const innerScopeKey = `${k}:${r.start.line + 1}:${r.start.column}`
+        for (const child of node.children()) {
+          walk(child, innerScopeKey)
+        }
+        return
+      }
+
       if (k === 'object_creation_expression') {
         const classChild =
           node.field('class') ??
@@ -1992,10 +2873,18 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             undefined,
             node.range().start.line + 1,
             node.range().start.column,
+            undefined,
+            undefined,
+            {
+              isDirectThrowOperand: isDirectThrowOperandNode(node),
+              assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+            },
           )
         }
       } else if (k === 'function_call_expression') {
         const callee = node.field('function')
+        const isDirectThrowOperand = isDirectThrowOperandNode(node)
+        const assignedBindingName = getAssignedBindingNameForCall(node, scopeKey, writeCounts)
         if (callee && ['name', 'qualified_name'].includes(nodeKind(callee))) {
           addFact(
             CallForm.Free,
@@ -2005,7 +2894,22 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             node.range().start.column,
             node.range().end.line + 1,
             node.range().end.column,
+            { isDirectThrowOperand, assignedBindingName },
           )
+        } else if (callee && nodeKind(callee) === 'variable_name' && isDirectThrowOperand) {
+          const varName = callee.text().replace(/^\$/, '')
+          if (varName.length > 0) {
+            addFact(
+              CallForm.Free,
+              varName,
+              undefined,
+              node.range().start.line + 1,
+              node.range().start.column,
+              node.range().end.line + 1,
+              node.range().end.column,
+              { isDirectThrowOperand: true, assignedBindingName },
+            )
+          }
         }
       } else if (k === 'scoped_call_expression') {
         const scope = node.field('scope')
@@ -2027,6 +2931,10 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               node.range().start.column,
               node.range().end.line + 1,
               node.range().end.column,
+              {
+                isDirectThrowOperand: isDirectThrowOperandNode(node),
+                assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+              },
             )
           }
         }
@@ -2054,17 +2962,21 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               node.range().start.column,
               node.range().end.line + 1,
               node.range().end.column,
+              {
+                isDirectThrowOperand: isDirectThrowOperandNode(node),
+                assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+              },
             )
           }
         }
       }
 
       for (const child of node.children()) {
-        walk(child)
+        walk(child, scopeKey)
       }
     }
 
-    walk(root)
+    walk(root, filePath)
     return facts
   }
 
@@ -2122,58 +3034,146 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts symbols from PHP AST node.
+   * Extracts symbols, contracts, return principals, and throw facts from a PHP AST node.
    * @param node - AST node.
-   * @param filePath - File path.
-   * @param addSymbol - Callback to register a symbol.
+   * @param filePath - Workspace-prefixed file path.
+   * @param content - Full source text.
+   * @param namespace - Declared PHP namespace, if any.
+   * @param imports - File `use` import declarations.
+   * @param addSymbol - Callback to register a symbol with optional contracts.
+   * @param returnPrincipalFacts - Mutable list of return principal facts.
+   * @param throwFacts - Mutable list of throw type facts.
    */
   private extractSymbolsFromNode(
     node: SgNode,
     filePath: string,
+    content: string,
+    namespace: string | undefined,
+    imports: readonly ImportDeclaration[],
     addSymbol: (
       name: string,
       kind: SymbolKind,
       node: SgNode,
       selectionNode: SgNode | null | undefined,
       comment: string | undefined,
-    ) => void,
+      contracts?: {
+        readonly declarationText?: string | undefined
+        readonly returnTypeText?: string | undefined
+        readonly returnTypeSupplement?: string | undefined
+        readonly throwsText?: string | undefined
+        readonly throwsSupplement?: string | undefined
+      },
+    ) => SymbolNode | undefined,
+    returnPrincipalFacts: ReturnPrincipalReferenceFact[],
+    throwFacts: ThrowTypeFact[],
   ): void {
-    const commentFor = (target: SgNode): string | undefined => extractComment(target)
+    const commentFor = (target: SgNode): string | undefined =>
+      cleanCommentText(extractRawComment(target))
 
     for (const child of node.children()) {
       switch (nodeKind(child)) {
         case 'function_definition': {
           const nameNode = child.field('name')
           const name = nameNode?.text()
-          if (name) addSymbol(name, SymbolKind.Function, child, nameNode, commentFor(child))
+          if (name) {
+            this.emitPhpCallableSymbol({
+              node: child,
+              name,
+              kind: SymbolKind.Function,
+              selectionNode: nameNode,
+              filePath,
+              content,
+              namespace,
+              imports,
+              addSymbol,
+              returnPrincipalFacts,
+              throwFacts,
+            })
+          }
           break
         }
         case 'class_declaration': {
           const nameNode = child.field('name')
           const name = nameNode?.text()
-          if (name) addSymbol(name, SymbolKind.Class, child, nameNode, commentFor(child))
-          this.walkClassBody(child, addSymbol)
+          if (name) {
+            addSymbol(name, SymbolKind.Class, child, nameNode, commentFor(child), {
+              declarationText: extractPhpContainerOrCallableDeclarationText(child, content),
+            })
+          }
+          this.walkClassBody(
+            child,
+            name,
+            filePath,
+            content,
+            namespace,
+            imports,
+            addSymbol,
+            returnPrincipalFacts,
+            throwFacts,
+          )
           break
         }
         case 'interface_declaration': {
           const nameNode = child.field('name')
           const name = nameNode?.text()
-          if (name) addSymbol(name, SymbolKind.Interface, child, nameNode, commentFor(child))
-          this.walkClassBody(child, addSymbol)
+          if (name) {
+            addSymbol(name, SymbolKind.Interface, child, nameNode, commentFor(child), {
+              declarationText: extractPhpContainerOrCallableDeclarationText(child, content),
+            })
+          }
+          this.walkClassBody(
+            child,
+            name,
+            filePath,
+            content,
+            namespace,
+            imports,
+            addSymbol,
+            returnPrincipalFacts,
+            throwFacts,
+          )
           break
         }
         case 'enum_declaration': {
           const nameNode = child.field('name')
           const name = nameNode?.text()
-          if (name) addSymbol(name, SymbolKind.Enum, child, nameNode, commentFor(child))
-          this.walkClassBody(child, addSymbol)
+          if (name) {
+            addSymbol(name, SymbolKind.Enum, child, nameNode, commentFor(child), {
+              declarationText: extractPhpContainerOrCallableDeclarationText(child, content),
+            })
+          }
+          this.walkClassBody(
+            child,
+            name,
+            filePath,
+            content,
+            namespace,
+            imports,
+            addSymbol,
+            returnPrincipalFacts,
+            throwFacts,
+          )
           break
         }
         case 'trait_declaration': {
           const nameNode = child.field('name')
           const name = nameNode?.text()
-          if (name) addSymbol(name, SymbolKind.Type, child, nameNode, commentFor(child))
-          this.walkClassBody(child, addSymbol)
+          if (name) {
+            addSymbol(name, SymbolKind.Type, child, nameNode, commentFor(child), {
+              declarationText: extractPhpContainerOrCallableDeclarationText(child, content),
+            })
+          }
+          this.walkClassBody(
+            child,
+            name,
+            filePath,
+            content,
+            namespace,
+            imports,
+            addSymbol,
+            returnPrincipalFacts,
+            throwFacts,
+          )
           break
         }
         case 'const_declaration': {
@@ -2181,21 +3181,33 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             if (nodeKind(constChild) !== 'const_element') continue
             const nameNode = constChild.child(0)
             if (nameNode && nodeKind(nameNode) === 'name') {
-              addSymbol(
-                nameNode.text(),
-                SymbolKind.Variable,
-                constChild,
-                nameNode,
-                commentFor(child),
-              )
+              const memberName = nameNode.text()
+              addSymbol(memberName, SymbolKind.Variable, constChild, nameNode, commentFor(child), {
+                declarationText: extractPhpFieldOrConstDeclarationText(
+                  child,
+                  'const_element',
+                  memberName,
+                  content,
+                ),
+              })
             }
           }
           break
         }
         case 'namespace_definition': {
           for (const nsChild of child.children()) {
-            if (nodeKind(nsChild) === 'compound_statement')
-              this.extractSymbolsFromNode(nsChild, filePath, addSymbol)
+            if (nodeKind(nsChild) === 'compound_statement') {
+              this.extractSymbolsFromNode(
+                nsChild,
+                filePath,
+                content,
+                namespace,
+                imports,
+                addSymbol,
+                returnPrincipalFacts,
+                throwFacts,
+              )
+            }
           }
           break
         }
@@ -2206,21 +3218,171 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Walks the body of a class declaration node to extract its members.
-   * @param classNode - The class declaration AST node.
+   * Emits a function or method symbol with contracts, return principal, and throw facts.
+   *
+   * @param params - Callable emission inputs.
+   * @param params.node - AST node for the callable declaration.
+   * @param params.name - Symbol name to emit.
+   * @param params.kind - Function or method kind.
+   * @param params.selectionNode - Name/selection node for the symbol range.
+   * @param params.filePath - Absolute path of the file being parsed.
+   * @param params.content - Full file source content.
+   * @param params.namespace - Current PHP namespace, if any.
+   * @param params.imports - Import declarations in scope for type resolution.
+   * @param params.enclosingClassName - Enclosing class name for method return principals.
+   * @param params.addSymbol - Callback that records the emitted symbol node.
+   * @param params.returnPrincipalFacts - Accumulator for return principal facts.
+   * @param params.throwFacts - Accumulator for throw type facts.
+   */
+  private emitPhpCallableSymbol(params: {
+    readonly node: SgNode
+    readonly name: string
+    readonly kind: typeof SymbolKind.Function | typeof SymbolKind.Method
+    readonly selectionNode: SgNode | null | undefined
+    readonly filePath: string
+    readonly content: string
+    readonly namespace: string | undefined
+    readonly imports: readonly ImportDeclaration[]
+    readonly enclosingClassName?: string | undefined
+    readonly addSymbol: (
+      name: string,
+      kind: SymbolKind,
+      node: SgNode,
+      selectionNode: SgNode | null | undefined,
+      comment: string | undefined,
+      contracts?: {
+        readonly declarationText?: string | undefined
+        readonly returnTypeText?: string | undefined
+        readonly returnTypeSupplement?: string | undefined
+        readonly throwsText?: string | undefined
+        readonly throwsSupplement?: string | undefined
+      },
+    ) => SymbolNode | undefined
+    readonly returnPrincipalFacts: ReturnPrincipalReferenceFact[]
+    readonly throwFacts: ThrowTypeFact[]
+  }): void {
+    const cleanedComment = cleanCommentText(extractRawComment(params.node))
+    const declarationText = extractPhpContainerOrCallableDeclarationText(
+      params.node,
+      params.content,
+    )
+    const returnTypeNode = findPhpReturnTypeNode(params.node)
+    const nativeReturnType =
+      returnTypeNode !== undefined ? normalizeContractText(returnTypeNode.text()) : undefined
+    const docReturnType =
+      nativeReturnType === undefined ? extractPhpDocReturnType(cleanedComment) : undefined
+    const returnTypeText = nativeReturnType ?? docReturnType
+    const returnTypeSupplement = nativeReturnType === undefined ? docReturnType : undefined
+
+    const bodyThrows = collectOwnBodyThrows(
+      params.node,
+      params.filePath,
+      params.namespace,
+      params.imports,
+    )
+    const docThrows = extractPhpDocThrows(
+      cleanedComment,
+      phpNodeLocation(params.node, params.filePath),
+      params.namespace,
+      params.imports,
+    )
+    const throwsText = formatCanonicalThrows([
+      ...bodyThrows.map((entry) => ({
+        displayName: entry.displayName,
+        normalizedKey: entry.normalizedKey,
+      })),
+      ...docThrows.map((entry) => ({
+        displayName: entry.displayName,
+        normalizedKey: entry.normalizedKey,
+      })),
+    ])
+    const throwsSupplement = throwsText
+
+    const symbol = params.addSymbol(
+      params.name,
+      params.kind,
+      params.node,
+      params.selectionNode,
+      cleanedComment,
+      {
+        ...(declarationText !== undefined ? { declarationText } : {}),
+        ...(returnTypeText !== undefined ? { returnTypeText } : {}),
+        ...(returnTypeSupplement !== undefined ? { returnTypeSupplement } : {}),
+        ...(throwsText !== undefined ? { throwsText } : {}),
+        ...(throwsSupplement !== undefined ? { throwsSupplement } : {}),
+      },
+    )
+    if (symbol === undefined) return
+
+    if (returnTypeText !== undefined) {
+      const principal = extractPhpReturnPrincipal({
+        symbolId: symbol.id,
+        filePath: params.filePath,
+        returnTypeText,
+        ...(params.enclosingClassName !== undefined
+          ? { enclosingClassName: params.enclosingClassName }
+          : {}),
+        location: phpNodeLocation(returnTypeNode ?? params.node, params.filePath),
+      })
+      if (principal !== undefined) {
+        params.returnPrincipalFacts.push(principal)
+      }
+    }
+
+    const seenThrowKey = new Set<string>()
+    for (const entry of [...bodyThrows, ...docThrows]) {
+      const key = `${entry.source}:${entry.qualifier ?? ''}:${entry.typeName}:${entry.location.line}:${entry.location.column}`
+      if (seenThrowKey.has(key)) continue
+      seenThrowKey.add(key)
+      params.throwFacts.push({
+        sourceSymbolId: symbol.id,
+        filePath: params.filePath,
+        typeName: entry.typeName,
+        ...(entry.qualifier !== undefined ? { qualifier: entry.qualifier } : {}),
+        source: entry.source,
+        location: entry.location,
+      })
+    }
+  }
+
+  /**
+   * Walks the body of a class-like declaration to extract its members with contracts.
+   * @param classNode - Class, interface, trait, or enum declaration AST node.
+   * @param enclosingClassName - Simple name of the enclosing type, when known.
+   * @param filePath - Workspace-prefixed file path.
+   * @param content - Full source text.
+   * @param namespace - Declared PHP namespace, if any.
+   * @param imports - File `use` import declarations.
    * @param addSymbol - Callback to register extracted symbols.
+   * @param returnPrincipalFacts - Mutable list of return principal facts.
+   * @param throwFacts - Mutable list of throw type facts.
    */
   private walkClassBody(
     classNode: SgNode,
+    enclosingClassName: string | undefined,
+    filePath: string,
+    content: string,
+    namespace: string | undefined,
+    imports: readonly ImportDeclaration[],
     addSymbol: (
       name: string,
       kind: SymbolKind,
       node: SgNode,
       selectionNode: SgNode | null | undefined,
       comment: string | undefined,
-    ) => void,
+      contracts?: {
+        readonly declarationText?: string | undefined
+        readonly returnTypeText?: string | undefined
+        readonly returnTypeSupplement?: string | undefined
+        readonly throwsText?: string | undefined
+        readonly throwsSupplement?: string | undefined
+      },
+    ) => SymbolNode | undefined,
+    returnPrincipalFacts: ReturnPrincipalReferenceFact[],
+    throwFacts: ThrowTypeFact[],
   ): void {
-    const commentFor = (target: SgNode): string | undefined => extractComment(target)
+    const commentFor = (target: SgNode): string | undefined =>
+      cleanCommentText(extractRawComment(target))
 
     for (const child of classNode.children()) {
       if (nodeKind(child) !== 'declaration_list' && nodeKind(child) !== 'enum_declaration_list')
@@ -2230,35 +3392,64 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         if (memberKind === 'method_declaration') {
           const nameNode = member.field('name')
           const name = nameNode?.text()
-          if (name) addSymbol(name, SymbolKind.Method, member, nameNode, commentFor(member))
+          if (name) {
+            this.emitPhpCallableSymbol({
+              node: member,
+              name,
+              kind: SymbolKind.Method,
+              selectionNode: nameNode,
+              filePath,
+              content,
+              namespace,
+              imports,
+              ...(enclosingClassName !== undefined ? { enclosingClassName } : {}),
+              addSymbol,
+              returnPrincipalFacts,
+              throwFacts,
+            })
+          }
         } else if (memberKind === 'property_declaration') {
           for (const propChild of member.children()) {
             if (nodeKind(propChild) !== 'property_element') continue
             const varName = propChild.field('name')
             if (!varName) continue
-            const name = varName.text().replace(/^\$/, '')
-            if (name) addSymbol(name, SymbolKind.Property, member, varName, commentFor(member))
+            const rawName = varName.text()
+            const name = rawName.replace(/^\$/, '')
+            if (name) {
+              addSymbol(name, SymbolKind.Property, member, varName, commentFor(member), {
+                declarationText: extractPhpFieldOrConstDeclarationText(
+                  member,
+                  'property_element',
+                  rawName,
+                  content,
+                ),
+              })
+            }
           }
         } else if (memberKind === 'const_declaration') {
           for (const constChild of member.children()) {
             if (nodeKind(constChild) !== 'const_element') continue
             const nameNode = constChild.child(0)
             if (nameNode && nodeKind(nameNode) === 'name') {
-              addSymbol(
-                nameNode.text(),
-                SymbolKind.Property,
-                constChild,
-                nameNode,
-                commentFor(member),
-              )
+              const memberName = nameNode.text()
+              addSymbol(memberName, SymbolKind.Property, constChild, nameNode, commentFor(member), {
+                declarationText: extractPhpFieldOrConstDeclarationText(
+                  member,
+                  'const_element',
+                  memberName,
+                  content,
+                ),
+              })
             }
           }
         } else if (memberKind === 'enum_case') {
           const nameNode =
             member.field('name') ?? member.children().find((c) => nodeKind(c) === 'name')
           const name = nameNode?.text()
-          if (name) {
-            addSymbol(name, SymbolKind.Property, member, nameNode, commentFor(member))
+          if (name && nameNode) {
+            addSymbol(name, SymbolKind.Property, member, nameNode, commentFor(member), {
+              declarationText: extractPhpEnumCaseDeclarationText(member, nameNode, content),
+            })
           }
         }
       }

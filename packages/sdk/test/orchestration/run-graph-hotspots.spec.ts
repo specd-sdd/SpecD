@@ -210,4 +210,84 @@ describe('runGraphHotspots', () => {
 
     expect(result.entries[0]!.projectRelativePath).toBe('packages/core/src/helper.ts')
   })
+
+  describe('symbol contracts', () => {
+    const CONTRACT_FIELDS = [
+      'declarationText',
+      'returnTypeText',
+      'returnTypeSupplement',
+      'throwsText',
+      'throwsSupplement',
+      'returnPrincipalLogicalId',
+      'returnPrincipalRequiresUnwrap',
+    ] as const
+
+    it('projects an explicit summary without any of the seven contract fields', async () => {
+      const rawWithContracts = {
+        totalSymbols: 1,
+        entries: [
+          {
+            symbol: {
+              id: 'sym1',
+              name: 'createKernel',
+              kind: SymbolKind.Function,
+              filePath: 'core:src/kernel.ts',
+              projectRelativePath: 'packages/core/src/kernel.ts',
+              line: 42,
+              column: 1,
+              endLine: 60,
+              endColumn: 1,
+              selectionRange: {
+                startLine: 42,
+                startColumn: 1,
+                endLine: 42,
+                endColumn: 13,
+              },
+              parentId: undefined,
+              comment: 'Create the application kernel.',
+              declarationText: 'function createKernel()',
+              returnTypeText: 'Kernel',
+              returnTypeSupplement: 'Kernel',
+              throwsText: 'KernelError',
+              throwsSupplement: 'KernelError',
+              returnPrincipalLogicalId: 'logical:Kernel',
+              returnPrincipalRequiresUnwrap: true,
+            },
+            score: 95,
+            directCallers: 5,
+            crossWorkspaceCallers: 2,
+            fileImporters: 3,
+            riskLevel: 'HIGH' as RiskLevel,
+          },
+        ],
+        omittedCounts: { tests: 0, ignored: 0 },
+      }
+
+      const mockProvider = {
+        getHotspots: vi.fn().mockResolvedValue(rawWithContracts),
+        open: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as CodeGraphProvider
+
+      const ctx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => mockProvider,
+      }
+
+      const result = await runGraphHotspots(ctx, { provider: mockProvider })
+      const symbol = result.entries[0]!.symbol
+
+      expect(symbol.comment).toBe('Create the application kernel.')
+      expect(symbol.name).toBe('createKernel')
+      for (const field of CONTRACT_FIELDS) {
+        expect(symbol).not.toHaveProperty(field)
+      }
+    })
+  })
 })

@@ -1,0 +1,15 @@
+- op: added
+  description: 'Expose flat declarationText on runGraphSearch explicit symbol summary'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: No presenter formatting$'
+  content: |
+    ### Requirement: Explicit symbol summary with declarationText
+
+    `runGraphSearch` SHALL project each symbol search hit through an explicit, flat, TOON-friendly symbol summary that adds `declarationText?: string` alongside the existing summary fields (`id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, and cleaned `comment`).
+
+    Other internal `SymbolNode` contract fields (`returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL NOT be exposed on search hit summaries.

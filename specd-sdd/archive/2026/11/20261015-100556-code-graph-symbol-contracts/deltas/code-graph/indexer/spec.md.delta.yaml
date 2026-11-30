@@ -1,0 +1,17 @@
+- op: added
+  description: 'Add language-agnostic contract persistence, cross-file principal resolution pass, and incremental closure for contracts'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Package import incremental closure$'
+  content: |
+    ### Requirement: Symbol contract indexing and cross-file principal resolution
+
+    The indexer SHALL orchestrate symbol contract persistence and return-driven typing purely through the language-neutral `LanguageAdapter` contract and shared domain services — it MUST NOT branch on language identifiers, file extensions, or source syntax, and MUST NOT contain stub-specific merging logic.
+
+    - **Pass 1 (per-file extraction and hydration)**: collect `FileNode.description`, cleaned comments, per-declaration contract text fields, unresolved return-principal reference facts, throw facts, and call-initialized binding facts from adapters for changed files, and hydrate persisted contract/principal facts for unchanged files without re-parsing them.
+    - **Pass 2 (ordered cross-file resolution)**: before chunked relation building begins, run a cross-file pass that resolves all adapter-emitted principal return-type references to `returnPrincipalLogicalId` (and persists them onto the declarations), then during relation resolution resolve call-initialized bindings and call chains (bounded at depth 3 per routine) before resolving member calls on typed receivers and `throw factory()` calls. All `RETURNS` and `THROWS` relations SHALL flow through the shared resolution pipeline.
+    - **Incremental equivalence**: `collectAffectedFileClosure` SHALL include `RETURNS` and `THROWS` via `SYMBOL_DEPENDENCY_RELATION_TYPES` and SHALL map persisted inference `resolution_steps` (including rejections) back to caller files (via `local_binding` `fromId` or symbol-to-file owner lookup). Adding, removing, or modifying a callee's return contract or moving a returned/thrown type SHALL produce the exact same persisted graph state on incremental indexing as on a clean full rebuild.

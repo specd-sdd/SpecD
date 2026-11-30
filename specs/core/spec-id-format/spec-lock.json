@@ -37,36 +37,36 @@
   ],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Canonical spec ID `workspace:capabilityPath`; bare path → default; reject unknown workspace and Windows device segments.",
+      "value": "Canonical spec ID `workspace:capabilityPath`; bare path → defaultWorkspace; reject unknown/Windows-device/invalid syntax via parseSpecId.",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:009d5dbd4c9f98247920621b40c2e1713c6cc29d1e355a5be875fd7a6b8ecc13",
-          "lastModified": "2026-09-25T16:14:41.369Z"
+          "hash": "sha256:7760f0ec52565ee3785fa9ccffad8e7f495f229393a48ebfa487b74da32ec1d5",
+          "lastModified": "2026-11-13T16:50:17.836Z"
         },
         "verify.md": {
-          "hash": "sha256:bb919e307be66179994a8d09d77e71932d9b7566f3c5747231550261a2f50253",
-          "lastModified": "2026-09-25T16:14:41.370Z"
+          "hash": "sha256:e5c81dbfca4153c0efafd9fa6b427e27cf11977319230f15fcee3549bb000a87",
+          "lastModified": "2026-11-13T16:47:26.508Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# Spec ID Format\n\n## Rules\n- Format: `workspace:capabilityPath` (colon sep; all `/` in path). Single format everywhere: storage (`change.specIds`, manifest), domain refs, CLI input, metadata `dependsOn`, user output. No internal vs external split.\n- No colon → workspace `default`, whole string = capability path. `auth/login` → `default:auth/login`.\n- Unknown workspace (colon-qualified) → reject.\n- Parse: first `:` → workspace + path (validate workspace exists); else default + full string. `/` never workspace separator.\n- Capability-path segment that is Windows device name MUST reject on every OS. Reserved (case-insensitive, whole segment): `con`, `prn`, `aux`, `nul`, `com1` through `com9`, `lpt1` through `lpt9`. Segment `con-foo` legal. Windows drive letter is not a workspace; spec IDs are not filesystem paths.\n- Acceptors SHOULD normalize bare paths to fully-qualified (`default:capPath`) at system boundary. Domain MAY assume already qualified.\n- `specDependsOn` MUST use fully-qualified IDs (`workspace:capabilityPath`). Bare paths in metadata MUST normalize before storage.\n\n## Constraints\n- Workspace names MUST NOT contain `/` or `:`.\n- Capability paths MUST NOT contain `:`.\n- Separator always `:` — `/` never workspace separator.\n- Default workspace implicit when no colon present.",
+      "value": "# Spec ID Format\n\n## Rules\n- Format: `workspace:capabilityPath` (colon sep; all `/` in path). Single format everywhere: storage (`change.specIds`, manifest), domain refs, CLI input, metadata `dependsOn`, user output. No internal vs external split.\n- Workspace MUST match `^[a-z][a-z0-9-]+$` (≥2 chars; one-char invalid so `c:foo` never drive path) and MUST NOT be Windows device name. Exposed once as `isValidWorkspaceName`; used by `parseSpecId`, `parseSpecPattern`, schema ref parser, config pattern validation, `ConfigLoader`, `specd project init`.\n- Each capability-path segment MUST match `^[a-z0-9_][a-z0-9_-]*$` and MUST NOT be Windows device name (case-insensitive whole segment: `con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`). Segment `con-foo` legal. Same rule for workspace `prefix` segments. No `.`, spaces, commas, quotes, backslashes, `:`, empty.\n- No colon → workspace = `options.defaultWorkspace` (default `default`), whole string = capability path. Where bare means surrounding context (dependsOn traversal, context patterns), caller MUST pass own `defaultWorkspace`; MUST NOT silently assume `default`.\n- Unknown workspace (when workspace set supplied) → `WorkspaceNotFoundError` (`SpecdError`, `WORKSPACE_NOT_FOUND`); quote full ID + list known names. Bare ID checks resolved `defaultWorkspace` same way. Without workspace set: syntax only. One class re-exported domain→application so `instanceof`/`code` identical. Context pattern unknown workspace → `unknown-workspace` warning, matches no specs — not error.\n- `parseSpecId(id, options?)`: (1) reject empty/blank; (2) first `:`; (3) if found: workspace + path, validate name + membership; (4) else defaultWorkspace + full string; (5) validate every segment; (6) return `{ workspace, capPath, specId }` with `specId` always fully-qualified. `/` never workspace separator. `options.workspaces` optional `Iterable<string | { name: string }>`.\n- Invalid → `InvalidSpecIdError` (`INVALID_SPEC_ID`); quote value + violated rule (+ offending segment). Reject: empty, blank, `:`, `workspace:`, `:path`, empty segment (`a//b`, `/a`, `a/`), `.`/`..`, path containing `:`, uppercase/spaces/commas, Windows device segment, one-char workspace, backslash (`/` only separator). Spec IDs are logical ids, not filesystem paths.\n- Remove-from-persisted-`dependsOn` / draft-spec-deps MUST NOT validate syntax (invalid stored dep always removable). Change manifest `specIds` with invalid/bare ID rejected as corrupted on load.\n- Exactly one validator: `parseSpecId` in domain, no I/O. Patterns → `parseSpecPattern` (optional `workspace:`, then `*` / prefix`/*` / exact path); schema refs → schema registry split. No lenient generic splitter. Helpers deriving parts of already-qualified IDs MUST use `parseSpecId`, not raw first-`:` split.\n- Use cases MUST validate+normalize with `parseSpecId` + configured workspaces before use/store; return/store fully-qualified. Delivery adapters (CLI/MCP/SDK) pass raw string unchanged; MUST NOT validate/qualify/normalize, including read-only display paths.\n- Persisted IDs (manifest `specIds`, `specDependsOn`, `spec-lock.json` `dependsOn`/implementation, `metadata.json` `dependsOn`) MUST be fully qualified+valid. Manifest/lock readers reject bare/invalid with typed artifact error; no bare legacy. `metadata.json` write strict, read lenient/self-healing.\n- `specDependsOn` MUST use fully-qualified IDs. Bare paths in metadata MUST normalize before storage.\n\n## Constraints\n- Workspace names `^[a-z][a-z0-9-]+$`; MUST NOT contain `/` or `:`.\n- Capability paths MUST NOT contain `:`; segments `^[a-z0-9_][a-z0-9_-]*$`.\n- Spec IDs MUST NOT contain commas, spaces, uppercase, empty segments, or `\\\\`.\n- Separator always `:` — `/` never workspace separator.\n- Default workspace implicit when no colon at input boundary (`defaultWorkspace`).\n- One validator (`parseSpecId`); patterns and schema refs use own parsers.\n",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:009d5dbd4c9f98247920621b40c2e1713c6cc29d1e355a5be875fd7a6b8ecc13",
-          "lastModified": "2026-09-25T16:14:41.369Z"
+          "hash": "sha256:7760f0ec52565ee3785fa9ccffad8e7f495f229393a48ebfa487b74da32ec1d5",
+          "lastModified": "2026-11-13T16:50:17.836Z"
         },
         "verify.md": {
-          "hash": "sha256:bb919e307be66179994a8d09d77e71932d9b7566f3c5747231550261a2f50253",
-          "lastModified": "2026-09-25T16:14:41.370Z"
+          "hash": "sha256:e5c81dbfca4153c0efafd9fa6b427e27cf11977319230f15fcee3549bb000a87",
+          "lastModified": "2026-11-13T16:47:26.508Z"
         }
       }
     }

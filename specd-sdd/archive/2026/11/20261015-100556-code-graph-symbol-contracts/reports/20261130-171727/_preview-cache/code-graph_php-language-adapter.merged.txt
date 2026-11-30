@@ -1,0 +1,500 @@
+--- spec.md ---
+# PHP Language Adapter
+
+## Purpose
+
+The PHP language adapter translates PHP namespaces, declarations, Composer mappings, static dependencies, and supported framework loader conventions into shared code-graph facts and relations. This spec owns the complete behavior of the built-in PHP adapter.
+
+## Requirements
+
+### Requirement: Supported files and deterministic analysis
+
+`PhpLanguageAdapter` SHALL handle `.php` files as `php`. It SHALL parse supplied content once through the registered Tree-sitter/ast-grep grammar and return one complete `FileAnalysisDraft` containing namespace, symbols, imports, binding and call facts, reference facts, and compact serializable parser state required for Pass 2 relations.
+
+The adapter MUST NOT execute PHP, autoload project code, or retain parser AST nodes in persisted analysis state. Registered loader rules MAY be used only within the indexing session. The adapter SHALL register the parse result in the parser-resource scope of the `IndexSession` (`session.parserResources`), as defined by Requirement: Parser-owned resource registration of `code-graph:language-adapter`. The registration SHALL happen inside `analyzeFile`, immediately after the content is parsed and before any traversal of the parse result, so that the resource is released at the end of the file's epoch even when the analysis throws. The adapter MUST NOT keep parser objects in adapter-private session state, in adapter-instance fields, or in the returned draft.
+
+### Requirement: PHP parser-authoritative structural extraction
+
+The adapter SHALL derive type declarations, traits and adaptations, parameters and return types, namespace uses, require/include expressions, calls, construction, hierarchy clauses, and literal loader invocations from PHP parser nodes whenever the grammar represents them. Brace counting or whole-source regular expressions MUST NOT determine a declaration body, scope, call, construction, or dependency.
+
+CakePHP, CodeIgniter, Yii, Laravel, Zend, Drupal, and other registered framework rules MAY interpret known callee names and literal argument conventions only after the adapter has established the call expression, receiver or static target, arguments, and containing scope from parser nodes. A matching string in a comment, literal, heredoc, or unrelated expression MUST NOT emit a loader, binding, import, or call fact.
+
+Pass 2 alias, construction, member-call, require/include, and loader relation extraction SHALL consume the immutable parser-derived facts produced during the file's analysis. It MUST NOT depend on a parsed syntax tree remaining available after the file's analysis has finished, and it MUST NOT scan callable body text with regular expressions to rediscover those constructs.
+
+Parsing `composer.json` and bounded PSR-4 metadata MAY remain non-AST metadata processing, but that metadata SHALL be prepared once in run-scoped adapter session state before per-file Pass 2 analysis. Pass 2 MUST NOT read the filesystem or consult mutable adapter-instance caches whose contents can leak between indexing sessions. Token extraction MAY operate inside a parser-proven type or literal node, but neither exception permits unbounded reconstruction of PHP source structure.
+
+Namespace uses, require/include expressions, and registered loader calls SHALL emit dependency relations only when resolution evidence identifies a target. The adapter MUST NOT fall back to the first loader candidate when no candidate resolves.
+
+An imported `extends`, `implements`, or trait target SHALL emit its physical hierarchy relation together with exactly one matching shared hierarchy reference fact carrying the parser-derived range of the written `extends`, `implements`, or trait-use name, resolution provenance, and resolved target.
+
+### Requirement: Declaration extraction and ranges
+
+The adapter SHALL extract functions, classes, interfaces, traits, enums, class/interface/trait methods and properties, top-level constant declarations, class constants, and enum cases.
+
+Properties, class constants, and enum cases SHALL be extracted as `SymbolKind.Property`. It SHALL retain the declared namespace separately from the simple symbol name and SHALL map declarations to shared broad kinds without collapsing supported language-specific symbol spaces or member forms.
+
+Each symbol SHALL use the complete parser construct range and exact declared-name `selectionRange` under the shared half-open convention. Attached preceding comments SHALL be retained verbatim. A declaration lacking an authoritative construct or selection range SHALL be omitted rather than approximated.
+
+### Requirement: PHP logical identity and declaring owners
+
+Top-level declarations SHALL use their namespace-qualified module surface. Supported methods, properties, class constants, and enum cases SHALL use the logical identity of the syntactically declaring class, interface, trait, or enum as owner, and their `parentId` SHALL be set to that enclosing container's symbol ID. Owner identities SHALL be derived from parser construct containment and mapped before member logical IDs are created; raw parser IDs and optional `SymbolNode.parentId` MUST NOT be used as canonical owners. Any extracted method whose owner cannot be proven SHALL be omitted from logical member facts rather than represented as ownerless.
+
+Same-name methods declared by different owners MUST remain distinct, including compact same-line declarations. Static and instance methods, constructors, properties, and contract signatures SHALL retain distinct member-form or symbol-space evidence whenever the current syntax projection represents it. Logical identities SHALL remain case-preserving; language-complete case-insensitive lookup and magic property semantics remain unsupported rather than globally lowercased or guessed.
+
+### Requirement: Namespaces, use aliases, and Composer resolution
+
+The adapter SHALL extract namespace declarations and supported class-like `use X as Y` imports. A `use` alias SHALL create a namespace-scoped local binding to its canonical qualified target; it SHALL NOT create a public export or hierarchy edge by itself.
+
+The adapter SHALL provide the `packageResolution` facet with `ecosystem: 'composer'` and the `qualifiedNameResolution` facet. `identity` SHALL read the Composer `name` from the nearest `composer.json` found by the package-root search defined in "Package resolution facet" of `code-graph:language-adapter` and return `{ name, packageRoot, manifestPath }`; the search is bounded by the repository root of the code root, and a `composer.json` without `name` is skipped with a diagnostic for identity purposes while the walk continues within that bound. `prepare` SHALL use the same named-manifest search first (falling back to the nearest nameless `composer.json` only when no named manifest exists within the repository bound), read the workspace's chosen `composer.json` exactly once per call from a single JSON parse (`identity` MAY read the same manifest separately), and store its package name, canonical package root, canonical code root, and canonicalized PSR-4 prefix map as compact immutable data. Selection of the named manifest and extraction of its prepared fields MUST reuse that single parsed value; a predicate or fallback search MUST NOT parse or read the chosen file a second time. The same single-read/single-parse rule applies when the chosen manifest is the nameless fallback. The PSR-4 map SHALL merge `autoload` and `autoload-dev`: when both declare the same prefix, the map keeps every directory of both, with the `autoload` directories before the `autoload-dev` directories, and no directory is lost. `matchSpecifier` SHALL resolve a qualified name to the known `'composer'` package whose PSR-4 prefix is the longest match among the prepared maps of active workspaces (honoring any workspace `graph.package` override or opt-out when effective package ownership is supplied). `entrySurface` SHALL map the qualified name through the matching prefixes of the claiming `request.workspaces` that share `request.packageRoot`, longest prefix first and the directories of one prefix in map order, projecting each candidate file onto every claiming workspace whose `codeRoot` contains it (most specific `codeRoot` first when workspaces are nested) using only the prepared canonical paths and shared indexed-file lookups with no filesystem access (including no `realpathSync`). The first returned candidate that is an indexed file is the file the import depends on, as Composer's autoloader selects the first file that exists; later candidates are fallbacks and do not add dependencies.
+
+A `use` import SHALL first resolve through the exact fully qualified name map: a qualified name is the language's symbol identity, so an exact match in any workspace is the target. When the map has no exact match, the import SHALL call the shared `packageEntryFiles` helper and record the PSR-4 class file of the imported qualified name, in the workspace that owns the resolved candidate, as a file dependency. The adapter publishes no public bindings, so it MUST NOT resolve a symbol target through `resolvePackageExport`. A short class name MUST NOT be matched across workspaces without the qualified name. Repeated Pass 2 resolution SHALL use the prepared compact metadata and perform no filesystem I/O. `qualifiedNameResolution.resolveToPath(qualifiedName, codeRoot, session)` SHALL read the PSR-4 map prepared in the session, not the filesystem, and MUST NOT fall back to an absolute-path lookup of an unindexed file.
+
+A workspace whose `composer.json` has no `name` has no package identity, but it SHALL still resolve qualified names of its own namespaces through its own prepared PSR-4 map (own-PSR-4 fallback) when `packageEntryFiles` did not report `ambiguous-package`. The fallback applies only inside that nameless workspace, resolves only to indexed files by workspace-relative id and never to an absolute path, and a file in an `autoload-dev` directory or classified as a test is a target only when the importing file is itself a test file.
+
+Composer classmap/files, runtime autoloader mutation, and ambiguous case-sensitive filesystem alternatives SHALL remain unsupported until explicitly modeled.
+
+Unresolved imports SHALL return a diagnostic with the reason reported by the helper (including `ambiguous-package`, or `not-exported` when resolved candidates are excluded for a non-test importer). The adapter returns no `import:package` step, because its symbol targets come from the exact qualified-name map rather than from public bindings.
+
+### Requirement: Resolution manifests
+
+`resolutionManifests()` SHALL return exactly `['composer.json']`.
+
+That basename covers both the Composer package `name` and the PSR-4 map the adapter reads in `packageResolution.prepare`. The adapter MUST NOT declare any other resolution manifest.
+
+### Requirement: Static and framework dependency facts
+
+The adapter SHALL extract literal `require`, `require_once`, `include`, and `include_once` dependencies and SHALL drop variable or concatenated expressions unless a registered deterministic rule proves a concrete path. It SHALL retain the current registry-based framework loader support, including the statically recognized CakePHP, CodeIgniter, Yii, Laravel, Symfony, Zend, and equivalent configured class-literal or loader patterns.
+
+Resolved require/include targets and absolute filesystem CakePHP/CodeIgniter candidate paths SHALL be produced through `resolveGraphPath` (or an equivalent that satisfies `code-graph:graph-path-identity`) so that relation targets use portable `/` separators and match indexed file identities from `createSymbolNode` / session `getFileId` on every host, including Windows drive and UNC absolute importers.
+
+Absolute directories prepared from Composer PSR-4 manifests and used for qualified-name candidate construction or indexed-file lookup SHALL be stored and compared in portable `/` form.
+
+Loader facts SHALL produce `IMPORTS` and receiver bindings only when their literal value and indexed candidate paths prove a target. Loaded-instance aliases, explicit constructed instances, and method-local assignments MAY produce `CALLS` within the proven lexical scope. Aliases MUST NOT leak across methods. Runtime service identifiers, arbitrary container lookups, variable loader arguments, and unrelated same-shaped calls SHALL be dropped.
+
+### Requirement: Scoped bindings, calls, types, and construction
+
+The adapter SHALL emit deterministic facts for namespace aliases, callable scopes, typed parameters and returns, typed properties, `new` expressions, `$this`, `self`, `static`, and `parent` receiver forms, explicit instance aliases, and supported framework-managed bindings. It SHALL build `IMPORTS`, `CALLS`, `CONSTRUCTS`, and `USES_TYPE` only when the target is proven by these facts or resolved imports.
+
+The caller SHALL be the innermost enclosing function or method. Reflection, variable class names, dynamic properties, container values, and interprocedural aliases SHALL not produce guessed relations.
+
+### Requirement: PHP caller containment and declaration classification
+
+The adapter SHALL select a call's caller as the innermost supported function, method, or explicitly modeled closure whose complete parser range contains the call. Namespace declarations, classes, traits, interfaces, enums, properties, local variables, or unrelated declarations that only precede the call MUST NOT be selected as callers.
+
+Parameters, namespace aliases, `$this`, local assignments, loaded-instance aliases, and framework-managed names SHALL be lexical bindings. They MAY support deterministic receiver resolution but MUST NOT become independent logical targets unless a PHP declaration rule proves an addressable semantic declaration.
+
+Top-level functions and type declarations SHALL use their namespace-qualified surface; members SHALL use their canonical declaring type owner. Closures or callable variables that receive physical declaration evidence SHALL remain lexical or physical-only unless the adapter defines a deterministic scope-qualified semantic identity. Same-name declarations in distinct namespaces, owners, or lexical scopes MUST remain distinct, and PHP declarations MUST NOT be grouped merely because their simple names match.
+
+### Requirement: PHP hierarchy and provenance evidence
+
+The adapter SHALL extract class and interface `extends` clauses, class `implements` clauses, and trait-use composition when it can preserve PHP semantics. Proven inheritance SHALL emit `EXTENDS`, contract conformance SHALL emit `IMPLEMENTS`, and matching child/contract or child/ancestor members SHALL emit `OVERRIDES` only when both logical owners and member forms are known.
+
+Reference facts SHALL identify child and ancestor, contract, or trait logical owners; the hierarchy/composition kind; applicable source ordering; and ordered provenance steps. They SHALL let the resolver traverse to an owner and then query the requested member under that owner. The reached owner itself MUST NOT be treated as the requested member. Cycles SHALL terminate deterministically.
+
+Trait aliases and `insteadof` conflict adaptation SHALL affect member identity and precedence only when fully parsed and represented. Until then, a trait conflict or adaptation-dependent lookup SHALL remain ambiguous or unresolved and MUST NOT select an arbitrary trait member. A `use` namespace import MUST NOT be confused with trait use.
+
+### Requirement: Public surface and capability truthfulness
+
+Namespace declarations SHALL be addressable through their namespace-qualified logical surfaces. The adapter SHALL not invent module-style public re-export bindings for namespace `use` aliases. It SHALL advertise `hierarchy: true` only while the hierarchy and ordered provenance facts defined here are emitted for supported syntax.
+
+Build-context support SHALL remain false while Composer classmap/files, runtime configuration, and conditional autoload behavior are unsupported. Parse failures, partial framework resolution, and unsupported semantics SHALL be represented through shared coverage rather than name-only inference. Outputs SHALL be deterministic for identical content and context.
+
+### Requirement: Bounded PHP member classification and compact state
+
+The adapter SHALL inspect each class, interface, enum, or trait body at most once to associate its direct member declarations with extracted symbols and to derive constructor, static, instance, property, and method semantics. Resolving one direct member MUST NOT recursively traverse the complete owner or descend into function or method bodies.
+
+Direct member association SHALL use parser-backed declaration identity including owner containment, declared name, kind, and source position. A method of a nested or unrelated class-like declaration MUST NOT be classified as a member of the outer owner, including when names or source lines coincide.
+
+`__construct` SHALL remain a constructor. Static dispatch SHALL be proven by the direct method declaration's `static_modifier`; absence of that parser evidence SHALL retain instance dispatch. Existing class-like ownership, trait-use, extends, implements, property, range, and hierarchy semantics SHALL remain unchanged.
+
+Parser-specific state returned from analysis SHALL contain only compact facts consumed by later phases. The adapter MUST NOT retain full function or method source text, or an unconsumed scope collection containing that text, in `FileAnalysis.parserState`.
+
+### Requirement: PHP symbol contracts and file descriptions
+
+The PHP language adapter SHALL implement the language-agnostic file-description, comment-cleaning, and symbol-contract rules defined in `code-graph:language-adapter` for `.php` files:
+
+- **File description**: extract a file-header PHPDoc block following `<?php` (and optional `declare(strict_types=1);`) per the standard precedence rule (tagged `@fileoverview`/`@file`/`@module`/`@package` or untagged license-free block separated from the first declaration); strip PHPDoc/comment delimiters column-aware for `FileNode.description` and `SymbolNode.comment`.
+- **`declarationText`**: extract normalized native headers for functions, methods, constructors, abstract/interface method signatures, classes/interfaces/traits/enums (with heritage, excluding bodies), and properties/constants/enum cases (excluding attributes/annotations, bodies, trailing `;`, and initializers).
+- **Shape members**: continue emitting class/interface/trait properties, constants, and `enum_case` declarations as `SymbolKind.Property`, and interface/abstract method signatures as `SymbolKind.Method` (`DeclarationOccurrenceForm.Signature`) under container `parentId`.
+- **Return contracts and principal**: prefer native PHP return type declarations over PHPDoc `@return`; populate `returnTypeSupplement` only when no native return type is present and `@return` supplies it. Emit `BindingSourceKind.ReturnType` for return-position type references by walking **terminal type identifiers** (including nullable `?T` and union arms such as `T|null`) — MUST NOT skip `?T` and MUST NOT emit a non-resolvable whole-union string as the sole target; targets MUST match the identifiers used for return principals. Strip nullable `?T` / `T|null` with `requiresUnwrap = false`; omit the principal reference for `void`, `never`, `mixed`, `object`, primitives, or unresolvable unions.
+- **Throws contracts and facts**: collect error types from own-body `throw new X(...)`, `throw $factory()`, and PHPDoc `@throws`, canonicalized (`own-body > PHPDoc`) and deduplicated by namespace/import-qualified type name (so `\App\Foo` and imported `Foo` do not duplicate); populate `throwsText` and `throwsSupplement`. Mark `throw new X(...)` as a direct throw operand so `THROWS` replaces `CONSTRUCTS`, and `throw factory()` as a direct throw call. Do NOT emit throw facts for rethrown `catch` variables.
+- **Call-initialized bindings**: emit call-initialized binding facts only for `$var` local bindings with a single call initializer that are never reassigned within their scope, excluding array destructuring (`[$a, $b] = ...` / `list(...)`).
+
+## Constraints
+
+- The adapter MUST NOT execute PHP, instantiate framework containers, or invoke Composer autoloaders.
+- Runtime service lookup, reflection, variable class names, and speculative trait precedence remain unsupported.
+- PHP-specific namespace, loader, ownership, and trait semantics MUST remain inside this adapter.
+
+## Spec Dependencies
+
+- `code-graph:language-adapter` — common adapter port, phases, and capability contract
+- `code-graph:symbol-model` — logical symbols, owners, bindings, ranges, and hierarchy evidence
+- `code-graph:workspace-integration` — workspace, Composer package, and path boundaries
+- [`code-graph:graph-path-identity`](../graph-path-identity/spec.md) — portable resolve for require/include and absolute loader candidates
+
+--- verify.md ---
+# Verification: PHP Language Adapter
+
+## Requirements
+
+### Requirement: Supported files and deterministic analysis
+
+#### Scenario: PHP analysis is static and reusable
+
+- **WHEN** identical `.php` content is analyzed in equivalent sessions
+- **THEN** namespace and complete draft facts are deterministic
+- **AND** Pass 2 neither executes PHP nor invokes an autoloader
+
+#### Scenario: The PHP parse result is registered right after parsing
+
+- **GIVEN** a PHP file analysed by the adapter in an indexing session whose parser-resource scope is observed
+- **WHEN** `analyzeFile` runs
+- **THEN** exactly the parse result is registered in `session.parserResources`
+- **AND** the registration happens before the adapter traverses the parse result
+
+#### Scenario: A failure during traversal still releases the parse result
+
+- **GIVEN** a PHP file whose analysis throws after parsing
+- **WHEN** the indexer closes the epoch of that file
+- **THEN** the registered parse result is released and no parser object remains reachable from the session
+
+#### Scenario: Nothing outlives the file's analysis
+
+- **GIVEN** the epoch of the analysed PHP file has been closed
+- **WHEN** the adapter instance, the session adapter state, and the returned draft are inspected
+- **THEN** none of them refers to the parsed resource and the draft is plain serializable data
+
+#### Scenario: No run-wide keepalive state exists
+
+- **GIVEN** an indexing run over several PHP files
+- **WHEN** the run ends
+- **THEN** the session holds no adapter-state entry that collects parser objects
+
+### Requirement: PHP parser-authoritative structural extraction
+
+#### Scenario: Framework call requires a proven PHP call node
+
+- **GIVEN** comments, strings, and heredocs contain text matching registered CakePHP, CodeIgniter, Yii, Laravel, Zend, or Drupal loader patterns
+- **AND** one real registered loader invocation has parser-proven callee and literal arguments
+- **WHEN** framework dependency facts are extracted
+- **THEN** only the real call node may produce loader, binding, import, or call facts
+- **AND** the textual lookalikes produce none
+
+#### Scenario: PHP bodies and hierarchy do not use brace scans
+
+- **GIVEN** compact and multiline PHP declarations contain nested braces, traits, adaptations, types, calls, and hierarchy clauses
+- **WHEN** the adapter analyzes them
+- **THEN** bodies, owners, scopes, types, calls, and hierarchy evidence follow parser nodes and ancestry
+- **AND** raw brace counts do not define declaration ranges
+
+#### Scenario: Composer metadata remains separate
+
+- **GIVEN** package and PSR-4 metadata is read from `composer.json`
+- **WHEN** PHP source facts are extracted
+- **THEN** the metadata may qualify deterministic resolution
+- **AND** source declarations and dependencies still require PHP AST evidence
+
+#### Scenario: Pass 2 uses AST facts and performs no filesystem I/O
+
+- **GIVEN** aliases, constructions, and member calls appear in real PHP nodes and as lookalike text in strings or heredocs
+- **AND** PSR-4 maps were prepared in run-scoped session state
+- **WHEN** Pass 2 relation extraction runs
+- **THEN** only parser-proven constructs emit relations
+- **AND** no callable-body regex scan or filesystem metadata read occurs
+- **AND** a second session cannot observe mutable cache state from the first
+
+#### Scenario: Unresolved PHP loader emits no guessed relation
+
+- **GIVEN** a parser-proven loader call has candidate targets but none resolves
+- **WHEN** loader and import relations are emitted
+- **THEN** no relation targets the first candidate
+- **AND** unresolved evidence remains non-relational
+
+#### Scenario: Imported PHP hierarchy retains provenance
+
+- **GIVEN** an imported parent, interface, or trait resolves deterministically
+- **WHEN** hierarchy evidence is emitted
+- **THEN** the physical hierarchy relation and shared hierarchy reference fact identify the same target
+- **AND** the fact retains the written clause-name range and resolution provenance
+
+### Requirement: Declaration extraction and ranges
+
+#### Scenario: Class-like and member declarations retain parser ranges
+
+- **GIVEN** functions, classes, interfaces, traits, enums, methods, properties, and top-level constants
+- **WHEN** symbols are extracted
+- **THEN** supported declarations have their expected broad kinds
+- **AND** exact name selections are contained by complete parser construct ranges
+
+#### Scenario: Properties, class constants, and enum cases extract as Property kind
+
+- **GIVEN** a PHP class declaring properties and class constants, and a PHP enum declaring enum cases
+- **WHEN** symbols are extracted
+- **THEN** each property, class constant, and enum case is assigned `SymbolKind.Property`
+- **AND** its `parentId` is set to the enclosing class or enum symbol ID
+
+### Requirement: PHP logical identity and declaring owners
+
+#### Scenario: Namespace and class owners prevent member collapse
+
+- **GIVEN** two namespaced classes each declare `save`, including static and instance forms
+- **WHEN** logical declarations are built
+- **THEN** each member uses its class logical owner rather than a syntax parent ID
+- **AND** member form preserves distinct case-preserving identities
+- **AND** the adapter does not claim language-complete case-insensitive lookup
+
+#### Scenario: Properties and class constants have container logical owner and parentId
+
+- **GIVEN** a PHP class declaring properties and class constants
+- **WHEN** logical member declarations are built
+- **THEN** each property and class constant has the enclosing class as its logical owner and `parentId`
+
+### Requirement: Namespaces, use aliases, and Composer resolution
+
+#### Scenario: Namespace alias is local, not public or hierarchical
+
+- **GIVEN** PSR-4 resolves `App\Service` and source declares `use App\Service as Svc`
+- **WHEN** reference facts are built
+- **THEN** `Svc` is a namespace-scoped local binding to the canonical target
+- **AND** no public binding or hierarchy edge is created by the import
+
+#### Scenario: Unindexed qualified name records the PSR-4 file dependency
+
+- **GIVEN** workspace `billing` has `composer.json` PSR-4 `Acme\\Billing\\` mapped to `src/` and indexes `src/Invoice.php`
+- **AND** workspace `app` contains `use Acme\Billing\Invoice;` and no class with that exact qualified name is registered
+- **WHEN** imports are resolved
+- **THEN** the file imports `billing:src/Invoice.php`
+- **AND** no symbol target and no `import:package` step is produced
+
+#### Scenario: Longest prefix across workspaces wins
+
+- **GIVEN** `Acme\\` maps to workspace `shared` and `Acme\\Billing\\` maps to workspace `billing`
+- **WHEN** `Acme\Billing\Invoice` is resolved
+- **THEN** the owning workspace is `billing`
+
+#### Scenario: Exact qualified name identity wins
+
+- **GIVEN** a class declared with the qualified name `Acme\Billing\Invoice` in any workspace
+- **WHEN** `use Acme\Billing\Invoice;` is resolved
+- **THEN** the import targets that class through the exact qualified-name map
+
+#### Scenario: Same short class name in another workspace is not used
+
+- **GIVEN** workspace `legacy` declares a class `Invoice` in a different namespace
+- **WHEN** `use Acme\Billing\Invoice;` is resolved
+- **THEN** the import never targets `legacy`'s `Invoice`
+
+#### Scenario: Qualified name with no matching prefix stays unresolved
+
+- **GIVEN** `use Vendor\Lib\Foo;` and no workspace maps `Vendor\\Lib\\`
+- **WHEN** imports are resolved
+- **THEN** nothing is persisted and the import is counted in `importDiagnostics.externalPackageImports`, not reported as a failure
+
+#### Scenario: Pass 2 performs no filesystem read
+
+- **GIVEN** a run with several PHP workspaces whose `composer.json` files are deleted after `prepare` ran
+- **WHEN** Pass 2 resolves `use` imports and `resolveToPath` is called
+- **THEN** resolution still succeeds from the prepared PSR-4 maps
+- **AND** an unindexed file is never targeted
+
+#### Scenario: Prepare parses composer.json once
+
+- **GIVEN** a workspace whose selected `composer.json` is named
+- **WHEN** `prepare` runs
+- **THEN** the selected file is read exactly once and parsed exactly once
+- **AND** package-name selection and PSR-4 extraction reuse that parsed value
+
+#### Scenario: Nameless Composer fallback is also read and parsed once
+
+- **GIVEN** a workspace whose bounded search selects a nameless `composer.json` for its own PSR-4 fallback
+- **WHEN** `prepare` runs
+- **THEN** the selected file is read exactly once and parsed exactly once
+- **AND** the fallback map is extracted from that same parsed value
+
+#### Scenario: autoload and autoload-dev share a prefix
+
+- **GIVEN** `autoload` maps `App\` to `src/` and `autoload-dev` maps `App\` to `tests/`
+- **WHEN** the PSR-4 map is prepared
+- **THEN** the prefix `App\` keeps `src/` then `tests/`
+- **AND** no directory is lost
+
+#### Scenario: Candidates follow the longest prefix first
+
+- **GIVEN** prefixes `App\` and `App\Http\` and the name `App\Http\Kernel`
+- **WHEN** `entrySurface` runs
+- **THEN** the candidate for `App\Http\` comes before the one for `App\`
+- **AND** the import depends only on the first candidate that is an indexed file
+
+#### Scenario: Own PSR-4 fallback without a Composer name
+
+- **GIVEN** a workspace whose `composer.json` has no `name` and maps `App\` to `src/`
+- **WHEN** a file in that workspace imports `App\Models\User`
+- **THEN** the import resolves through the workspace's own PSR-4 map to an indexed file
+
+#### Scenario: Own PSR-4 fallback never returns a test file for production code
+
+- **GIVEN** an `autoload-dev` directory containing the imported class and a production importer
+- **WHEN** the own fallback runs
+- **THEN** the test file is not the target
+
+#### Scenario: Own PSR-4 fallback never uses an absolute path
+
+- **GIVEN** a qualified name whose mapped file is not an indexed file
+- **WHEN** the own fallback runs
+- **THEN** the import stays unresolved and no absolute-path lookup occurs
+
+#### Scenario: Prepare prefers named composer.json over nearest nameless composer.json
+
+- **GIVEN** a workspace whose code root contains a nameless `composer.json` and whose parent inside the repository contains a named `composer.json`
+- **WHEN** `identity` and `prepare` run for that workspace
+- **THEN** both select the named `composer.json` in the parent directory
+
+#### Scenario: entrySurface performs no filesystem access during Pass 2
+
+- **GIVEN** prepared PSR-4 maps with canonicalized paths
+- **WHEN** `entrySurface` or `resolveToPath` runs in Pass 2
+- **THEN** no filesystem calls (including `realpathSync`) are performed
+
+#### Scenario: Composer root manifest spanning nested workspaces resolves PSR-4 file to owning child workspace
+
+- **GIVEN** nested workspaces `root`, `app`, and `app-web` sharing one root `composer.json` whose PSR-4 prefix `App\\` maps to `app/src/`
+- **WHEN** `entrySurface` runs for `App\\Service\\Mailer` with `packageRoot` and all claiming workspaces
+- **THEN** the candidate class file is projected onto the most specific claiming workspace (`app:src/Service/Mailer.php`) without collision
+
+#### Scenario: PHP use import reports ambiguous-package on unresolvable collision
+
+- **GIVEN** two distinct `composer.json` manifests claiming the same package name and PSR-4 prefix, and a third workspace importing a class under that prefix
+- **WHEN** `resolveImports` runs
+- **THEN** no file dependency is emitted and a diagnostic with reason `ambiguous-package` is returned
+
+### Requirement: Resolution manifests
+
+#### Scenario: PHP declares only composer.json
+
+- **WHEN** the PHP adapter reports `resolutionManifests()`
+- **THEN** the result is exactly `['composer.json']`
+
+### Requirement: Static and framework dependency facts
+
+#### Scenario: Literal loader stays scoped while dynamic loader is dropped
+
+- **GIVEN** a registered literal framework loader and a variable-argument lookalike
+- **WHEN** dependency and alias facts are built
+- **THEN** only the literal resolved target produces imports and scoped aliases
+- **AND** aliases do not leak into another method
+
+#### Scenario: Relative require against an absolute Windows importer emits portable IMPORTS
+
+- **GIVEN** an absolute Windows drive importer and an indexed target under a relative `require_once`
+- **WHEN** relations are built
+- **THEN** exactly one `IMPORTS` relation targets the portable `/` path of the indexed file
+- **AND** a backslash-only resolved path MUST NOT miss `getFileId`
+
+#### Scenario: Relative require against a UNC importer emits portable IMPORTS
+
+- **GIVEN** a UNC absolute importer and an indexed target under a relative `require_once`
+- **WHEN** relations are built
+- **THEN** exactly one `IMPORTS` relation targets the portable `//server/share/...` path
+
+### Requirement: Scoped bindings, calls, types, and construction
+
+#### Scenario: Explicit instance call is proven without container guessing
+
+- **GIVEN** an explicit `new` alias and a runtime service-container lookup
+- **WHEN** calls and type relations are built
+- **THEN** the explicit instance can produce construction, type, and call evidence
+- **AND** the runtime service lookup produces no guessed relation
+
+### Requirement: PHP caller containment and declaration classification
+
+#### Scenario: Method-local binding is not the caller
+
+- **GIVEN** a PHP method contains an assignment or framework alias followed by a call
+- **WHEN** caller identity is extracted
+- **THEN** the containing method is the caller
+- **AND** the assignment or alias remains lexical evidence rather than a callable declaration
+
+#### Scenario: Compact declarations retain distinct owners
+
+- **GIVEN** multiple PHP methods or classes share a source line
+- **WHEN** containment and ownership are evaluated
+- **THEN** exact parser ranges and columns select the enclosing callable
+- **AND** declarations with distinct owners remain distinct
+
+#### Scenario: Closures require proven semantic identity
+
+- **GIVEN** a closure or local callable is observed without a stable language-level declaration identity
+- **WHEN** logical identity is constructed
+- **THEN** its physical and lexical evidence is preserved
+- **AND** no stable semantic declaration identity is invented
+
+### Requirement: PHP hierarchy and provenance evidence
+
+#### Scenario: Inheritance and contract members retain owner paths
+
+- **GIVEN** a class extends a resolved base, implements an interface, and overrides `save`
+- **WHEN** hierarchy facts and relations are built
+- **THEN** `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` agree with ordered owner provenance
+- **AND** resolution queries `save` under reached owners rather than treating owners as members
+
+#### Scenario: Trait adaptation gap remains inconclusive
+
+- **GIVEN** two traits compete and selection depends on unsupported `insteadof` or alias adaptation
+- **WHEN** the composed member is resolved
+- **THEN** no arbitrary trait member is selected
+
+### Requirement: Public surface and capability truthfulness
+
+#### Scenario: Hierarchy capability requires shared evidence
+
+- **GIVEN** supported resolvable class inheritance
+- **WHEN** the adapter reports `hierarchy: true`
+- **THEN** non-empty hierarchy and provenance facts are emitted
+- **AND** unsupported Composer or trait behavior remains explicit coverage
+
+### Requirement: Bounded PHP member classification and compact state
+
+#### Scenario: Large class body is not traversed per method
+
+- **GIVEN** a generated PHP class contains hundreds of methods with large nested bodies
+- **AND** deterministic instrumentation records visits used for owner-level member classification
+- **WHEN** the adapter analyzes the file
+- **THEN** the class declaration list is indexed once
+- **AND** method bodies are not visited to determine constructor or static dispatch
+- **AND** adding method-body statements without adding members does not multiply member-classification visits by the method count
+
+#### Scenario: Direct and nested declarations retain their own semantics
+
+- **GIVEN** an outer class, nested or anonymous class-like syntax, repeated method names, same-line declarations, a static method, and `__construct`
+- **WHEN** members are associated with owners
+- **THEN** only direct declarations belong to each owner
+- **AND** the static method has static dispatch
+- **AND** `__construct` remains a constructor
+- **AND** equal names and lines do not cross owner boundaries
+
+#### Scenario: Analysis retains no unconsumed routine source
+
+- **GIVEN** PHP functions and methods contain large bodies
+- **WHEN** `analyzeFile` returns its compact parser state
+- **THEN** the state contains no `scopes` collection with full routine text
+- **AND** import resolution and relation building produce the same facts without that state
+
+### Requirement: PHP symbol contracts and file descriptions
+
+#### Scenario: PHPDoc @return supplement and namespace-qualified @throws deduplication
+
+- **GIVEN** a PHP file with a header PHPDoc block and a method without native return type annotated with `@return ?Change` and `@throws \App\Domain\NotFoundError` whose body executes `throw new NotFoundError()` where `NotFoundError` is imported from `App\Domain\NotFoundError`
+- **WHEN** the PHP language adapter analyzes the file
+- **THEN** `FileNode.description` equals the cleaned header PHPDoc
+- **AND** `returnTypeText` and `returnTypeSupplement` both equal `"?Change"` with principal targeting `Change` and `requiresUnwrap = false`
+- **AND** `throwsText` deduplicates `\App\Domain\NotFoundError` and `NotFoundError` into a single entry
+- **AND** `throw new NotFoundError()` emits a direct throw fact so `THROWS` replaces `CONSTRUCTS`
+
+#### Scenario: Nullable and null-union return types emit ReturnType for Change
+
+- **GIVEN** declarations with native return types `?Change` and `Change|null`
+- **WHEN** the PHP language adapter emits return-position binding facts
+- **THEN** each `BindingSourceKind.ReturnType` fact targets the terminal identifier `Change`
+- **AND** neither fact uses the whole annotation (`?Change` or `Change|null`) as its sole unresolved target
+

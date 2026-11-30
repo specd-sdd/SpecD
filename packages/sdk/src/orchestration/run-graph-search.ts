@@ -116,6 +116,7 @@ export interface ProjectedSymbolHit {
       | undefined
     readonly parentId?: string | null | undefined
     readonly comment?: string | null | undefined
+    readonly declarationText?: string | undefined
   }
   readonly score: number
   readonly startLine: number
@@ -301,6 +302,9 @@ export async function runGraphSearch(
             : {}),
           ...(h.symbol.parentId !== undefined ? { parentId: h.symbol.parentId } : {}),
           ...(h.symbol.comment !== undefined ? { comment: h.symbol.comment } : {}),
+          ...(h.symbol.declarationText !== undefined
+            ? { declarationText: h.symbol.declarationText }
+            : {}),
         },
         score: h.score,
         startLine: h.startLine,

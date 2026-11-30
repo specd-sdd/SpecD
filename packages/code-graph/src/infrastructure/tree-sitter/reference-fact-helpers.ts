@@ -810,6 +810,21 @@ export function withOwnerParents(
       selectionRange: symbol.selectionRange,
       parentId,
       comment: symbol.comment,
+      ...(symbol.declarationText !== undefined ? { declarationText: symbol.declarationText } : {}),
+      ...(symbol.returnTypeText !== undefined ? { returnTypeText: symbol.returnTypeText } : {}),
+      ...(symbol.returnTypeSupplement !== undefined
+        ? { returnTypeSupplement: symbol.returnTypeSupplement }
+        : {}),
+      ...(symbol.throwsText !== undefined ? { throwsText: symbol.throwsText } : {}),
+      ...(symbol.throwsSupplement !== undefined
+        ? { throwsSupplement: symbol.throwsSupplement }
+        : {}),
+      ...(symbol.returnPrincipalLogicalId !== undefined
+        ? { returnPrincipalLogicalId: symbol.returnPrincipalLogicalId }
+        : {}),
+      ...(symbol.returnPrincipalRequiresUnwrap !== undefined
+        ? { returnPrincipalRequiresUnwrap: symbol.returnPrincipalRequiresUnwrap }
+        : {}),
     })
   })
 }

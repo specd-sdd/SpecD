@@ -141,8 +141,8 @@ export async function computeHotspots(
   options?: HotspotOptions,
 ): Promise<HotspotResult> {
   const admittedCategories = new Set(resolveAdmittedCategories(options))
-  const [callerRows, importerCounts, allSymbols, allFiles] = await Promise.all([
-    store.getSymbolCallers(),
+  const [dependencyRows, importerCounts, allSymbols, allFiles] = await Promise.all([
+    store.getIncomingSymbolDependencies(),
     store.getFileImporterCounts({ categories: [...admittedCategories] }),
     store.findSymbols({}),
     store.getAllFiles(),
@@ -170,12 +170,21 @@ export async function computeHotspots(
     allSymbolsById,
   )
 
-  // Group caller rows by symbol id, admitting only callers and symbols in admitted categories
-  const symbolMap = new Map<string, { symbol: SymbolNode; sameWs: number; crossWs: number }>()
+  // Group incoming dependencies by target symbol id, deduplicating dependents by semantic
+  // risk-unit key (`dependentLogicalId ?? dependentSymbolId`) so each dependent counts once.
+  const symbolRiskUnits = new Map<
+    string,
+    { symbol: SymbolNode; dependents: Map<string, { isCrossWorkspace: boolean }> }
+  >()
 
-  for (const { symbol, callerFilePath } of callerRows) {
-    const callerCategory = fileCategories.get(callerFilePath) ?? 'source'
-    if (!admittedCategories.has(callerCategory)) {
+  for (const {
+    symbol,
+    dependentSymbolId,
+    dependentLogicalId,
+    dependentFilePath,
+  } of dependencyRows) {
+    const dependentCategory = fileCategories.get(dependentFilePath) ?? 'source'
+    if (!admittedCategories.has(dependentCategory)) {
       continue
     }
 
@@ -184,20 +193,37 @@ export async function computeHotspots(
       continue
     }
 
-    let entry = symbolMap.get(symbol.id)
+    let entry = symbolRiskUnits.get(symbol.id)
     if (!entry) {
-      entry = { symbol, sameWs: 0, crossWs: 0 }
-      symbolMap.set(symbol.id, entry)
+      entry = { symbol, dependents: new Map() }
+      symbolRiskUnits.set(symbol.id, entry)
     }
 
+    const riskUnitKey = dependentLogicalId ?? dependentSymbolId
     const symbolWs = extractWorkspace(symbol.filePath)
-    const callerWs = extractWorkspace(callerFilePath)
+    const dependentWs = extractWorkspace(dependentFilePath)
+    const isCross = symbolWs !== dependentWs
 
-    if (symbolWs === callerWs) {
-      entry.sameWs++
-    } else {
-      entry.crossWs++
+    const existing = entry.dependents.get(riskUnitKey)
+    if (existing === undefined) {
+      entry.dependents.set(riskUnitKey, { isCrossWorkspace: isCross })
+    } else if (isCross) {
+      existing.isCrossWorkspace = true
     }
+  }
+
+  const symbolMap = new Map<string, { symbol: SymbolNode; sameWs: number; crossWs: number }>()
+  for (const [symbolId, entry] of symbolRiskUnits) {
+    let sameWs = 0
+    let crossWs = 0
+    for (const dependent of entry.dependents.values()) {
+      if (dependent.isCrossWorkspace) {
+        crossWs++
+      } else {
+        sameWs++
+      }
+    }
+    symbolMap.set(symbolId, { symbol: entry.symbol, sameWs, crossWs })
   }
 
   // Get total symbol count for the result

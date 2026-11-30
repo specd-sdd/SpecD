@@ -16,6 +16,7 @@ import {
   type IndexOptions,
   type ProjectWorkspace,
 } from '../../../src/domain/value-objects/index-options.js'
+import { RelationType } from '../../../src/domain/value-objects/relation-type.js'
 import { InMemoryGraphStore } from '../../helpers/in-memory-graph-store.js'
 import { makeMockSpecRepository } from '../../helpers/make-mock-spec-repository.js'
 
@@ -394,6 +395,153 @@ class Consumer {
       expect(oversizedCoverage?.reason).toBe('file-too-large')
 
       await store.close()
+    })
+  })
+
+  describe('symbol contracts', () => {
+    /**
+     * Captures contract-sensitive semantic state for incremental equivalence.
+     * @param graphStore - Store to snapshot.
+     * @returns Serializable contract-aware snapshot.
+     */
+    async function contractSemanticState(graphStore: InMemoryGraphStore): Promise<unknown> {
+      const base = await semanticState(graphStore)
+      const files = await graphStore.getAllFiles()
+      const symbols = await graphStore.findSymbols({ filePaths: files.map((file) => file.path) })
+      return {
+        ...(base as object),
+        fileDescriptions: files.map((file) => `${file.path}|${file.description ?? ''}`).sort(),
+        contractFields: symbols
+          .map(
+            (symbol) =>
+              `${symbol.id}|${symbol.declarationText ?? ''}|${symbol.returnTypeText ?? ''}|${symbol.returnPrincipalLogicalId ?? ''}|${String(symbol.returnPrincipalRequiresUnwrap ?? '')}|${symbol.throwsText ?? ''}`,
+          )
+          .sort(),
+      }
+    }
+
+    it('resolves cross-chunk return principals before chunked relation building', async () => {
+      const projectDir = join(tempDir, 'cross-chunk-principals')
+      writeFiles(projectDir, {
+        'src/a.ts': `import { Repo } from './b';
+
+export class Change {
+  archive(): void {}
+}
+
+export function run(repo: Repo): void {
+  const x = repo.load('1');
+  x.archive();
+}
+`,
+        'src/b.ts': `import { Change } from './a';
+
+export class Repo {
+  load(id: string): Change {
+    return new Change();
+  }
+}
+`,
+      })
+
+      const store = new InMemoryGraphStore(projectDir)
+      await store.open()
+      const registry = new AdapterRegistry()
+      registry.register(new TypeScriptLanguageAdapter())
+      const indexer = new IndexCodeGraph(
+        store,
+        registry,
+        emptyResolutionManifestSource,
+        emptyRepositoryRootSource,
+        new NodeWorkspaceAccessibilitySource(),
+      )
+      // Force each file into its own Pass 2 chunk.
+      await indexer.execute({ ...makeOptions(projectDir), chunkBytes: 1 })
+
+      const load = (await store.findSymbols({ name: 'load' }))[0]
+      expect(load?.returnPrincipalLogicalId).toBeDefined()
+
+      const archive = (await store.findSymbols({ name: 'archive' }))[0]
+      expect(archive).toBeDefined()
+      const calls = store
+        .allRelationsForTest()
+        .filter(
+          (relation) => relation.type === RelationType.Calls && relation.target === archive!.id,
+        )
+      expect(calls.length).toBeGreaterThanOrEqual(1)
+
+      const returns = store
+        .allRelationsForTest()
+        .filter(
+          (relation) => relation.type === RelationType.Returns && relation.source === load!.id,
+        )
+      expect(returns.length).toBeGreaterThanOrEqual(1)
+
+      await store.close()
+    })
+
+    it('Given a return-contract change, incremental reindex equals a clean rebuild', async () => {
+      const projectDir = join(tempDir, 'return-contract-incremental')
+      writeFiles(projectDir, {
+        'src/a.ts': `import { Repo } from './b';
+
+export class Change {
+  archive(): void {}
+}
+
+export function run(repo: Repo): void {
+  const x = repo.load('1');
+  x.archive();
+}
+`,
+        'src/b.ts': `export class Repo {
+  load(id: string) {
+    return undefined as never;
+  }
+}
+`,
+      })
+
+      const incrementalStore = new InMemoryGraphStore(projectDir)
+      await incrementalStore.open()
+      const tsAdapter = new TypeScriptLanguageAdapter()
+      await indexWorkspace(incrementalStore, tsAdapter, projectDir)
+
+      // Add a declared return contract on the callee.
+      writeFiles(projectDir, {
+        'src/b.ts': `import { Change } from './a';
+
+export class Repo {
+  load(id: string): Change {
+    return new Change();
+  }
+}
+`,
+      })
+
+      await indexWorkspace(incrementalStore, tsAdapter, projectDir)
+
+      const cleanStore = new InMemoryGraphStore(projectDir)
+      await cleanStore.open()
+      await indexWorkspace(cleanStore, tsAdapter, projectDir)
+
+      expect(await contractSemanticState(incrementalStore)).toEqual(
+        await contractSemanticState(cleanStore),
+      )
+
+      const load = (await incrementalStore.findSymbols({ name: 'load' }))[0]
+      expect(load?.returnPrincipalLogicalId).toBeDefined()
+      const archive = (await incrementalStore.findSymbols({ name: 'archive' }))[0]
+      expect(
+        incrementalStore
+          .allRelationsForTest()
+          .some(
+            (relation) => relation.type === RelationType.Calls && relation.target === archive!.id,
+          ),
+      ).toBe(true)
+
+      await incrementalStore.close()
+      await cleanStore.close()
     })
   })
 })

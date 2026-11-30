@@ -30,6 +30,7 @@ export const BindingSourceKind = {
   ImportedType: 'imported-type',
   FrameworkManaged: 'framework-managed',
   ConstructorCall: 'constructor-call',
+  CallInitialized: 'call-initialized',
   Alias: 'alias',
   Receiver: 'receiver',
 } as const
