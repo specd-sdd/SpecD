@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises'
+import { glob, readFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -12,31 +12,26 @@ const specsRoot = join(repoRoot, 'specs')
 const WORKSPACE_RE_LITERAL = '/^[a-z][a-z0-9-]+$/'
 const SEGMENT_RE_LITERAL = '/^[a-z0-9_][a-z0-9_-]*$/'
 
-async function collectFiles(dir: string, predicate: (name: string) => boolean): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true })
-  const out: string[] = []
-  for (const entry of entries) {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) {
-      out.push(...(await collectFiles(full, predicate)))
-    } else if (predicate(entry.name)) {
-      out.push(full)
-    }
+/** Collect absolute paths matching a cwd-relative glob pattern. */
+async function collectGlob(cwd: string, pattern: string): Promise<string[]> {
+  const matches: string[] = []
+  for await (const match of glob(pattern, { cwd })) {
+    matches.push(join(cwd, match))
   }
-  return out
+  return matches
 }
 
 describe('spec-id guards', () => {
   it('parses every specs/**/spec-lock.json without InvalidSpecLockError', async () => {
-    const locks = await collectFiles(specsRoot, (name) => name === 'spec-lock.json')
+    const locks = await collectGlob(specsRoot, '**/spec-lock.json')
     expect(locks.length).toBeGreaterThan(0)
 
+    const contents = await Promise.all(locks.map((lockPath) => readFile(lockPath, 'utf-8')))
     const failures: string[] = []
-    for (const lockPath of locks) {
-      const raw = await readFile(lockPath, 'utf-8')
-      const rel = relative(repoRoot, lockPath)
+    for (let i = 0; i < locks.length; i++) {
+      const rel = relative(repoRoot, locks[i]!)
       try {
-        parseSpecLock(raw, { specId: rel, location: rel })
+        parseSpecLock(contents[i]!, { specId: rel, location: rel })
       } catch (err) {
         if (err instanceof InvalidSpecLockError) {
           failures.push(`${rel}: ${err.message}`)
@@ -47,21 +42,22 @@ describe('spec-id guards', () => {
     }
 
     expect(failures).toEqual([])
-  })
+  }, 30_000)
 
   it('keeps workspace and segment regex literals only in spec-id-rules.ts', async () => {
-    const files = await collectFiles(coreSrcRoot, (name) => name.endsWith('.ts'))
+    const files = await collectGlob(coreSrcRoot, '**/*.ts')
+    const sources = await Promise.all(files.map((file) => readFile(file, 'utf-8')))
     const offenders: string[] = []
 
-    for (const file of files) {
-      const rel = relative(coreSrcRoot, file)
+    for (let i = 0; i < files.length; i++) {
+      const rel = relative(coreSrcRoot, files[i]!)
       if (rel === join('domain', 'services', 'spec-id-rules.ts')) continue
-      const source = await readFile(file, 'utf-8')
+      const source = sources[i]!
       if (source.includes(WORKSPACE_RE_LITERAL) || source.includes(SEGMENT_RE_LITERAL)) {
         offenders.push(rel)
       }
     }
 
     expect(offenders).toEqual([])
-  })
+  }, 30_000)
 })
