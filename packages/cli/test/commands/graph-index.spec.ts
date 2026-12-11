@@ -19,6 +19,14 @@ import {
   mockProcessExit,
 } from './helpers.js'
 
+const emptyImportDiagnostics = {
+  total: 0,
+  byReason: {},
+  samples: [],
+  externalPackageImports: 0,
+  adaptersWithoutPackageResolution: [],
+}
+
 const result = {
   filesIndexed: 10,
   filesDiscovered: 12,
@@ -54,6 +62,8 @@ const result = {
       reason: 'SYMBOL_NOT_FOUND',
     },
   ],
+  logicalDiagnostics: [],
+  importDiagnostics: emptyImportDiagnostics,
 }
 
 function makeIndexProgram() {
@@ -498,12 +508,14 @@ describe('graph index', () => {
     )
   })
 
-  it('prints worker-silent warning on stderr only in text mode', async () => {
+  it('prints worker-silent warning blaming the file during file processing', async () => {
     setup()
     const stderr = captureStderr()
     await run(makeIndexProgram())
 
+    const onProgress = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onProgress
     const onEvent = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onEvent
+    onProgress?.({ percent: 40, phase: 'Analyzing files — slow.ts' })
     onEvent?.({
       kind: 'worker-silent',
       item: 'slow.ts',
@@ -513,6 +525,200 @@ describe('graph index', () => {
     expect(stderr()).toContain(
       'warning: no progress for 15s while processing slow.ts. If that file is not needed, add it to graph.excludePaths or lower graph.maxFileBytes.',
     )
+  })
+
+  it('prints worker-silent warning naming the phase outside file processing', async () => {
+    setup()
+    const stderr = captureStderr()
+    await run(makeIndexProgram())
+
+    const onProgress = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onProgress
+    const onEvent = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onEvent
+    onProgress?.({ percent: 85, phase: 'Indexing specs' })
+    onEvent?.({
+      kind: 'worker-silent',
+      item: 'slow.ts',
+      silentForMs: 12000,
+    })
+
+    const errText = stderr()
+    expect(errText).toContain('warning: no progress for 12s during Indexing specs.')
+    expect(errText).not.toContain('while processing slow.ts')
+    expect(errText).not.toContain('graph.excludePaths')
+    expect(errText).not.toContain('graph.maxFileBytes')
+  })
+
+  it('prints duration-only worker-silent warning when no progress phase is known', async () => {
+    setup()
+    const stderr = captureStderr()
+    await run(makeIndexProgram())
+
+    const onEvent = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onEvent
+    onEvent?.({
+      kind: 'worker-silent',
+      item: 'slow.ts',
+      silentForMs: 10000,
+    })
+
+    const errText = stderr()
+    expect(errText).toContain('warning: no progress for 10s.')
+    expect(errText).not.toContain('while processing')
+    expect(errText).not.toContain('graph.excludePaths')
+  })
+
+  it('prints duration-only worker-silent warning when file phase has null item', async () => {
+    setup()
+    const stderr = captureStderr()
+    await run(makeIndexProgram())
+
+    const onProgress = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onProgress
+    const onEvent = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onEvent
+    onProgress?.({ percent: 40, phase: 'Analyzing files' })
+    onEvent?.({
+      kind: 'worker-silent',
+      item: null,
+      silentForMs: 8000,
+    })
+
+    const errText = stderr()
+    expect(errText).toContain('warning: no progress for 8s.')
+    expect(errText).not.toContain('while processing')
+    expect(errText).not.toContain('graph.excludePaths')
+    expect(errText).not.toContain('graph.maxFileBytes')
+  })
+
+  it('does not register silence handlers in json mode', async () => {
+    setup()
+    const stderr = captureStderr()
+    await run(makeIndexProgram(), '--format', 'json')
+
+    const call = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0]
+    expect(call?.onEvent).toBeUndefined()
+    expect(call?.onProgress).toBeUndefined()
+    expect(stderr()).not.toContain('warning: no progress')
+  })
+
+  it('appends import diagnostics summary in text mode', async () => {
+    setup()
+    vi.mocked(runIsolatedGraphIndex).mockResolvedValueOnce({
+      ...result,
+      importDiagnostics: {
+        total: 2,
+        byReason: { 'ambiguous-package': 1, 'not-exported': 1 },
+        samples: [
+          {
+            filePath: 'cli:src/a.ts',
+            specifier: '@acme/pkg',
+            exportedName: 'Thing',
+            reason: 'ambiguous-package',
+          },
+          {
+            filePath: 'cli:src/b.ts',
+            specifier: '@acme/other',
+            reason: 'not-exported',
+          },
+        ],
+        externalPackageImports: 5,
+        adaptersWithoutPackageResolution: ['go'],
+      },
+    })
+    const stdout = captureStdout()
+    await run(makeIndexProgram())
+
+    const text = stdout()
+    expect(text).toContain('import diagnostics: 2 unresolved import failure(s)')
+    expect(text).toContain('ambiguous-package: 1')
+    expect(text).toContain('cli:src/a.ts imports "@acme/pkg" (Thing) [ambiguous-package]')
+    expect(text).toContain('external packages: 5 (not counted as failures)')
+    expect(text).toContain('adapters without package resolution: go')
+    expect(text).toContain('note: incremental runs count only files reprocessed in this run')
+    const reasonIdx = text.indexOf('by reason:')
+    const samplesIdx = text.indexOf('samples:')
+    const externalIdx = text.indexOf('external packages:')
+    const noteIdx = text.indexOf('note: incremental runs')
+    expect(reasonIdx).toBeGreaterThan(-1)
+    expect(samplesIdx).toBeGreaterThan(reasonIdx)
+    expect(externalIdx).toBeGreaterThan(samplesIdx)
+    expect(noteIdx).toBeGreaterThan(externalIdx)
+    expect(process.exit).toHaveBeenCalledWith(0)
+  })
+
+  it('omits import diagnostics section when empty', async () => {
+    setup()
+    const stdout = captureStdout()
+    await run(makeIndexProgram())
+
+    expect(stdout()).not.toContain('import diagnostics:')
+  })
+
+  it('renders informational-only import diagnostics when total is zero', async () => {
+    setup()
+    vi.mocked(runIsolatedGraphIndex).mockResolvedValueOnce({
+      ...result,
+      importDiagnostics: {
+        total: 0,
+        byReason: {},
+        samples: [],
+        externalPackageImports: 4,
+        adaptersWithoutPackageResolution: [],
+      },
+    })
+    const stdout = captureStdout()
+    await run(makeIndexProgram())
+
+    const text = stdout()
+    expect(text).toContain('import diagnostics: 0 unresolved import failure(s)')
+    expect(text).toContain('external packages: 4 (not counted as failures)')
+  })
+
+  it('exposes full importDiagnostics object in json mode', async () => {
+    setup()
+    const importDiagnostics = {
+      total: 1,
+      byReason: { 'no-entry-surface': 1 },
+      samples: [
+        {
+          filePath: 'cli:src/c.ts',
+          specifier: '@acme/missing-entry',
+          reason: 'no-entry-surface' as const,
+        },
+      ],
+      externalPackageImports: 3,
+      adaptersWithoutPackageResolution: [] as string[],
+    }
+    vi.mocked(runIsolatedGraphIndex).mockResolvedValueOnce({
+      ...result,
+      importDiagnostics,
+    })
+    const stdout = captureStdout()
+    await run(makeIndexProgram(), '--format', 'json')
+
+    const json = JSON.parse(stdout()) as { importDiagnostics: typeof importDiagnostics }
+    expect(json.importDiagnostics).toEqual(importDiagnostics)
+    expect(stdout()).not.toContain('import diagnostics:')
+  })
+
+  it('lists importDiagnostics in the Commander after-help schema', () => {
+    const program = makeIndexProgram()
+    const indexCmd = program.commands
+      .find((cmd) => cmd.name() === 'graph')
+      ?.commands.find((cmd) => cmd.name() === 'index')
+    let help = ''
+    indexCmd?.configureOutput({ writeOut: (text) => (help += text) })
+    indexCmd?.outputHelp()
+
+    expect(help).toContain('importDiagnostics')
+  })
+
+  it('documents phase-aware silence and import diagnostics in the CLI reference', () => {
+    const reference = readFileSync(
+      fileURLToPath(new URL('../../../../docs/cli/cli-reference.md', import.meta.url)),
+      'utf8',
+    )
+    expect(reference).toContain('import diagnostics')
+    expect(reference).toContain('Indexing specs')
+    expect(reference).toContain('Analyzing files')
+    expect(reference).toContain('importDiagnostics')
   })
 
   it('renders worker failure diagnostics with exit code 3 in text mode', async () => {

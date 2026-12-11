@@ -1275,8 +1275,17 @@ Code Graph forwards `SIGINT` or `SIGTERM` to that run's child, waits for cleanup
 returns a typed failure without terminating or re-signalling the CLI host. There is no
 public in-process indexing mode.
 A silence watchdog monitors child worker activity: if 10 seconds elapse without IPC activity,
-a warning is emitted to `stderr` in text mode (`warning: no progress for 10s while processing <file>. If that file is not needed, add it to graph.excludePaths or lower graph.maxFileBytes.`),
-repeating at most every 10 seconds while silent.
+a warning is emitted to `stderr` in text mode. When the latest progress phase is still file
+processing (`Analyzing files` or `Resolving imports`), the warning names the last announced
+file and may suggest `graph.excludePaths` or a lower `graph.maxFileBytes`. When the phase is
+not file processing (for example `Indexing specs` or `Bulk loading`), the warning names that
+phase instead and does not blame a stale file or suggest file-size remediation. Warnings
+repeat at most every 10 seconds while silent.
+Successful text output may also append an `import diagnostics` summary from
+`importDiagnostics`: unresolved failure total (excluding external `package-unknown` imports),
+counts by reason, bounded samples, optional external-package and adapter notes, and a note
+that incremental runs count only files reprocessed in that run. JSON and TOON expose the full
+`importDiagnostics` object on the result without a CLI-invented prose summary.
 Worker failures exit with code 3 and report structured diagnostics: failure cause (`start-failed`,
 `task-contract`, `task-error`, `protocol`, `cancelled`, `native-crash`, `resource-limit`,
 `exited`), last activity item and time ago, and trailing 16 KiB tails of child stdout and stderr.

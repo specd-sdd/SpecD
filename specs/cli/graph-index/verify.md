@@ -139,18 +139,38 @@
 
 ### Requirement: Worker diagnostics presentation
 
-#### Scenario: A silent worker produces a warning on standard error
+#### Scenario: A silent worker during file processing blames the file
 
-- **GIVEN** a `worker-silent` event naming `src/big.ts` after ten seconds
+- **GIVEN** the parent CLI last received progress for a file-processing phase
+- **AND** a `worker-silent` event naming `src/big.ts` after ten seconds
 - **WHEN** the CLI renders it in `text` mode
 - **THEN** a warning on standard error names the file and the duration
 - **AND** suggests `graph.excludePaths` or a lower `graph.maxFileBytes`
 
+#### Scenario: A silent worker outside file processing does not blame the last file
+
+- **GIVEN** the parent CLI last received progress for a non-file phase such as indexing specs
+- **AND** a `worker-silent` event that still carries a stale last announced file
+- **WHEN** the CLI renders it in `text` mode
+- **THEN** a warning on standard error names the current phase and the duration
+- **AND** does not present the stale file as the stall cause
+- **AND** does not suggest `graph.excludePaths` or `graph.maxFileBytes` as file remediation
+
+#### Scenario: A silent worker during file processing with no item skips file remediation
+
+- **GIVEN** the parent CLI last received progress for a file-processing phase
+- **AND** a `worker-silent` event with `item` null
+- **WHEN** the CLI renders it in `text` mode
+- **THEN** the warning states the silent duration without naming a file
+- **AND** does not suggest `graph.excludePaths` or `graph.maxFileBytes`
+
 #### Scenario: Structured modes do not print warnings
 
-- **GIVEN** the same event
+- **GIVEN** a `worker-silent` event
 - **WHEN** the command runs in `json` or `toon` mode
 - **THEN** the standard output contains only the final result
+- **AND** no `worker-silent` warning is written to standard error
+- **AND** the isolated-run callbacks do not register an `onEvent` handler
 
 #### Scenario: A native crash prints its cause and context
 
@@ -180,6 +200,40 @@
 - **THEN** the output states that the run finished with 2 diagnostics and lists them as warnings
 - **AND** the exit code is 0
 - **AND** in `json` mode `diagnostics` appears next to `errors`
+
+### Requirement: Import diagnostics presentation
+
+#### Scenario: Text mode summarises unresolved import diagnostics
+
+- **GIVEN** a successful index result whose `importDiagnostics` has a non-zero `total`, reasons, samples, and a positive `externalPackageImports`
+- **WHEN** `graph index` renders in `text` mode
+- **THEN** the heading uses `unresolved import failure(s)` with the failure total excluding external packages
+- **AND** the section lists reasons, then samples, then external packages, then the incremental-run note, in that order
+- **AND** the exit code remains unchanged
+
+#### Scenario: Empty import diagnostics omit the text section
+
+- **GIVEN** a successful result with `importDiagnostics.total` zero and no external-package or adapter notes
+- **WHEN** `graph index` renders in `text` mode
+- **THEN** the import-diagnostics section is omitted
+
+#### Scenario: Informational-only import diagnostics still render
+
+- **GIVEN** a successful result with `importDiagnostics.total` zero and a positive `externalPackageImports`
+- **WHEN** `graph index` renders in `text` mode
+- **THEN** the import-diagnostics section is present
+- **AND** it reports the external packages as informational
+
+#### Scenario: Structured modes expose the full importDiagnostics object
+
+- **GIVEN** the same successful result with `importDiagnostics`
+- **WHEN** the command runs in `json` or `toon` mode
+- **THEN** the emitted payload includes the full `importDiagnostics` object without a CLI-invented text summary
+
+#### Scenario: Help schema lists importDiagnostics
+
+- **WHEN** the `graph index` Commander after-help JSON/TOON schema is inspected
+- **THEN** it includes an `importDiagnostics` field
 
 ### Requirement: Forced indexing result completeness
 
@@ -240,7 +294,7 @@
 #### Scenario: graph section present in CLI reference
 
 - **WHEN** `docs/cli/cli-reference.md` is inspected
-- **THEN** a `## graph` section exists covering `index`, `search`, `hotspots`, `stats`, and `impact`
+- **THEN** a `## graph` section exists covering `index`, `search`, `hotspots`, `stats`, `impact`, and `why`
 
 #### Scenario: graph index flags documented
 
@@ -256,6 +310,12 @@
 - **THEN** it documents `graph.maxFileBytes` and `graph.largeFilePaths`, the 256 KiB default, `0` disabling the limit, and the project and workspace scope
 - **AND** it includes an example that indexes a specific large file through `graph.largeFilePaths`
 - **AND** it describes the size-skip summary and the failure causes
+
+#### Scenario: Import diagnostics and phase-aware silence are documented
+
+- **WHEN** the `graph index` documentation is read
+- **THEN** text-mode `importDiagnostics` presentation and structured-object exposure are described
+- **AND** phase-aware `worker-silent` warnings are described so file blame applies only during file processing
 
 ### Requirement: Indexing behaviour
 

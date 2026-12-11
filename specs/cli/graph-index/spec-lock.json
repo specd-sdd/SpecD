@@ -15,7 +15,17 @@
   "implementation": [
     {
       "file": "cli:src/commands/graph/index-graph.ts",
-      "symbols": ["registerGraphIndex"]
+      "symbols": [
+        "isFileProcessingPhase",
+        "formatWorkerSilentWarning",
+        "shouldRenderImportDiagnostics",
+        "formatImportDiagnosticsText",
+        "formatTextIndexResult",
+        "registerGraphIndex"
+      ]
+    },
+    {
+      "file": "cli:test/commands/graph-index.spec.ts"
     }
   ],
   "optimizations": {

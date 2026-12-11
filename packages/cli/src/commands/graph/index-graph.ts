@@ -2,6 +2,7 @@ import { Command, Option } from 'commander'
 import {
   GraphIndexWorkerError,
   runIsolatedGraphIndex,
+  type GraphIndexWorkerEvent,
   type IndexPhaseMetric,
   type RunIndexProjectGraphResult,
 } from '@specd/sdk'
@@ -19,6 +20,108 @@ import { resolveGraphCliContext } from './resolve-graph-cli-context.js'
 const CLI_OVERLAP_LIST_MAX = 10
 
 const CLI_SIZE_SKIP_LIST_MAX = 10
+
+/** Progress phase prefixes that mean a source file may still be the stall cause. */
+const FILE_PROCESSING_PHASE_PREFIXES = ['Analyzing files', 'Resolving imports'] as const
+
+/** Unresolved-import summary carried on a successful index result. */
+type ImportDiagnosticSummary = RunIndexProjectGraphResult['importDiagnostics']
+
+/**
+ * Returns true when the latest progress phase indicates active source-file work.
+ * Progress strings may include a detail suffix (`"${phase} — ${detail}"`).
+ * @param phase - Latest progress phase known to the parent CLI, if any.
+ * @returns Whether file-blame remediation is appropriate for a silence warning.
+ */
+export function isFileProcessingPhase(phase: string | undefined): boolean {
+  if (phase === undefined || phase === '') {
+    return false
+  }
+  return FILE_PROCESSING_PHASE_PREFIXES.some(
+    (prefix) =>
+      phase === prefix || phase.startsWith(`${prefix} — `) || phase.startsWith(`${prefix} - `),
+  )
+}
+
+/**
+ * Formats a `worker-silent` warning using the last known progress phase.
+ * @param event - Silence event with optional last announced item and duration.
+ * @param event.item - Last announced file/item, or null when none was announced.
+ * @param event.silentForMs - How long the worker has been silent, in milliseconds.
+ * @param phase - Latest progress phase known to the parent CLI, if any.
+ * @returns Warning text written to standard error in text mode.
+ */
+export function formatWorkerSilentWarning(
+  event: { readonly item: string | null; readonly silentForMs: number },
+  phase: string | undefined,
+): string {
+  const seconds = Math.round(event.silentForMs / 1000)
+  if (isFileProcessingPhase(phase)) {
+    if (event.item !== null) {
+      return `\nwarning: no progress for ${String(seconds)}s while processing ${event.item}. If that file is not needed, add it to graph.excludePaths or lower graph.maxFileBytes.\n`
+    }
+    return `\nwarning: no progress for ${String(seconds)}s.\n`
+  }
+  if (phase !== undefined && phase !== '') {
+    return `\nwarning: no progress for ${String(seconds)}s during ${phase}.\n`
+  }
+  return `\nwarning: no progress for ${String(seconds)}s.\n`
+}
+
+/**
+ * Returns whether text mode should render an import-diagnostics section.
+ * @param summary - Import diagnostics from the index result.
+ * @returns True when there is a failure total or informational notes to show.
+ */
+export function shouldRenderImportDiagnostics(summary: ImportDiagnosticSummary): boolean {
+  return (
+    summary.total > 0 ||
+    summary.externalPackageImports > 0 ||
+    summary.adaptersWithoutPackageResolution.length > 0
+  )
+}
+
+/**
+ * Formats import-diagnostics lines for text-mode index output.
+ * @param summary - Import diagnostics from the index result.
+ * @returns Indented text lines to append to the summary block.
+ */
+export function formatImportDiagnosticsText(summary: ImportDiagnosticSummary): string[] {
+  const lines: string[] = [
+    `  import diagnostics: ${String(summary.total)} unresolved import failure(s)`,
+  ]
+  const reasons = Object.entries(summary.byReason)
+  if (reasons.length > 0) {
+    lines.push('    by reason:')
+    for (const [reason, count] of reasons) {
+      if (count === undefined) {
+        continue
+      }
+      lines.push(`      ${reason}: ${String(count)}`)
+    }
+  }
+  if (summary.samples.length > 0) {
+    lines.push('    samples:')
+    for (const sample of summary.samples) {
+      const exported = sample.exportedName === undefined ? '' : ` (${sample.exportedName})`
+      lines.push(
+        `      ${sample.filePath} imports ${JSON.stringify(sample.specifier)}${exported} [${sample.reason}]`,
+      )
+    }
+  }
+  if (summary.externalPackageImports > 0) {
+    lines.push(
+      `    external packages: ${String(summary.externalPackageImports)} (not counted as failures)`,
+    )
+  }
+  if (summary.adaptersWithoutPackageResolution.length > 0) {
+    lines.push(
+      `    adapters without package resolution: ${summary.adaptersWithoutPackageResolution.join(', ')}`,
+    )
+  }
+  lines.push('    note: incremental runs count only files reprocessed in this run')
+  return lines
+}
 
 /**
  * Formats a byte count into a human-readable size string.
@@ -94,6 +197,7 @@ JSON/TOON output schema:
     specsIndexed: number
     errors: Array<{ filePath, message }>
     diagnostics: Array<{ filePath, message }>
+    importDiagnostics: { total, byReason, samples, externalPackageImports, adaptersWithoutPackageResolution }
     duration: number
     workspaces: Array<{ name, filesDiscovered, filesIndexed, documentsIndexed, filesSkipped, filesRemoved, specsDiscovered, specsIndexed }>
     vcsRef: string | null
@@ -172,27 +276,34 @@ JSON/TOON output schema:
             taskModule: new URL('./graph-index-task.js', import.meta.url),
             taskInput,
             ...(fmt === 'text'
-              ? {
-                  onProgress: (progress) => {
-                    if ('event' in progress) {
-                      if (progress.event.kind === 'resource-disposal-failed') {
+              ? (() => {
+                  let lastProgressPhase: string | undefined
+                  return {
+                    onProgress: (progress: CliGraphIndexProgress) => {
+                      if ('event' in progress) {
+                        if (progress.event.kind === 'resource-disposal-failed') {
+                          process.stderr.write(
+                            `warning: could not release a parser resource while processing ${progress.event.filePath}: ${progress.event.message}\n`,
+                          )
+                        }
+                        return
+                      }
+                      lastProgressPhase = progress.phase
+                      const pct = Math.round(progress.percent)
+                      process.stdout.write(`\rIndexing: ${pct}% ${progress.phase}${' '.repeat(20)}`)
+                    },
+                    onEvent: (event: GraphIndexWorkerEvent) => {
+                      if (event.kind === 'worker-silent') {
                         process.stderr.write(
-                          `warning: could not release a parser resource while processing ${progress.event.filePath}: ${progress.event.message}\n`,
+                          formatWorkerSilentWarning(
+                            { item: event.item, silentForMs: event.silentForMs },
+                            lastProgressPhase,
+                          ),
                         )
                       }
-                      return
-                    }
-                    const pct = Math.round(progress.percent)
-                    process.stdout.write(`\rIndexing: ${pct}% ${progress.phase}${' '.repeat(20)}`)
-                  },
-                  onEvent: (event) => {
-                    if (event.kind === 'worker-silent') {
-                      process.stderr.write(
-                        `\nwarning: no progress for ${Math.round(event.silentForMs / 1000)}s${event.item !== null ? ` while processing ${event.item}` : ''}. If that file is not needed, add it to graph.excludePaths or lower graph.maxFileBytes.\n`,
-                      )
-                    }
-                  },
-                }
+                    },
+                  }
+                })()
               : {}),
           })
 
@@ -377,6 +488,10 @@ export function formatTextIndexResult(result: RunIndexProjectGraphResult): strin
     for (const file of result.sizeExemptAnalysed) {
       lines.push(`    ${file.projectRelativePath}   ${formatSize(file.sizeBytes)}`)
     }
+  }
+
+  if (shouldRenderImportDiagnostics(result.importDiagnostics)) {
+    lines.push(...formatImportDiagnosticsText(result.importDiagnostics))
   }
 
   return lines.join('\n')
