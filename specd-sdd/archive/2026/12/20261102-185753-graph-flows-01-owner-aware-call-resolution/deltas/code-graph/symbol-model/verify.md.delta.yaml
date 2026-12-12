@@ -1,0 +1,50 @@
+- op: added
+  description: 'Verify owner-aware Member/Static call resolution vs same-file name collisions'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Scoped binding relation output'
+  content: |
+    ### Requirement: Owner-aware member and static call resolution
+
+    #### Scenario: Same-file homonymous methods resolve by receiver owner
+
+    - **GIVEN** one source file declares two types `A` and `B`, each with a method named `run`
+    - **AND** a call site whose receiver resolves uniquely to type `A`
+    - **WHEN** scoped binding resolves the Member call for persisted `CALLS` emission
+    - **THEN** the candidate set includes only the method whose `parentId` is `A`
+    - **AND** a `CALLS` edge is emitted to `A.run`
+    - **AND** no `CALLS` edge is emitted to `B.run`
+
+    #### Scenario: Interface and implementation methods in one file do not cancel each other
+
+    - **GIVEN** one source file declares an interface method `execute` and a class method `execute` with distinct `parentId` values
+    - **AND** a call site whose receiver resolves uniquely to the class
+    - **WHEN** scoped binding resolves the Member call
+    - **THEN** exactly one candidate remains after owner filtering
+    - **AND** a `CALLS` edge is emitted to the class method
+
+    #### Scenario: File co-location alone does not select member candidates
+
+    - **GIVEN** a Member call whose receiver resolves to a unique symbol
+    - **AND** another same-named method exists in the same file under a different `parentId`
+    - **WHEN** candidate collection runs
+    - **THEN** the other file-local method is excluded because its `parentId` does not match the receiver
+    - **AND** the resolver does not use the receiver file path as the sole membership filter
+
+    #### Scenario: Ambiguous owner-filtered candidates emit no CALLS edge
+
+    - **GIVEN** a Member call whose receiver resolves uniquely
+    - **AND** after filtering by `parentId` and call name, more than one distinct symbol id remains
+    - **WHEN** scoped binding resolves the call
+    - **THEN** no `CALLS` edge is emitted
+    - **AND** the resolver does not pick an arbitrary candidate
+
+    #### Scenario: Unresolved receiver emits no speculative CALLS edge
+
+    - **GIVEN** a Member call whose receiver does not resolve to a unique symbol
+    - **WHEN** scoped binding resolves the call
+    - **THEN** no speculative `CALLS` edge is emitted for that call

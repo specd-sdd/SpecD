@@ -17,5 +17,41 @@
       "file": "core:src/infrastructure/fs/config-loader.ts",
       "symbols": ["FsConfigLoader"]
     }
-  ]
+  ],
+  "optimizations": {
+    "optimizedDescription": {
+      "value": "Factory createDefaultConfigLoader builds ConfigLoader: discover/force load specd.yaml with Zod, merge layers, resolve paths.",
+      "schema": {
+        "name": "schema-std",
+        "version": 1
+      },
+      "artifactState": {
+        "spec.md": {
+          "hash": "sha256:2a82b5986f7d97a1e2e321f02c21c4d5c27c6028dba213bb3d439da51a3f7ad3",
+          "lastModified": "2026-11-29T19:30:18.826Z"
+        },
+        "verify.md": {
+          "hash": "sha256:5dbdb0ae8f9edaf0bca1c47ec1251f5ffac42d43998c187aecb6f3ee2f1b4248",
+          "lastModified": "2026-11-29T19:30:18.827Z"
+        }
+      }
+    },
+    "optimizedContext": {
+      "value": "# Config Loader\n\n## Rules\n- `createDefaultConfigLoader(options)` → `ConfigLoader`; options: `{ startDir }` discovery | `{ configPath }` forced. Hosts MAY use `{ startDir }` without mutating `process.cwd()`; MUST NOT treat `{ configPath }` as discovery substitute.\n- Factory MAY resolve `VcsAdapter` for repo boundary; adapter not in `FsConfigLoaderOptions`; returned loader depends only on resolved `rootPath`.\n- `ConfigLoader` abstract: `constructor(rootPath: string | null)`, `load(): Promise<SpecdConfig>`, `resolvePath(): Promise<string | null>`.\n- `resolvePath()`: absolute path `load()` would use; no read/parse. Discovery: same walk as `load()` (`specd.local.yaml`, git-root bound) → path or `null`, never throws. Forced: resolved absolute path, no existence check. Remote adapters → `null`.\n- Discovery `{ startDir }`: walk up to nearest discoverable candidates, bounded by VCS root. Per-dir order: `specd.yaml` → `specd.*.yaml` alpha → `specd.local.yaml` → `specd.local.*.yaml` alpha. Build active chain (not single winner).\n- Activation: no `extends` = standalone root; `extends: true` attaches previous; `extends: <path>` attaches only if base already active else skip. Stop at VCS root; no candidates → `ConfigValidationError`. Outside VCS: check only `startDir`, no walk up.\n- Forced `{ configPath }`: absolute entrypoint; resolve full `extends` chain only — no extra filename layers. `extends: true` → previous in sorted candidates skipping visited. Missing entry/chain file → `ConfigValidationError`.\n- Merge lowest→highest: scalars later wins; objects deep-merge; arrays append; `remove.root` / `remove.<mapName>` / `remove.<arrayName>` (identity keys). Standalone (no `extends`) resets base.\n- Load `.env` then `.env.local` via `process.loadEnvFile()` (or equiv) at project root; `.env.local` higher; absence OK.\n- Parse YAML → merge env vars (env wins) → Zod validate.\n- Require `workspaces.default`; absent → `ConfigValidationError`.\n- Every workspace name via `isValidWorkspaceName` from `core:spec-id-format` (`^[a-z][a-z0-9-]+$`, ≥2 chars, never Windows device); no local regex copy; invalid → `ConfigValidationError`.\n- Relative paths (`specs.fs.path`, `specs.fs.metadataPath`, `schemas.fs.path`, `codeRoot`, `storage.*.fs.path`) resolve vs active config dir; `SpecdConfig.projectRoot` = that parent. Explicit `metadataPath` retained absolute; absent → NOT auto-derived here (kernel/composition-resolver).\n- `rootPath` non-null: every `fs` storage path (`changes`/`drafts`/`discarded`/`archive`) MUST be `rootPath` or inside (relative empty or no `..`/not absolute; drive-letter case ignored; NOT string-prefix+sep). Outside → `ConfigValidationError` naming key. Non-`fs` bindings skipped. `rootPath` null → skip check. `rootPath` = normalized VCS root, not raw CLI stdout.\n- `isExternal`: `fs` specsPath outside `rootPath` (same inside rule) → true; non-`fs` or `rootPath` null → false.\n- Config file MUST be inside `rootPath` (same rule) when non-null; outside → `ConfigValidationError`.\n- Defaults: `ownership` `'owned'` default ws / `'readOnly'` others; `codeRoot` = configDir for default, required else; `schemasPath` default ws omit → `<configDir>/.specd/schemas`, non-default omit → `null`.\n- `maxFileBytes` / `largeFilePaths` accepted project + workspace `graph`; expose as declared, no default; unknown graph keys rejected; `maxFileBytes` must be non-neg int else `ConfigValidationError`; merge: scalar wins / array append.\n- Workspace `graph.package` optional: `false` or `{ ecosystem, name }` non-empty trimmed strings, no extras; reject `true`/blank/missing/extra/other; NOT in project-level `graph`; later layer replaces.\n- Validate `contextIncludeSpecs`/`contextExcludeSpecs` (project+ws) via `parseSpecPattern` from `core:spec-id-format`: `*`, `workspace:*`, `prefix/*`, `workspace:prefix/*`, `path/name`, `workspace:path/name`. `*` only alone / after `workspace:` / after `/`-ended prefix. Qualifiers/segments per `core:spec-id-format` rules; no local regex copies.\n- Map `schemaPlugins` string[]; `schemaOverrides` ops object (`create`/`remove`/`set`/`append`/`prepend`); `context` entries `{ file }`/`{ instruction }`, optional `id`, layered removal; `plugins.agents` `name` + optional `config`, `name` = array identity for removal.\n- Absent `approvals` / omitted `spec`/`signoff` → default `false`.\n- All `load()` validation failures → `ConfigValidationError`; no generic YAML/runtime escape; cascade failures stay `SpecdError` path.\n\n## Constraints\n- `createDefaultConfigLoader` only public entry; `FsConfigLoader` MUST NOT export from `@specd/core`\n- Factory returns `ConfigLoader` port, not concrete `FsConfigLoader`\n- Discovery = layered active chain, not exclusive `specd.local.yaml` winner\n- Forced = entrypoint + extends chain only\n- Zod before path resolution / domain construction per layer\n- `projectRoot` = active root config file directory for chain, not `startDir`",
+      "schema": {
+        "name": "schema-std",
+        "version": 1
+      },
+      "artifactState": {
+        "spec.md": {
+          "hash": "sha256:2a82b5986f7d97a1e2e321f02c21c4d5c27c6028dba213bb3d439da51a3f7ad3",
+          "lastModified": "2026-11-29T19:30:18.826Z"
+        },
+        "verify.md": {
+          "hash": "sha256:5dbdb0ae8f9edaf0bca1c47ec1251f5ffac42d43998c187aecb6f3ee2f1b4248",
+          "lastModified": "2026-11-29T19:30:18.827Z"
+        }
+      }
+    }
+  }
 }

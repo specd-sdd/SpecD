@@ -762,4 +762,306 @@ describe('scoped binding environment', () => {
     expect(environment.resolveTargetSymbol(shadow)?.id).toBe(local.id)
     expect(environment.resolveTargetSymbol(outer)?.id).toBe(imported.id)
   })
+
+  describe('owner-aware Member/Static call resolution', () => {
+    const caller = createSymbolNode({
+      name: 'invoke',
+      kind: SymbolKind.Function,
+      filePath,
+      line: 1,
+      column: 0,
+      endLine: 20,
+      endColumn: 1,
+    })
+
+    function receiverBinding(name: string, target: SymbolNode): BindingFact {
+      return {
+        name,
+        filePath,
+        scopeId: filePath,
+        sourceKind: BindingSourceKind.Local,
+        location: location(2),
+        targetName: target.name,
+        targetSymbolId: target.id,
+        targetFilePath: undefined,
+        metadata: undefined,
+      }
+    }
+
+    function memberCall(receiverName: string, methodName: string): CallFact {
+      return {
+        filePath,
+        scopeId: filePath,
+        callerSymbolId: caller.id,
+        form: CallForm.Member,
+        name: methodName,
+        receiverName,
+        targetName: methodName,
+        arity: undefined,
+        location: location(3),
+        metadata: undefined,
+      }
+    }
+
+    function resolveMemberCall(
+      symbols: readonly SymbolNode[],
+      binding: BindingFact,
+      call: CallFact,
+    ): ReturnType<typeof resolveDependencyFacts> {
+      const allSymbols = [caller, ...symbols]
+      const symbolLookup = lookup(allSymbols)
+      const analysis = mockAnalysis({
+        symbols: allSymbols,
+        facts: [binding],
+        callFacts: [call],
+      })
+      const environment = buildScopedBindingEnvironment({
+        analysis,
+        importMap: new Map(),
+        symbolLookup,
+      })
+      return resolveDependencyFacts({ environment, analysis, symbolLookup })
+    }
+
+    it('resolves same-file homonymous methods by receiver owner', () => {
+      const classA = createSymbolNode({
+        name: 'A',
+        kind: SymbolKind.Class,
+        filePath,
+        line: 30,
+        column: 0,
+        endLine: 40,
+        endColumn: 1,
+      })
+      const classB = createSymbolNode({
+        name: 'B',
+        kind: SymbolKind.Class,
+        filePath,
+        line: 50,
+        column: 0,
+        endLine: 60,
+        endColumn: 1,
+      })
+      const methodA = createSymbolNode({
+        name: 'run',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 32,
+        column: 2,
+        endLine: 34,
+        endColumn: 3,
+        parentId: classA.id,
+      })
+      const methodB = createSymbolNode({
+        name: 'run',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 52,
+        column: 2,
+        endLine: 54,
+        endColumn: 3,
+        parentId: classB.id,
+      })
+
+      const resolved = resolveMemberCall(
+        [classA, classB, methodA, methodB],
+        receiverBinding('a', classA),
+        memberCall('a', 'run'),
+      )
+      const calls = resolved.filter((edge) => edge.relationType === RelationType.Calls)
+
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({
+        sourceSymbolId: caller.id,
+        targetSymbolId: methodA.id,
+        relationType: RelationType.Calls,
+      })
+      expect(calls.some((edge) => edge.targetSymbolId === methodB.id)).toBe(false)
+    })
+
+    it('does not let interface and implementation methods in one file cancel each other', () => {
+      const iface = createSymbolNode({
+        name: 'Handler',
+        kind: SymbolKind.Interface,
+        filePath,
+        line: 30,
+        column: 0,
+        endLine: 40,
+        endColumn: 1,
+      })
+      const impl = createSymbolNode({
+        name: 'HandlerImpl',
+        kind: SymbolKind.Class,
+        filePath,
+        line: 50,
+        column: 0,
+        endLine: 60,
+        endColumn: 1,
+      })
+      const ifaceMethod = createSymbolNode({
+        name: 'execute',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 32,
+        column: 2,
+        endLine: 32,
+        endColumn: 20,
+        parentId: iface.id,
+      })
+      const implMethod = createSymbolNode({
+        name: 'execute',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 52,
+        column: 2,
+        endLine: 55,
+        endColumn: 3,
+        parentId: impl.id,
+      })
+
+      const resolved = resolveMemberCall(
+        [iface, impl, ifaceMethod, implMethod],
+        receiverBinding('handler', impl),
+        memberCall('handler', 'execute'),
+      )
+      const calls = resolved.filter((edge) => edge.relationType === RelationType.Calls)
+
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.targetSymbolId).toBe(implMethod.id)
+    })
+
+    it('does not use file co-location alone to select member candidates', () => {
+      const owned = createSymbolNode({
+        name: 'Owned',
+        kind: SymbolKind.Class,
+        filePath,
+        line: 30,
+        column: 0,
+        endLine: 40,
+        endColumn: 1,
+      })
+      const other = createSymbolNode({
+        name: 'Other',
+        kind: SymbolKind.Class,
+        filePath,
+        line: 50,
+        column: 0,
+        endLine: 60,
+        endColumn: 1,
+      })
+      const ownedMethod = createSymbolNode({
+        name: 'tick',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 32,
+        column: 2,
+        endLine: 34,
+        endColumn: 3,
+        parentId: owned.id,
+      })
+      const otherMethod = createSymbolNode({
+        name: 'tick',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 52,
+        column: 2,
+        endLine: 54,
+        endColumn: 3,
+        parentId: other.id,
+      })
+
+      const resolved = resolveMemberCall(
+        [owned, other, ownedMethod, otherMethod],
+        receiverBinding('owned', owned),
+        memberCall('owned', 'tick'),
+      )
+      const calls = resolved.filter((edge) => edge.relationType === RelationType.Calls)
+
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.targetSymbolId).toBe(ownedMethod.id)
+      expect(calls.some((edge) => edge.targetSymbolId === otherMethod.id)).toBe(false)
+    })
+
+    it('emits no CALLS when multiple owned candidates remain after owner filtering', () => {
+      const owner = createSymbolNode({
+        name: 'Owner',
+        kind: SymbolKind.Class,
+        filePath,
+        line: 30,
+        column: 0,
+        endLine: 50,
+        endColumn: 1,
+      })
+      const first = createSymbolNode({
+        name: 'dup',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 32,
+        column: 2,
+        endLine: 34,
+        endColumn: 3,
+        parentId: owner.id,
+      })
+      const second = createSymbolNode({
+        name: 'dup',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 36,
+        column: 2,
+        endLine: 38,
+        endColumn: 3,
+        parentId: owner.id,
+      })
+
+      const resolved = resolveMemberCall(
+        [owner, first, second],
+        receiverBinding('owner', owner),
+        memberCall('owner', 'dup'),
+      )
+      const calls = resolved.filter((edge) => edge.relationType === RelationType.Calls)
+
+      expect(calls).toEqual([])
+    })
+
+    it('emits no speculative CALLS when the receiver is unresolved', () => {
+      const owner = createSymbolNode({
+        name: 'Owner',
+        kind: SymbolKind.Class,
+        filePath,
+        line: 30,
+        column: 0,
+        endLine: 40,
+        endColumn: 1,
+      })
+      const method = createSymbolNode({
+        name: 'run',
+        kind: SymbolKind.Method,
+        filePath,
+        line: 32,
+        column: 2,
+        endLine: 34,
+        endColumn: 3,
+        parentId: owner.id,
+      })
+      const allSymbols = [caller, owner, method]
+      const symbolLookup = lookup(allSymbols)
+      const call = memberCall('missing', 'run')
+      const analysis = mockAnalysis({
+        symbols: allSymbols,
+        facts: [],
+        callFacts: [call],
+      })
+      const environment = buildScopedBindingEnvironment({
+        analysis,
+        importMap: new Map(),
+        symbolLookup,
+      })
+
+      const resolved = resolveDependencyFacts({ environment, analysis, symbolLookup })
+      const calls = resolved.filter((edge) => edge.relationType === RelationType.Calls)
+
+      expect(environment.resolveReceiver(call)).toEqual([])
+      expect(calls).toEqual([])
+    })
+  })
 })

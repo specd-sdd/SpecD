@@ -10,59 +10,11 @@
   ],
   "implementation": [
     {
-      "file": "code-graph:src/domain/value-objects/file-node.ts",
-      "symbols": ["FileNode", "createFileNode"]
-    },
-    {
-      "file": "code-graph:src/domain/value-objects/symbol-node.ts",
-      "symbols": ["SymbolNode", "createSymbolNode"]
-    },
-    {
-      "file": "code-graph:src/domain/value-objects/relation-type.ts",
-      "symbols": [
-        "RelationType",
-        "SYMBOL_DEPENDENCY_RELATION_TYPES",
-        "SYMBOL_TRAVERSAL_RELATION_TYPES"
-      ]
-    },
-    {
-      "file": "code-graph:src/domain/value-objects/binding-fact.ts",
-      "symbols": ["BindingSourceKind"]
-    },
-    {
-      "file": "code-graph:src/domain/value-objects/call-fact.ts",
-      "symbols": [
-        "CallFact",
-        "ReturnPrincipalReferenceFact",
-        "ThrowTypeFact",
-        "RETURN_INFERENCE_REASONS",
-        "ResolvedDependency"
-      ]
-    },
-    {
-      "file": "code-graph:src/domain/value-objects/file-analysis.ts",
-      "symbols": ["FileAnalysisDraft", "FileAnalysis"]
+      "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
+      "symbols": ["resolveCallTarget"]
     },
     {
       "file": "code-graph:test/domain/services/scoped-binding-environment.spec.ts"
-    },
-    {
-      "file": "code-graph:src/index.ts"
-    },
-    {
-      "file": "code-graph:src/public.ts"
-    },
-    {
-      "file": "code-graph:test/barrel.spec.ts"
-    },
-    {
-      "file": "code-graph:test/domain/value-objects/file-node.spec.ts"
-    },
-    {
-      "file": "code-graph:test/domain/value-objects/relation-type.spec.ts"
-    },
-    {
-      "file": "code-graph:test/domain/value-objects/symbol-node.spec.ts"
     }
   ],
   "optimizations": {

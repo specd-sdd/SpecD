@@ -12,13 +12,7 @@
   "implementation": [
     {
       "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
-      "symbols": ["resolveDependencyFacts", "ReturnPrincipalResolutionContext"]
-    },
-    {
-      "file": "code-graph:src/application/use-cases/resolve-symbol-reference.ts"
-    },
-    {
-      "file": "code-graph:test/application/use-cases/resolve-symbol-reference.spec.ts"
+      "symbols": ["resolveCallTarget"]
     }
   ],
   "optimizations": {

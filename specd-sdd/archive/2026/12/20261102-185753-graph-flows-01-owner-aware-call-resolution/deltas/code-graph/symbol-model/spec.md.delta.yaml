@@ -1,0 +1,39 @@
+- op: added
+  description: 'Require Member/Static call targets to be selected by receiver owner parentId, not by file'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Scoped binding relation output'
+  content: |
+    ### Requirement: Owner-aware member and static call resolution
+
+    When scoped binding resolves a `Member` or `Static` call fact to a callable target for persisted `CALLS` emission, and the call's receiver resolves to exactly one target symbol, candidate members SHALL be restricted to symbols whose physical `parentId` equals that receiver symbol's `id` and whose simple name matches the call name.
+
+    Candidate collection MUST NOT use the receiver's file path as the sole membership filter when a unique receiver symbol is known. Same-named methods that share a file but have different `parentId` values MUST NOT compete as if they were co-owners of the call.
+
+    If zero candidates remain, or more than one distinct symbol id remains after owner filtering, the call MUST NOT emit a `CALLS` edge. The resolver MUST NOT guess, score, or arbitrarily pick among homonyms. When the receiver itself does not resolve to a unique symbol, the existing conservative unresolved behaviour SHALL apply (no speculative edge).
+
+- op: modified
+  description: 'Cross-reference owner-aware call resolution from relation output'
+  selector:
+    type: section
+    matches: 'Requirement: Scoped binding relation output'
+  content: |
+    Scoped binding and call resolution SHALL emit deterministic graph relations using the persisted relation vocabulary:
+
+    - `IMPORTS` for file-level dependencies that resolve to files.
+    - `CALLS` for deterministic invocations from one symbol to another callable symbol, including Member and Static calls resolved under owner-aware candidate selection (see Requirement: Owner-aware member and static call resolution).
+    - `CONSTRUCTS` for deterministic constructor or constructor-like instantiation from an enclosing symbol to the constructed class/type symbol when NOT the direct operand of a throw/raise expression.
+    - `USES_TYPE` for deterministic non-return type references from an enclosing symbol to a referenced type, interface, enum, or class symbol (parameters, properties/fields, constructor injection, imported type annotations).
+    - `RETURNS` for deterministic return-position type references from a symbol to a referenced type symbol; `RETURNS` replaces `USES_TYPE` for return positions so no duplicate `USES_TYPE` edge is emitted for the same return reference.
+    - `THROWS` for deterministic error-type references from a symbol to an error type raised by its header clause, own-body throw/raise, annotations, or documentation; when a construction expression is the direct operand of a throw/raise, `THROWS` replaces `CONSTRUCTS` so no duplicate `CONSTRUCTS` edge is emitted for that throw operand.
+    - `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES` for deterministic hierarchy and method-fulfillment relationships.
+
+    Constructor calls such as `new ClassName()` and language-equivalent constructor-like expressions outside a direct throw operand SHALL emit `CONSTRUCTS` when the constructed target resolves deterministically.
+
+    Scoped binding and call resolution SHALL NOT persist symbol-to-symbol dependency relations where the source symbol id and target symbol id are identical. Self-relations do not represent external blast radius and MUST be dropped before graph persistence.
+
+    Unresolved binding facts, return principal facts, throw facts, and call facts SHALL NOT create speculative graph edges. They MAY be preserved as non-persisted diagnostics or persisted resolution steps with rejection reasons.

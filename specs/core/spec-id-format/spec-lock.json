@@ -10,34 +10,10 @@
     "core:compile-context",
     "core:workspace"
   ],
-  "implementation": [
-    {
-      "file": "core:src/domain/services/spec-id-rules.ts",
-      "symbols": ["isValidWorkspaceName", "isValidCapabilitySegment"]
-    },
-    {
-      "file": "core:src/domain/services/parse-spec-id.ts",
-      "symbols": ["parseSpecId", "isFullyQualifiedSpecId"]
-    },
-    {
-      "file": "core:src/domain/services/parse-spec-pattern.ts",
-      "symbols": ["parseSpecPattern"]
-    },
-    {
-      "file": "core:src/domain/errors/invalid-spec-id-error.ts",
-      "symbols": ["InvalidSpecIdError"]
-    },
-    {
-      "file": "core:src/domain/errors/invalid-spec-pattern-error.ts",
-      "symbols": ["InvalidSpecPatternError"]
-    },
-    {
-      "file": "core:test/domain/services/parse-spec-id.spec.ts"
-    }
-  ],
+  "implementation": [],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Canonical spec ID `workspace:capabilityPath`; bare path → defaultWorkspace; reject unknown/Windows-device/invalid syntax via parseSpecId.",
+      "value": "Canonical spec ID is workspace:capabilityPath; one parser parseSpecId; bare paths normalize to default at input boundaries.",
       "schema": {
         "name": "schema-std",
         "version": 1
@@ -54,7 +30,7 @@
       }
     },
     "optimizedContext": {
-      "value": "# Spec ID Format\n\n## Rules\n- Format: `workspace:capabilityPath` (colon sep; all `/` in path). Single format everywhere: storage (`change.specIds`, manifest), domain refs, CLI input, metadata `dependsOn`, user output. No internal vs external split.\n- Workspace MUST match `^[a-z][a-z0-9-]+$` (≥2 chars; one-char invalid so `c:foo` never drive path) and MUST NOT be Windows device name. Exposed once as `isValidWorkspaceName`; used by `parseSpecId`, `parseSpecPattern`, schema ref parser, config pattern validation, `ConfigLoader`, `specd project init`.\n- Each capability-path segment MUST match `^[a-z0-9_][a-z0-9_-]*$` and MUST NOT be Windows device name (case-insensitive whole segment: `con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`). Segment `con-foo` legal. Same rule for workspace `prefix` segments. No `.`, spaces, commas, quotes, backslashes, `:`, empty.\n- No colon → workspace = `options.defaultWorkspace` (default `default`), whole string = capability path. Where bare means surrounding context (dependsOn traversal, context patterns), caller MUST pass own `defaultWorkspace`; MUST NOT silently assume `default`.\n- Unknown workspace (when workspace set supplied) → `WorkspaceNotFoundError` (`SpecdError`, `WORKSPACE_NOT_FOUND`); quote full ID + list known names. Bare ID checks resolved `defaultWorkspace` same way. Without workspace set: syntax only. One class re-exported domain→application so `instanceof`/`code` identical. Context pattern unknown workspace → `unknown-workspace` warning, matches no specs — not error.\n- `parseSpecId(id, options?)`: (1) reject empty/blank; (2) first `:`; (3) if found: workspace + path, validate name + membership; (4) else defaultWorkspace + full string; (5) validate every segment; (6) return `{ workspace, capPath, specId }` with `specId` always fully-qualified. `/` never workspace separator. `options.workspaces` optional `Iterable<string | { name: string }>`.\n- Invalid → `InvalidSpecIdError` (`INVALID_SPEC_ID`); quote value + violated rule (+ offending segment). Reject: empty, blank, `:`, `workspace:`, `:path`, empty segment (`a//b`, `/a`, `a/`), `.`/`..`, path containing `:`, uppercase/spaces/commas, Windows device segment, one-char workspace, backslash (`/` only separator). Spec IDs are logical ids, not filesystem paths.\n- Remove-from-persisted-`dependsOn` / draft-spec-deps MUST NOT validate syntax (invalid stored dep always removable). Change manifest `specIds` with invalid/bare ID rejected as corrupted on load.\n- Exactly one validator: `parseSpecId` in domain, no I/O. Patterns → `parseSpecPattern` (optional `workspace:`, then `*` / prefix`/*` / exact path); schema refs → schema registry split. No lenient generic splitter. Helpers deriving parts of already-qualified IDs MUST use `parseSpecId`, not raw first-`:` split.\n- Use cases MUST validate+normalize with `parseSpecId` + configured workspaces before use/store; return/store fully-qualified. Delivery adapters (CLI/MCP/SDK) pass raw string unchanged; MUST NOT validate/qualify/normalize, including read-only display paths.\n- Persisted IDs (manifest `specIds`, `specDependsOn`, `spec-lock.json` `dependsOn`/implementation, `metadata.json` `dependsOn`) MUST be fully qualified+valid. Manifest/lock readers reject bare/invalid with typed artifact error; no bare legacy. `metadata.json` write strict, read lenient/self-healing.\n- `specDependsOn` MUST use fully-qualified IDs. Bare paths in metadata MUST normalize before storage.\n\n## Constraints\n- Workspace names `^[a-z][a-z0-9-]+$`; MUST NOT contain `/` or `:`.\n- Capability paths MUST NOT contain `:`; segments `^[a-z0-9_][a-z0-9_-]*$`.\n- Spec IDs MUST NOT contain commas, spaces, uppercase, empty segments, or `\\\\`.\n- Separator always `:` — `/` never workspace separator.\n- Default workspace implicit when no colon at input boundary (`defaultWorkspace`).\n- One validator (`parseSpecId`); patterns and schema refs use own parsers.\n",
+      "value": "# Spec ID Format\n\n## Rules\n- Canonical form: `workspace:capabilityPath`. Colon separates; all `/` in capability path. Used everywhere (storage, domain, CLI, metadata, output) — single format.\n- Bare path (no `:`) at input boundaries → `default` workspace (core normalizes, not adapter). Contextual bare (dependsOn traversal, context patterns) → caller passes `defaultWorkspace`; MUST NOT silently assume `default`.\n- Unknown configured workspace → `WorkspaceNotFoundError` (`WORKSPACE_NOT_FOUND`); message quotes ID + known names. Bare resolves via `defaultWorkspace` same check. No workspace set → syntax only. Domain class re-exported unchanged for `instanceof`/`code`. Context pattern unknown ws → `unknown-workspace` warning, match none.\n- `parseSpecId` steps: reject empty/blank → first `:` splits ws/path → else use `defaultWorkspace` + whole string as path → validate ws (+ membership if set) → validate every segment → return `{workspace,capPath,specId}` fully-qualified. No slash-based ws detection.\n- Capability segments reject Windows devices (`con`/`prn`/`aux`/`nul`/`com1-9`/`lpt1-9`, case-insensitive whole segment); `con-foo` OK. Spec IDs are not filesystem paths.\n- Boundary fns MUST validate+normalize to fully-qualified before use/store; domain MAY assume already valid.\n- Workspace name: `^[a-z][a-z0-9-]+$` (≥2; blocks `c:foo` drive ambiguity); not Windows device. Single helper `isValidWorkspaceName` for parseSpecId, parseSpecPattern, schema refs, ConfigLoader, `specd project init`.\n- Capability segment: `^[a-z0-9_][a-z0-9_-]*$`, not device name; also applies to workspace `prefix` segments. Shared impl for parseSpecId, SpecPath, lock/metadata readers, parseSpecPattern.\n- Bad syntax → `InvalidSpecIdError` (`INVALID_SPEC_ID`); quote value + violated rule/segment. Reject: empty/blank, `:`, `ws:`, `:path`, empty segments, `.`/`..`, `:` in path, uppercase/spaces/commas, devices, 1-char ws, `\\`. Only `/` separator. Remove-from-dependsOn MAY skip syntax validate; change `specIds` on load still reject bare/invalid as corrupt.\n- Sole validator: `parseSpecId(id, options?)` domain, no I/O. `options.workspaces` optional Iterable; `options.defaultWorkspace` default `default`. Always returns fully-qualified `specId`.\n- Use cases validate+normalize with configured workspaces; adapters pass raw, never qualify (incl. display — print use-case result or raw arg).\n- Patterns → `parseSpecPattern` only (`*`, `ws:*`, `prefix/*`, exact); schema refs → schema registry (`#ws:name`/`#name`). No lenient generic splitter. Derive parts of persisted IDs via `parseSpecId`, not raw `:` split.\n- Persisted IDs (manifest `specIds`/`specDependsOn`, `spec-lock.json`, etc.) MUST be fully-qualified+valid; readers reject bare/invalid (typed artifact error). `metadata.json` read path lenient/self-healing.\n- `specDependsOn` keys/values fully-qualified; bare normalized before store.\n\n## Constraints\n- Workspace names `^[a-z][a-z0-9-]+$` (≥2); no `/` or `:`\n- Capability path no `:`; each segment `^[a-z0-9_][a-z0-9_-]*$`\n- No commas, spaces, uppercase, empty segments\n- Separator always `:`; `/` never workspace separator\n- Bare path → implicit default workspace at input boundary\n- One validator `parseSpecId`; patterns/schema refs use own parsers",
       "schema": {
         "name": "schema-std",
         "version": 1

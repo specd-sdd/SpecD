@@ -333,3 +333,18 @@
 - **GIVEN** a helper `createNotFound(): NotFoundError` and a caller executing `throw createNotFound()`
 - **WHEN** return-driven typing resolves the direct throw call
 - **THEN** a `THROWS` relation is emitted from the caller to `NotFoundError`
+
+#### Scenario: Return-typed receiver resolves member by owner not by file
+
+- **GIVEN** a local binding typed via return-driven typing to a unique `returnPrincipalLogicalId`
+- **AND** the same file also declares another type with a same-named member
+- **WHEN** a Member call is resolved on that binding
+- **THEN** candidates are restricted to members owned by the resolved `returnPrincipalLogicalId`
+- **AND** the file-local homonym under a different owner is not treated as a competing candidate
+
+#### Scenario: Proven receiver without unique owner-filtered target emits no edge
+
+- **GIVEN** a Member or Static call on a proven unique receiver
+- **AND** owner-based filtering leaves zero matching members or more than one distinct symbol id
+- **WHEN** call resolution completes
+- **THEN** no speculative `CALLS` edge is emitted

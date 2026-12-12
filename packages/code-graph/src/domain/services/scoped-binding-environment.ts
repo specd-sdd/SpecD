@@ -854,7 +854,9 @@ function resolveCallTarget(
       .map((fact) => environment.resolveTargetSymbol(fact))
       .filter((symbol): symbol is SymbolNode => symbol !== undefined)
     const symbols = receiverTargets.flatMap((receiver) =>
-      symbolLookup.findByFile(receiver.filePath).filter((symbol) => symbol.name === call.name),
+      symbolLookup
+        .findByFile(receiver.filePath)
+        .filter((symbol) => symbol.name === call.name && symbol.parentId === receiver.id),
     )
     return selectSingleSymbol(symbols)
   }

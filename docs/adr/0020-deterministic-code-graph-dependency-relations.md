@@ -60,6 +60,9 @@ because it improves impact precision without sacrificing architectural boundarie
     fields, and equivalent constructs
 - Self-relations are filtered before persistence because they add noise without improving
   blast-radius analysis
+- Member and Static call targets are selected by the receiver's physical owner
+  (`SymbolNode.parentId === receiver.id`), not by file co-location; when owner filtering
+  leaves zero or multiple candidates, the edge is dropped rather than guessed
 - Ambiguous, fuzzy, reflection-based, or otherwise non-deterministic cases are not persisted
 
 ### Consequences
