@@ -425,6 +425,55 @@ type ReadWriter interface {
       )
     })
 
+    it('given an interface that embeds its own name, when hierarchy facts and relations are built, then it emits no self EXTENDS', () => {
+      const session = new InMemoryIndexSession()
+      session.registerFile({
+        filePath: 'ws:main.go',
+        projectRelativePath: 'main.go',
+        language: 'go',
+        contentHash: 'hash',
+        workspace: 'ws',
+      })
+      const analysis = session.registerAnalysis({
+        filePath: 'ws:main.go',
+        analysis: baseAdapter.analyzeFile(
+          'ws:main.go',
+          'package main\ntype Reader interface {\n\tReader\n}\n',
+          {
+            session,
+            workspaceName: 'ws',
+          },
+        ),
+      })
+      const state = analysis.parserState as { typeInfos?: GoTypeInfo[] }
+      const reader = analysis.symbols.find(
+        (symbol) => symbol.name === 'Reader' && symbol.kind === SymbolKind.Interface,
+      )
+      expect(
+        state.typeInfos?.some(
+          (info) => info.name === 'Reader' && info.interfaceEmbeds.includes('Reader'),
+        ),
+      ).toBe(true)
+      expect(
+        analysis.referenceFacts?.hierarchy.some(
+          (fact) => fact.kind === 'extends' && fact.childId === fact.parentId,
+        ),
+      ).toBe(false)
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: { importMap: new Map(), fileImports: [], steps: [], diagnostics: [] },
+      })
+
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Extends &&
+            relation.source === reader?.id &&
+            relation.target === reader?.id,
+        ),
+      ).toBe(false)
+    })
+
     it('creates IMPLEMENTS when a struct satisfies a local interface by method set', () => {
       const code = `
 package main
@@ -483,12 +532,9 @@ func New(repo UserRepo) UserRepo {
       ).toBe(true)
       expect(
         callFacts.some(
-          (fact: CallFact) =>
-            fact.form === CallForm.Static &&
-            fact.receiverName === 'models' &&
-            fact.name === 'NewUser',
+          (fact: CallFact) => fact.receiverName === 'models' && fact.name === 'NewUser',
         ),
-      ).toBe(true)
+      ).toBe(false)
       expect(
         callFacts.some(
           (fact: CallFact) => fact.form === CallForm.Constructor && fact.name === 'UserRepo',
@@ -637,6 +683,27 @@ type HandlerFn func(event Event) Result`
       expect(top?.parentId).toBeUndefined()
     })
 
+    it('given a named non-struct type, when its method is extracted, then parentId is the type', () => {
+      const session = new InMemoryIndexSession()
+      session.registerFile({
+        filePath: 'workspace:service/myint.go',
+        projectRelativePath: 'service/myint.go',
+        language: 'go',
+        contentHash: 'hash',
+        workspace: 'workspace',
+      })
+      const draft = baseAdapter.analyzeFile(
+        'workspace:service/myint.go',
+        'package service\ntype MyInt int\nfunc (m MyInt) Mm() {}\n',
+        { session, workspaceName: 'workspace' },
+      )
+      const myInt = draft.symbols.find((symbol) => symbol.name === 'MyInt')
+      const mm = draft.symbols.find((symbol) => symbol.name === 'Mm')
+
+      expect(myInt?.kind).toBe(SymbolKind.Type)
+      expect(mm?.parentId).toBe(myInt?.id)
+    })
+
     it('walks up to find go.mod above codeRoot', () => {
       tempDir = mkdtempSync(join(tmpdir(), 'go-pkg-'))
       writeFileSync(join(tempDir, 'go.mod'), 'module github.com/acme/auth\n\ngo 1.21\n')
@@ -755,6 +822,298 @@ func run() {
       const helper = draft.symbols.find((s) => s.name === 'helper')
       expect(callRel?.source).toBe(run?.id)
       expect(callRel?.target).toBe(helper?.id)
+    })
+
+    it('given a value-selector method call, when call facts are extracted, then the form is Member', () => {
+      const code = `package main
+type Store interface { Save() }
+type Box struct{}
+func (b Box) B() {}
+func run(st Store, s Box) {
+    st.Save()
+    s.B()
+}
+`
+      const callFacts = adapter.extractCallFacts('main.go', code, [])
+      const save = callFacts.find((fact) => fact.name === 'Save' && fact.receiverName === 'st')
+      const b = callFacts.find((fact) => fact.name === 'B' && fact.receiverName === 's')
+
+      expect(save?.form).toBe(CallForm.Member)
+      expect(b?.form).toBe(CallForm.Member)
+    })
+
+    it('given a free call to a peer package file, when buildRelations runs, then it emits CALLS', () => {
+      const session = new InMemoryIndexSession()
+      const register = (filePath: string, code: string): FileAnalysis => {
+        session.registerFile({
+          filePath,
+          projectRelativePath: filePath.slice(filePath.indexOf(':') + 1),
+          language: 'go',
+          contentHash: 'hash',
+          workspace: 'ws',
+        })
+        return session.registerAnalysis({
+          filePath,
+          analysis: baseAdapter.analyzeFile(filePath, code, { session, workspaceName: 'ws' }),
+        })
+      }
+      const peer = register('ws:pkg/helper.go', 'package pkg\nfunc helper() {}\n')
+      const analysis = register('ws:pkg/run.go', 'package pkg\nfunc Run() { helper() }\n')
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: { importMap: new Map(), fileImports: [], steps: [], diagnostics: [] },
+      })
+      const run = analysis.symbols.find((symbol) => symbol.name === 'Run')
+      const helper = peer.symbols.find((symbol) => symbol.name === 'helper')
+
+      expect(relations).toContainEqual(
+        expect.objectContaining({
+          type: RelationType.Calls,
+          source: run?.id,
+          target: helper?.id,
+        }),
+      )
+    })
+
+    it('given an ambiguous package-level free call, when buildRelations runs, then it emits no CALLS', () => {
+      const session = new InMemoryIndexSession()
+      const register = (filePath: string, code: string): FileAnalysis => {
+        session.registerFile({
+          filePath,
+          projectRelativePath: filePath.slice(filePath.indexOf(':') + 1),
+          language: 'go',
+          contentHash: 'hash',
+          workspace: 'ws',
+        })
+        return session.registerAnalysis({
+          filePath,
+          analysis: baseAdapter.analyzeFile(filePath, code, { session, workspaceName: 'ws' }),
+        })
+      }
+      register('ws:pkg/a.go', 'package pkg\nfunc helper() {}\n')
+      register('ws:pkg/b.go', 'package pkg\nfunc helper() {}\n')
+      const analysis = register('ws:pkg/run.go', 'package pkg\nfunc Run() { helper() }\n')
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: { importMap: new Map(), fileImports: [], steps: [], diagnostics: [] },
+      })
+
+      expect(relations.filter((relation) => relation.type === RelationType.Calls)).toHaveLength(0)
+    })
+
+    it('given a helper only in a _test.go file, when buildRelations runs, then it emits no CALLS', () => {
+      const session = new InMemoryIndexSession()
+      const register = (filePath: string, code: string): FileAnalysis => {
+        session.registerFile({
+          filePath,
+          projectRelativePath: filePath.slice(filePath.indexOf(':') + 1),
+          language: 'go',
+          contentHash: 'hash',
+          workspace: 'ws',
+        })
+        return session.registerAnalysis({
+          filePath,
+          analysis: baseAdapter.analyzeFile(filePath, code, { session, workspaceName: 'ws' }),
+        })
+      }
+      register('ws:pkg/helper_test.go', 'package pkg\nfunc helper() {}\n')
+      const analysis = register('ws:pkg/run.go', 'package pkg\nfunc Run() { helper() }\n')
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: { importMap: new Map(), fileImports: [], steps: [], diagnostics: [] },
+      })
+
+      expect(relations.filter((relation) => relation.type === RelationType.Calls)).toHaveLength(0)
+    })
+
+    it('given a drive-letter file and workspace C, when free-call candidates are built, then they do not share a CALLS edge', () => {
+      const session = new InMemoryIndexSession()
+      const register = (filePath: string, code: string): FileAnalysis => {
+        session.registerFile({
+          filePath,
+          projectRelativePath: filePath.startsWith('C:/')
+            ? filePath
+            : filePath.slice(filePath.indexOf(':') + 1),
+          language: 'go',
+          contentHash: 'hash',
+          workspace: filePath.startsWith('C:/') ? 'drive' : 'C',
+        })
+        return session.registerAnalysis({
+          filePath,
+          analysis: baseAdapter.analyzeFile(filePath, code, {
+            session,
+            workspaceName: 'C',
+          }),
+        })
+      }
+      register('C:helper.go', 'package main\nfunc helper() {}\n')
+      const analysis = register('C:/pkg/run.go', 'package main\nfunc Run() { helper() }\n')
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: { importMap: new Map(), fileImports: [], steps: [], diagnostics: [] },
+      })
+
+      expect(relations.filter((relation) => relation.type === RelationType.Calls)).toHaveLength(0)
+    })
+
+    it('given workspace C and a drive-letter helper, when free-call candidates are built, then they do not share a CALLS edge', () => {
+      const session = new InMemoryIndexSession()
+      const register = (filePath: string, code: string): FileAnalysis => {
+        session.registerFile({
+          filePath,
+          projectRelativePath: filePath.startsWith('C:/')
+            ? filePath
+            : filePath.slice(filePath.indexOf(':') + 1),
+          language: 'go',
+          contentHash: 'hash',
+          workspace: filePath.startsWith('C:/') ? 'drive' : 'C',
+        })
+        return session.registerAnalysis({
+          filePath,
+          analysis: baseAdapter.analyzeFile(filePath, code, {
+            session,
+            workspaceName: 'C',
+          }),
+        })
+      }
+      register('C:/helper.go', 'package main\nfunc helper() {}\n')
+      const analysis = register('C:run.go', 'package main\nfunc Run() { helper() }\n')
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: { importMap: new Map(), fileImports: [], steps: [], diagnostics: [] },
+      })
+
+      expect(relations.filter((relation) => relation.type === RelationType.Calls)).toHaveLength(0)
+    })
+
+    it('given a qualified parameter and composite literal, when facts are extracted, then the simple name is not published', () => {
+      const session = new InMemoryIndexSession()
+      session.registerFile({
+        filePath: 'ws:main.go',
+        projectRelativePath: 'main.go',
+        language: 'go',
+        contentHash: 'hash',
+        workspace: 'ws',
+      })
+      const draft = baseAdapter.analyzeFile(
+        'ws:main.go',
+        'package main\nimport "example.com/models"\nfunc Run(u models.User) {}\nfunc Make() { _ = models.User{} }\n',
+        { session, workspaceName: 'ws' },
+      )
+
+      expect(
+        draft.bindingFacts.some(
+          (fact) => fact.name === 'User' || fact.targetName === 'User' || fact.name === 'u',
+        ),
+      ).toBe(false)
+      expect(
+        draft.callFacts.some((fact) => fact.form === CallForm.Constructor && fact.name === 'User'),
+      ).toBe(false)
+      expect(
+        draft.qualifiedReferenceFacts?.some(
+          (fact) => fact.qualifier === 'models' && fact.name === 'User',
+        ),
+      ).toBe(true)
+    })
+
+    it('given a declared package name that differs from the path segment, when the selector is called, then it is not a Member fact', () => {
+      const session = new InMemoryIndexSession()
+      session.registerFile({
+        filePath: 'ws:main.go',
+        projectRelativePath: 'main.go',
+        language: 'go',
+        contentHash: 'hash',
+        workspace: 'ws',
+      })
+      const draft = baseAdapter.analyzeFile(
+        'ws:main.go',
+        'package main\nimport "example.com/go-auth"\nfunc Run() { auth.NewUser() }\n',
+        { session, workspaceName: 'ws' },
+      )
+
+      expect(
+        draft.callFacts.some((fact) => fact.form === CallForm.Member && fact.name === 'NewUser'),
+      ).toBe(false)
+      expect(
+        draft.qualifiedReferenceFacts?.some(
+          (fact) => fact.qualifier === 'auth' && fact.name === 'NewUser',
+        ),
+      ).toBe(true)
+    })
+
+    it('given a recursive package function, when buildRelations runs, then it emits no self CALLS', () => {
+      const session = new InMemoryIndexSession()
+      session.registerFile({
+        filePath: 'ws:main.go',
+        projectRelativePath: 'main.go',
+        language: 'go',
+        contentHash: 'hash',
+        workspace: 'ws',
+      })
+      const analysis = session.registerAnalysis({
+        filePath: 'ws:main.go',
+        analysis: baseAdapter.analyzeFile(
+          'ws:main.go',
+          'package main\nfunc helper() { helper() }\n',
+          {
+            session,
+            workspaceName: 'ws',
+          },
+        ),
+      })
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: { importMap: new Map(), fileImports: [], steps: [], diagnostics: [] },
+      })
+
+      expect(relations.filter((relation) => relation.type === RelationType.Calls)).toHaveLength(0)
+    })
+
+    it('given a function that calls itself through a qualified selector, when qualified relations are built, then it emits no self CALLS', () => {
+      const session = new InMemoryIndexSession()
+      session.registerFile({
+        filePath: 'ws:auth.go',
+        projectRelativePath: 'auth.go',
+        language: 'go',
+        contentHash: 'hash',
+        workspace: 'ws',
+      })
+      const analysis = session.registerAnalysis({
+        filePath: 'ws:auth.go',
+        analysis: baseAdapter.analyzeFile(
+          'ws:auth.go',
+          'package auth\nfunc NewUser() { auth.NewUser() }\n',
+          {
+            session,
+            workspaceName: 'ws',
+          },
+        ),
+      })
+      const caller = analysis.symbols.find((symbol) => symbol.name === 'NewUser')
+      const fact = analysis.qualifiedReferenceFacts?.find(
+        (item) => item.qualifier === 'auth' && item.name === 'NewUser',
+      )
+      expect(caller).toBeDefined()
+      expect(fact?.sourceSymbolId).toBe(caller?.id)
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: {
+          importMap: new Map(),
+          fileImports: [],
+          steps: [],
+          diagnostics: [],
+          qualifiedTargets: new Map([[qualifiedReferenceKey(fact!), caller!.id]]),
+        },
+      })
+
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === caller?.id &&
+            relation.target === caller?.id,
+        ),
+      ).toBe(false)
     })
   })
 
@@ -1102,8 +1461,13 @@ func Execute() {
       expect(draft.symbols.some((s) => s.name === 'RealMethod')).toBe(true)
       expect(draft.symbols.some((s) => s.name === 'RealService')).toBe(true)
       expect(draft.callFacts.some((c) => c.name === 'RealCall' && c.receiverName === 'alias')).toBe(
-        true,
+        false,
       )
+      expect(
+        draft.qualifiedReferenceFacts?.some(
+          (fact) => fact.qualifier === 'alias' && fact.name === 'RealCall',
+        ),
+      ).toBe(true)
       expect(
         draft.callFacts.some((c) => c.name === 'RealService' && c.form === CallForm.Constructor),
       ).toBe(true)

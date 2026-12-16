@@ -6,16 +6,11 @@
   "dependsOn": ["code-graph:symbol-model"],
   "implementation": [
     {
-      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
-      "symbols": [
-        "cleanCommentText",
-        "extractFileDescription",
-        "normalizeContractText",
-        "formatCanonicalThrows"
-      ]
+      "file": "code-graph:src/infrastructure/tree-sitter/go-language-adapter.ts",
+      "symbols": ["extractCallFactsFromData", "buildRelations", "appendQualifiedRelations"]
     },
     {
-      "file": "code-graph:test/infrastructure/tree-sitter/comment-and-doc-helpers.spec.ts"
+      "file": "code-graph:test/infrastructure/tree-sitter/go-language-adapter.spec.ts"
     }
   ],
   "optimizations": {

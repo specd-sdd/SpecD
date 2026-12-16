@@ -582,6 +582,37 @@
 - **WHEN** `analyzeFile()` extracts call facts and `buildRelations()` runs
 - **THEN** no `CALLS` relation is created for that call
 
+#### Scenario: Identical source and target are not persisted
+
+- **GIVEN** a resolved qualified call whose source symbol id equals the resolved target symbol id
+- **WHEN** relations are built
+- **THEN** no relation is persisted for that qualified fact
+- **AND** this scenario does not require another language's unqualified free-call writer to drop a recursive call
+
+#### Scenario: Qualified reference may name a package-level declaration
+
+- **GIVEN** a package-level variable whose initializer is a qualified call the adapter emits as a qualified reference fact
+- **AND** the adapter defines that variable as the fact's `sourceSymbolId`
+- **WHEN** the qualified reference resolves
+- **THEN** a `CALLS` relation may use that variable as its source
+- **AND** a free call fact at module top level still produces no `CALLS` relation
+
+#### Scenario: Member call may resolve through the shared dependency-fact path
+
+- **GIVEN** an adapter emits a `CallForm.Member` call fact with a receiver binding that resolves to a unique typed owner
+- **AND** exactly one owned member matches the call name
+- **WHEN** the shared dependency-fact path runs during indexing
+- **THEN** a `CALLS` relation is persisted from the caller to that member
+- **AND** the adapter does not invent a competing speculative method edge for the same call in `buildRelations()`
+
+#### Scenario: Multi-file package free call resolves only when unique
+
+- **GIVEN** a language whose package surface spans multiple indexed non-test files
+- **AND** an unqualified free call name matches exactly one package-level callable across those files
+- **WHEN** `buildRelations()` resolves free-call candidates
+- **THEN** a `CALLS` edge is emitted to that callable
+- **AND** when zero or many candidates remain, no edge is emitted
+
 ### Requirement: Qualified reference resolution
 
 #### Scenario: Resolved fact produces the relation of its kind

@@ -1,0 +1,16 @@
+- op: modified
+  description: 'Clarify CALLS may come from buildRelations free-call paths or shared Member/Static dependency facts'
+  selector:
+    type: section
+    matches: 'Requirement: Call resolution'
+  content: |
+    For `CALLS` relations, the adapter MUST extract deterministic call facts during `analyzeFile()`. Persisted `CALLS` edges MAY be produced either during `buildRelations()` or by the shared indexer dependency-fact path that consumes those call facts together with scoped bindings and session lookups. Adapters MUST NOT invent speculative callees in either path.
+
+    - **Caller**: for free and member call facts, the innermost enclosing function, method, or arrow function containing the call expression. A free or member call fact with no such caller is silently dropped. Qualified-reference facts are a separate path: their `sourceSymbolId` MAY be the innermost declaration that contains the reference, including a package-level variable or constant, when the emitting adapter defines that containment.
+    - **Callee**: resolved through deterministic local symbols, resolved imports, receiver bindings, package- or namespace-scoped candidate sets the adapter proves, or other statically known candidates available through the shared session and adapter facts.
+
+    **Member and Static calls.** When an adapter emits `CallForm.Member` or `CallForm.Static` call facts with receiver bindings that resolve to a unique typed symbol, Member/Static `CALLS` MAY be left to the shared dependency-fact / owner-aware call resolution path. The adapter MUST label value-receiver method selectors as `CallForm.Member` (not a catch-all Static form that never participates in Member resolution) when that is the language-accurate form. Adapters that already emit resolvable Member/Static facts MUST NOT also invent a competing speculative method edge for the same call in `buildRelations()`.
+
+    **Multi-file package free calls.** Languages whose package surface spans multiple files in one directory or namespace MAY resolve unqualified free calls in `buildRelations()` against a deterministic package-level candidate set prepared from indexed non-test package files. Zero or many remaining candidates MUST yield no edge.
+
+    Calls to identifiers that cannot be resolved deterministically (e.g. unresolved global built-ins, ambiguous member expressions, dynamic expressions) SHALL be silently dropped — no relation is created, no error is thrown. A qualified reference relation whose source symbol id equals the resolved target symbol id MUST NOT be emitted. That covers qualified `CALLS`, `CONSTRUCTS`, `USES_TYPE`, and `RETURNS`. This requirement does not change unqualified free-call writers in other language adapters. Unifying every adapter so that only one emission path writes `CALLS` is out of scope for this requirement.

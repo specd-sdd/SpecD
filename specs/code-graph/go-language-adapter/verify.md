@@ -279,6 +279,12 @@
 - **WHEN** logical member declarations are built
 - **THEN** each struct field has the struct type as its declaring owner and `parentId`
 
+#### Scenario: Non-struct named receiver methods have parentId
+
+- **GIVEN** `type MyInt int` and `func (m MyInt) Mm()` in the same package
+- **WHEN** symbols are extracted
+- **THEN** method `Mm` has `parentId` equal to the `MyInt` type symbol id
+
 ### Requirement: Scoped bindings, selectors, construction, and types
 
 #### Scenario: Proven package selector differs from interface dispatch
@@ -288,12 +294,12 @@
 - **THEN** the package selector may produce deterministic call/type evidence
 - **AND** the unknown dispatch produces no guessed concrete call
 
-#### Scenario: Go resolves imports and buildRelations emits CALLS relations
+#### Scenario: Go resolves imports and buildRelations emits free CALLS relations
 
-- **GIVEN** a Go file importing a known indexed package and calling a function
+- **GIVEN** a Go file importing a known indexed package and calling a free function with a proven unique target
 - **WHEN** `resolveImports()` and `buildRelations()` execute
 - **THEN** the resolved import is returned so the indexer can derive the file-level `IMPORTS` relation
-- **AND** a `CALLS` relation connects the caller to the resolved target function or receiver method
+- **AND** a free-call `CALLS` relation connects the caller to the resolved package-level target when uniqueness is proven
 
 #### Scenario: Qualified call produces CALLS
 
@@ -319,8 +325,9 @@
 #### Scenario: Value receiver selector is not a package selector
 
 - **GIVEN** `u.Save()` where `u` is a local variable
-- **WHEN** relations are built
-- **THEN** no relation is produced from the qualified reference fact
+- **WHEN** qualified reference facts and relations are built
+- **THEN** no relation is produced from a qualified reference fact for that selector
+- **AND** the call is represented as a Member call fact under package-scoped free calls and method call facts when bindings prove the type
 
 #### Scenario: Unresolved qualified call is dropped silently
 
@@ -358,6 +365,114 @@
 - **GIVEN** `models.User` as a result type, a constant type, a type declaration right-hand side, and a type argument
 - **WHEN** facts are extracted and relations are built
 - **THEN** each position produces a `USES_TYPE` relation from its enclosing declaration
+
+### Requirement: Package-scoped free calls and method call facts
+
+#### Scenario: Free call resolves across package files
+
+- **GIVEN** `a.go` contains `func Run() { helper() }` and `b.go` in the same package contains `func helper() {}`
+- **AND** neither file is a `_test.go`
+- **WHEN** the package is indexed and relations are built
+- **THEN** a `CALLS` relation connects `Run` to `helper`
+
+#### Scenario: Ambiguous package-level free call emits nothing
+
+- **GIVEN** two non-test package files each declare a package-level `helper` with distinct symbol ids
+- **WHEN** `Run` calls `helper()` as a free call
+- **THEN** no `CALLS` edge is emitted for that call
+
+#### Scenario: Test files are excluded from free-call candidates
+
+- **GIVEN** only `helper_test.go` declares package-level `helper`
+- **AND** `a.go` calls `helper()` from `Run`
+- **WHEN** relations are built
+- **THEN** no `CALLS` edge connects `Run` to that test-only `helper`
+
+#### Scenario: Typed receiver method call emits Member fact and CALLS
+
+- **GIVEN** a struct or named type with method `Save` and a parameter or local `st` of that type calling `st.Save()`
+- **WHEN** facts are extracted and the shared dependency-fact path runs
+- **THEN** a `CallForm.Member` fact names receiver `st` and method `Save`
+- **AND** a `CALLS` relation connects the caller to `Save` on that owner type
+
+#### Scenario: Interface-typed receiver CALLS the interface method
+
+- **GIVEN** an interface `Store` with method `Save` and a parameter `st Store` calling `st.Save()`
+- **WHEN** relations are built through the shared path
+- **THEN** a `CALLS` edge targets the interface method `Save`
+- **AND** no guessed concrete implementation is chosen
+
+#### Scenario: Field method call with proven declared type
+
+- **GIVEN** a struct field `repo` with a declared type that owns method `Find`, and a call `s.repo.Find()`
+- **WHEN** bindings prove the field type and Member resolution runs
+- **THEN** a `CALLS` relation connects the caller to `Find` on that field type
+
+#### Scenario: Value-receiver selector is not left as unresolved-only Static
+
+- **GIVEN** a value-receiver selector call such as `s.B()` inside a method
+- **WHEN** call facts are extracted
+- **THEN** the fact uses `CallForm.Member` rather than an unresolved-only `CallForm.Static` form that never participates in Member resolution
+
+#### Scenario: Package selector is not a Member fact
+
+- **GIVEN** `import "github.com/acme/auth"` and a call `auth.NewUser()`
+- **AND** the importing workspace also declares a type whose name is the import's last segment and that type owns a method `NewUser`
+- **WHEN** call facts are extracted and the shared dependency-fact path runs
+- **THEN** `auth.NewUser()` is not a `CallForm.Member` fact
+- **AND** no `CALLS` edge targets that local method
+- **AND** a qualified-reference `CALLS` edge may still target the imported function when that export is proven
+
+#### Scenario: Qualified type spelling is not resolved by simple name
+
+- **GIVEN** `func Run(u models.User) { u.Save() }`
+- **AND** the workspace contains exactly one declaration named `User` that owns `Save`
+- **WHEN** bindings and Member resolution run
+- **THEN** no binding publishes `User` as the simple name or target name of that parameter
+- **AND** no `USES_TYPE` edge is created from that simple name
+- **AND** no `CALLS` edge connects `Run` to that `User.Save`
+
+#### Scenario: Qualified composite literal is not an unqualified constructor
+
+- **GIVEN** a composite literal `models.User{}`
+- **WHEN** call facts are extracted
+- **THEN** the literal remains a qualified construct fact
+- **AND** it is not also an unqualified constructor fact named `User`
+
+#### Scenario: Drive-letter path is not a workspace name for free calls
+
+- **GIVEN** workspace `C` contains `C:run.go` with `func Run() { helper() }`
+- **AND** the same session contains `C:/helper.go` with `func helper() {}`
+- **WHEN** free-call candidates are collected for `C:run.go`
+- **THEN** `C:/helper.go` is not in workspace `C`'s package candidate set
+- **AND** no `CALLS` edge connects `Run` to that `helper`
+
+#### Scenario: Declared package name is not a Member receiver
+
+- **GIVEN** an import whose path ends in `go-auth` and whose indexed package clause is `auth`
+- **AND** the file calls `auth.NewUser()`
+- **WHEN** call facts are extracted
+- **THEN** `auth.NewUser()` is not a `CallForm.Member` fact
+- **AND** it remains a qualified call fact
+
+#### Scenario: Recursive free call does not emit a self edge
+
+- **GIVEN** a package-level `func helper() { helper() }`
+- **WHEN** `buildRelations()` resolves the free call
+- **THEN** no `CALLS` edge has that function as both source and target
+
+#### Scenario: Qualified self call does not emit a self edge
+
+- **GIVEN** a function whose body calls that same function through a qualified selector that resolves to it
+- **WHEN** qualified relations are built
+- **THEN** no `CALLS` edge has that function as both source and target
+
+#### Scenario: Interface self-embed does not emit EXTENDS
+
+- **GIVEN** an interface whose embed name is that interface's own name
+- **WHEN** hierarchy facts and relations are built
+- **THEN** no `EXTENDS` relation has that interface as both source and target
+- **AND** no extends hierarchy descriptor has that interface as both child and parent
 
 ### Requirement: Go caller containment and declaration classification
 

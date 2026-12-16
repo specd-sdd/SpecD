@@ -967,6 +967,7 @@ function goPackageFiles(
     for (const filePath of [...session.getAllFilePaths()].sort()) {
       const portable = toPortableGraphPath(filePath)
       if (!portable.endsWith('.go') || portable.endsWith('_test.go')) continue
+      if (splitWorkspaceIdentity(portable) === null) continue
       const separator = portable.lastIndexOf('/')
       const directory =
         separator === -1
@@ -980,6 +981,75 @@ function goPackageFiles(
   }
   const key = relativeDir === '' ? `${workspace}:` : `${workspace}:${relativeDir}`
   return directories.get(key) ?? []
+}
+
+/** Sentinel stored when two or more distinct package-level callables share a name. */
+const GO_FREE_CALL_AMBIGUOUS = 'ambiguous'
+
+/**
+ * Builds a deterministic map of package-level free-call callees for one Go package directory.
+ * Ambiguous names (two or more distinct symbol ids) map to {@link GO_FREE_CALL_AMBIGUOUS}.
+ * Current-file symbols are always included so same-file free calls work without peer registration.
+ * @param session - Index session holding peer file analyses.
+ * @param analysisFilePath - Workspace-prefixed path of the file being related.
+ * @param currentSymbols - Symbols from the file under relation build.
+ * @returns Name to unique symbol id, or the ambiguous sentinel when uniqueness fails.
+ */
+function goPackageFreeCallTargets(
+  session: IndexSession,
+  analysisFilePath: string,
+  currentSymbols: readonly SymbolNode[],
+): ReadonlyMap<string, string> {
+  const map = new Map<string, string>()
+  const addCallable = (symbol: SymbolNode): void => {
+    if (
+      symbol.parentId !== undefined ||
+      (symbol.kind !== SymbolKind.Function &&
+        symbol.kind !== SymbolKind.Variable &&
+        symbol.kind !== SymbolKind.Class)
+    ) {
+      return
+    }
+    const existing = map.get(symbol.name)
+    if (existing === undefined) {
+      map.set(symbol.name, symbol.id)
+    } else if (existing !== GO_FREE_CALL_AMBIGUOUS && existing !== symbol.id) {
+      map.set(symbol.name, GO_FREE_CALL_AMBIGUOUS)
+    }
+  }
+
+  for (const symbol of currentSymbols) addCallable(symbol)
+
+  if (typeof analysisFilePath !== 'string' || analysisFilePath.length === 0) return map
+
+  const portable = toPortableGraphPath(analysisFilePath)
+  const identity = splitWorkspaceIdentity(portable)
+  if (identity === null) return map
+  const slash = identity.relativePath.lastIndexOf('/')
+  const workspace = identity.workspace
+  const relativeDir = slash === -1 ? '' : identity.relativePath.slice(0, slash)
+  for (const peer of goPackageFiles(session, workspace, relativeDir)) {
+    if (peer === portable) continue
+    const peerAnalysis = session.getAnalysis(peer)
+    if (peerAnalysis === undefined) continue
+    for (const symbol of peerAnalysis.symbols) addCallable(symbol)
+  }
+  return map
+}
+
+/**
+ * Returns an unqualified Go named type spelling, stripping a leading pointer.
+ * Package-qualified spellings, builtins, and non-identifier types yield undefined.
+ * @param typeNode - Parser type expression node.
+ * @returns Unqualified type name starting with an uppercase letter, or undefined.
+ */
+function goNamedTypeName(typeNode: SgNode): string | undefined {
+  let raw = typeNode.text().trim()
+  if (nodeKind(typeNode) === 'pointer_type' || raw.startsWith('*')) {
+    raw = raw.replace(/^\*/, '').trim()
+  }
+  if (raw.includes('.')) return undefined
+  return /^[A-Z][A-Za-z0-9_]*$/.test(raw) ? raw : undefined
 }
 
 /**
@@ -1557,7 +1627,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
     for (const child of typeInfos) {
       child.interfaceEmbeds.forEach((name, precedence) => {
         const parent = typeByName.get(name)
-        if (parent?.kind === SymbolKind.Interface) {
+        if (parent?.kind === SymbolKind.Interface && parent.symbolId !== child.symbolId) {
           hierarchyDescriptors.push({
             childSymbolId: child.symbolId,
             parentSymbolId: parent.symbolId,
@@ -1736,6 +1806,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
         for (const [precedence, embedded] of info.interfaceEmbeds.entries()) {
           const target = typeByName.get(embedded)
           if (!target || target.kind !== SymbolKind.Interface) continue
+          if (target.symbolId === info.symbolId) continue
           const key = `${info.symbolId}:${RelationType.Extends}:${target.symbolId}`
           if (seen.has(key)) continue
           seen.add(key)
@@ -1786,40 +1857,32 @@ export class GoLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    // Only a bare call can reach a package-level callable by name. A selector call
-    // (`value.Name()`) has a receiver whose static type is unknown here, so it is never
-    // matched to a same-named method or function.
-    const packageCallablesByName = new Map<string, string>()
-    for (const s of analysis.symbols) {
-      if (
-        s.parentId === undefined &&
-        (s.kind === SymbolKind.Function ||
-          s.kind === SymbolKind.Variable ||
-          s.kind === SymbolKind.Class)
-      ) {
-        packageCallablesByName.set(s.name, s.id)
-      }
-    }
+    // Free CALLS: package-scoped unique callees (including other non-test files).
+    // Member/selector CALLS are emitted by the shared resolveDependencyFacts path.
+    const packageCallablesByName = goPackageFreeCallTargets(
+      context.session,
+      analysis.filePath,
+      analysis.symbols,
+    )
 
     for (const call of analysis.callFacts) {
-      if (call.callerSymbolId) {
-        const calleeId =
-          context?.resolvedImports?.importMap?.get(call.name) ??
-          (call.form === CallForm.Free ? packageCallablesByName.get(call.name) : undefined)
-        if (calleeId) {
-          const key = `${call.callerSymbolId}:${RelationType.Calls}:${calleeId}`
-          if (!seen.has(key)) {
-            seen.add(key)
-            relations.push(
-              createRelation({
-                source: call.callerSymbolId,
-                target: calleeId,
-                type: RelationType.Calls,
-              }),
-            )
-          }
-        }
-      }
+      if (call.callerSymbolId === undefined || call.form !== CallForm.Free) continue
+      const importedId = context.resolvedImports.importMap.get(call.name)
+      const packageId = packageCallablesByName.get(call.name)
+      const calleeId =
+        importedId ??
+        (packageId !== undefined && packageId !== GO_FREE_CALL_AMBIGUOUS ? packageId : undefined)
+      if (calleeId === undefined || calleeId === call.callerSymbolId) continue
+      const key = `${call.callerSymbolId}:${RelationType.Calls}:${calleeId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      relations.push(
+        createRelation({
+          source: call.callerSymbolId,
+          target: calleeId,
+          type: RelationType.Calls,
+        }),
+      )
     }
 
     this.appendQualifiedRelations(analysis, context, relations, seen)
@@ -1827,7 +1890,8 @@ export class GoLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Adds CALLS, CONSTRUCTS, and USES_TYPE relations for resolved qualified references.
+   * Adds CALLS, CONSTRUCTS, USES_TYPE, and RETURNS for resolved qualified references.
+   * A fact whose source symbol id equals the resolved target is dropped.
    * @param analysis - File analysis that emitted the facts.
    * @param context - Relation build context carrying resolved targets.
    * @param relations - Relation list to append to.
@@ -1845,6 +1909,7 @@ export class GoLanguageAdapter implements LanguageAdapter {
       const factKey = qualifiedReferenceKey(fact)
       const target = context.resolvedImports.qualifiedTargets?.get(factKey)
       if (target === undefined || fact.sourceSymbolId === undefined) continue
+      if (fact.sourceSymbolId === target) continue
       const type =
         fact.kind === QualifiedReferenceKind.Call
           ? RelationType.Calls
@@ -2216,6 +2281,27 @@ export class GoLanguageAdapter implements LanguageAdapter {
               interfaceMethodIds,
             })
           }
+        } else {
+          // Named non-struct types (`type MyInt int`) own receiver methods and may satisfy interfaces.
+          const ownerSymbol = declarationIndex
+            ? declarationIndex.find(SymbolKind.Type, name, line, column)
+            : symbols.find(
+                (symbol) =>
+                  symbol.filePath === filePath &&
+                  symbol.kind === SymbolKind.Type &&
+                  symbol.name === name &&
+                  symbol.line === line,
+              )
+          if (ownerSymbol) {
+            infos.push({
+              name,
+              symbolId: ownerSymbol.id,
+              kind: 'class',
+              line,
+              interfaceEmbeds: [],
+              interfaceMethodIds: {},
+            })
+          }
         }
       }
     }
@@ -2432,7 +2518,9 @@ export class GoLanguageAdapter implements LanguageAdapter {
     const findTypeIdentifiers = (node: SgNode): SgNode[] => {
       const result: SgNode[] = []
       const walk = (n: SgNode): void => {
-        if (nodeKind(n) === 'type_identifier') {
+        const kind = nodeKind(n)
+        if (kind === 'qualified_type') return
+        if (kind === 'type_identifier') {
           result.push(n)
         }
         for (const child of n.children()) {
@@ -2452,15 +2540,54 @@ export class GoLanguageAdapter implements LanguageAdapter {
       }
     }
 
+    const paramIdentifiers = (paramDecl: SgNode): string[] => {
+      const names: string[] = []
+      for (const child of paramDecl.children()) {
+        if (nodeKind(child) === 'identifier') {
+          const text = child.text().trim()
+          if (text.length > 0 && text !== '_') names.push(text)
+        }
+      }
+      return names
+    }
+
+    const emitNameToTypeBindings = (
+      names: readonly string[],
+      typeNode: SgNode,
+      sourceKind: BindingSourceKind,
+    ): void => {
+      const targetName = goNamedTypeName(typeNode)
+      if (targetName === undefined) return
+      for (const name of names) {
+        addFact(name, sourceKind, targetName, typeNode.range().start.index)
+      }
+    }
+
     const emitParameterListBindings = (paramsNode: SgNode): void => {
       const walkParams = (n: SgNode): void => {
         if (nodeKind(n) === 'parameter_declaration') {
           const typeNode = n.field('type')
-          if (typeNode) emitUppercaseTypeIds(typeNode, BindingSourceKind.Parameter)
+          if (typeNode) {
+            emitUppercaseTypeIds(typeNode, BindingSourceKind.Parameter)
+            emitNameToTypeBindings(paramIdentifiers(n), typeNode, BindingSourceKind.Parameter)
+          }
         }
         for (const child of n.children()) walkParams(child)
       }
       walkParams(paramsNode)
+    }
+
+    const emitReceiverBindings = (receiverNode: SgNode): void => {
+      const walkReceiver = (n: SgNode): void => {
+        if (nodeKind(n) === 'parameter_declaration') {
+          const typeNode = n.field('type')
+          if (typeNode) {
+            emitNameToTypeBindings(paramIdentifiers(n), typeNode, BindingSourceKind.Receiver)
+          }
+        }
+        for (const child of n.children()) walkReceiver(child)
+      }
+      walkReceiver(receiverNode)
     }
 
     const emitResultBindings = (resultNode: SgNode): void => {
@@ -2476,13 +2603,19 @@ export class GoLanguageAdapter implements LanguageAdapter {
         kind === 'func_type' ||
         kind === 'func_literal'
       ) {
+        if (kind === 'method_declaration') {
+          const receiver = node.field('receiver')
+          if (receiver !== null) emitReceiverBindings(receiver)
+        }
         const params = node.field('parameters')
         if (params !== null) emitParameterListBindings(params)
         const result = node.field('result')
         if (result !== null) emitResultBindings(result)
+        const receiverField = kind === 'method_declaration' ? node.field('receiver') : null
         for (const child of node.children()) {
           if (params !== null && child.id() === params.id()) continue
           if (result !== null && child.id() === result.id()) continue
+          if (receiverField !== null && child.id() === receiverField.id()) continue
           walkBindings(child)
         }
         return
@@ -2491,14 +2624,39 @@ export class GoLanguageAdapter implements LanguageAdapter {
       if (kind === 'parameter_declaration') {
         const typeNode = node.field('type')
         if (typeNode) {
-          emitUppercaseTypeIds(
-            typeNode,
-            isGoResultParameter(node) ? BindingSourceKind.ReturnType : BindingSourceKind.Parameter,
-          )
+          const sourceKind = isGoResultParameter(node)
+            ? BindingSourceKind.ReturnType
+            : BindingSourceKind.Parameter
+          emitUppercaseTypeIds(typeNode, sourceKind)
+          if (sourceKind === BindingSourceKind.Parameter) {
+            emitNameToTypeBindings(paramIdentifiers(node), typeNode, BindingSourceKind.Parameter)
+          }
         }
       } else if (kind === 'field_declaration') {
         const typeNode = node.field('type')
-        if (typeNode) emitUppercaseTypeIds(typeNode, BindingSourceKind.Property)
+        if (typeNode) {
+          emitUppercaseTypeIds(typeNode, BindingSourceKind.Property)
+          const fieldNames: string[] = []
+          for (const child of node.children()) {
+            if (nodeKind(child) === 'field_identifier') {
+              const text = child.text().trim()
+              if (text.length > 0) fieldNames.push(text)
+            }
+          }
+          emitNameToTypeBindings(fieldNames, typeNode, BindingSourceKind.Property)
+        }
+      } else if (kind === 'var_spec' || kind === 'const_spec') {
+        const typeNode = node.field('type')
+        if (typeNode) {
+          const names: string[] = []
+          for (const child of node.children()) {
+            if (nodeKind(child) === 'identifier') {
+              const text = child.text().trim()
+              if (text.length > 0 && text !== '_') names.push(text)
+            }
+          }
+          emitNameToTypeBindings(names, typeNode, BindingSourceKind.Local)
+        }
       } else if (kind === 'type_alias' || kind === 'type_spec') {
         const aliasName = node.field('name')?.text()
         const typeNode = node.field('type')
@@ -2602,13 +2760,31 @@ export class GoLanguageAdapter implements LanguageAdapter {
           if (fnKind === 'selector_expression') {
             const receiverNode = fn.field('operand')
             const fieldNode = fn.field('field')
-            const receiver = receiverNode?.text()
             const name = fieldNode?.text()
-            if (name) {
+            let receiverName: string | undefined
+            if (receiverNode !== null && receiverNode !== undefined) {
+              const receiverKind = nodeKind(receiverNode)
+              if (receiverKind === 'identifier') {
+                receiverName = receiverNode.text()
+              } else if (receiverKind === 'selector_expression') {
+                // s.repo.Find() → bind through field `repo`, not the full `s.repo` text.
+                receiverName = receiverNode.field('field')?.text()
+              } else {
+                receiverName = receiverNode.text()
+              }
+            }
+            const qualifiedSelector =
+              receiverNode !== null &&
+              receiverNode !== undefined &&
+              nodeKind(receiverNode) === 'identifier' &&
+              receiverName !== undefined &&
+              receiverName.length > 0 &&
+              !isGoShadowedByEnclosingScope(node, receiverName, lexicals)
+            if (name && !qualifiedSelector) {
               addFact(
-                CallForm.Static,
+                CallForm.Member,
                 name,
-                receiver,
+                receiverName,
                 node.range().start.index,
                 assignedBindingName,
               )
@@ -2627,9 +2803,8 @@ export class GoLanguageAdapter implements LanguageAdapter {
         const typeNode = node.field('type')
         if (typeNode) {
           const rawName = typeNode.text()
-          const name = rawName.split('.').pop() ?? rawName
-          if (/^[A-Z][A-Za-z0-9_]*$/.test(name)) {
-            addFact(CallForm.Constructor, name, undefined, node.range().start.index)
+          if (!rawName.includes('.') && /^[A-Z][A-Za-z0-9_]*$/.test(rawName)) {
+            addFact(CallForm.Constructor, rawName, undefined, node.range().start.index)
           }
         }
       }
