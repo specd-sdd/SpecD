@@ -81,16 +81,19 @@ describe('enrichImplementationTracking', () => {
         ],
       },
     ] as const
+    const removedLinks = [{ specId: 'core:change', file: 'packages/core/src/legacy.ts' }] as const
     vi.mocked(buildImplementationReview).mockResolvedValue({
       review: {
         specIds: ['core:change'],
         implementationTracking: {
           trackedFiles: [{ file: 'packages/core/src/change.ts', state: 'open' }],
           links: [],
+          removedLinks,
         },
       },
       graphHealth: health,
       links,
+      removedLinks,
     })
 
     const result = await enrichImplementationTracking(host, 'symbol-review')
@@ -100,6 +103,7 @@ describe('enrichImplementationTracking', () => {
       changeName: 'symbol-review',
     })
     expect(result.links).toBe(links)
+    expect(result.removedLinks).toEqual(removedLinks)
     expect(result.graphHint.status).toBe('fresh')
   })
 
@@ -107,7 +111,7 @@ describe('enrichImplementationTracking', () => {
     vi.mocked(buildImplementationReview).mockResolvedValue({
       review: {
         specIds: [],
-        implementationTracking: { trackedFiles: [], links: [] },
+        implementationTracking: { trackedFiles: [], links: [], removedLinks: [] },
       },
       graphHealth: {
         ...health,
@@ -116,6 +120,7 @@ describe('enrichImplementationTracking', () => {
         reasonCodes: ['CONTENT_DIRTY', 'COVERAGE_PARTIAL'],
       },
       links: [],
+      removedLinks: [],
     })
 
     const result = await enrichImplementationTracking(host, 'symbol-review')
@@ -130,7 +135,7 @@ describe('enrichImplementationTracking', () => {
     vi.mocked(buildImplementationReview).mockResolvedValue({
       review: {
         specIds: [],
-        implementationTracking: { trackedFiles: [], links: [] },
+        implementationTracking: { trackedFiles: [], links: [], removedLinks: [] },
       },
       graphHealth: {
         ...health,
@@ -139,6 +144,7 @@ describe('enrichImplementationTracking', () => {
         reasonCodes: ['COVERAGE_UNKNOWN'],
       },
       links: [],
+      removedLinks: [],
     })
 
     const result = await enrichImplementationTracking(host, 'symbol-review')

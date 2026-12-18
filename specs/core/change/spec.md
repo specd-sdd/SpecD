@@ -115,6 +115,7 @@ This state MUST distinguish:
 
 - `trackedImplementationFiles` — tracked raw project-relative files under review for the change
 - `implementationLinks` — confirmed `spec + file` implementation links, optionally refined by one or more symbols
+- `removedImplementationLinks` — deferred removals of previously persisted `spec + file` implementation links (optionally scoped to specific symbols) to be applied atomically during archive
 
 Each tracked implementation file MUST carry an explicit review state of `open`, `resolved`, `ignored`, or `removed`.
 
@@ -125,7 +126,7 @@ Each tracked implementation file MUST carry an explicit review state of `open`, 
 - file-level links (`spec -> file`)
 - symbol-level refinements (`spec -> file -> symbols`)
 
-A confirmed link's raw file path remains project-relative while the change is active. Canonical `workspace:path` normalization happens later during archive-time materialization.
+Both `implementationLinks` and `removedImplementationLinks` store raw project-relative logical file paths while the change is active. Canonical `workspace:path` normalization happens later during archive-time materialization (and when matching persisted state).
 
 ### Requirement: Explicit vs container-only file links
 
@@ -135,6 +136,24 @@ This distinction governs link-removal behavior:
 
 - removing the last symbol from a container-only `spec + file` set MAY remove the whole set
 - removing the last symbol from a `spec + file` set whose file-level link was explicitly created MUST preserve the file-level link
+
+### Requirement: Deferred implementation link removals
+
+The `Change` entity SHALL maintain a `removedImplementationLinks: readonly RemovedImplementationLink[]` collection representing deferred removals of persisted implementation links, keyed uniquely by `(specId, file)`.
+
+Each `RemovedImplementationLink` MUST contain:
+
+- `specId` — non-empty target spec ID
+- `file` — non-empty raw project-relative logical file path
+- `symbols` — optional non-empty deduplicated array of symbol names to remove; when omitted, the entry represents a whole-file removal for `(specId, file)`
+
+The `Change` entity MUST enforce the following invariants across `removedImplementationLinks` and `implementationLinks`:
+
+- Recording a deferred removal with no `symbols` (whole-file removal) MUST replace any existing narrower symbol-level deferred removal for the same `(specId, file)` and MUST remove any pending in-change `implementationLinks` entry for `(specId, file)`.
+- Recording a deferred removal with one or more `symbols` MUST be a no-op if a whole-file deferred removal is already recorded for `(specId, file)`; otherwise it MUST merge the new symbols (deduplicated) into any existing symbol-level deferred removal for `(specId, file)`.
+- Adding an explicit file-level link via `addImplementationLink` MUST cancel (remove) any pending deferred removal for the same `(specId, file)`.
+- Adding symbol-level links via `addImplementationLink` MUST prune those matching symbols from any pending symbol-level deferred removal for the same `(specId, file)` (removing the deferred-removal entry if no symbols remain), while preserving a pending whole-file deferred removal so archive-time ordering (removals before additions) replaces the prior persisted entry with the newly added symbols.
+- Clearing a deferred removal explicitly MUST remove the matching `(specId, file)` entry (or specified symbols from a symbol-level entry) without modifying `implementationLinks`.
 
 ### Requirement: Historical implementation detection guard
 

@@ -1,0 +1,44 @@
+- op: added
+  description: 'Add verification scenarios for Deferred implementation link removals'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Lifecycle interpretation authority$'
+  content: |
+    ### Requirement: Deferred implementation link removals
+
+    #### Scenario: Whole-file deferred removal subsumes symbol-level removal and clears pending addition
+
+    - **GIVEN** a `Change` with a pending `implementationLinks` entry and a symbol-level `removedImplementationLinks` entry for `(core:change, packages/core/src/a.ts)`
+    - **WHEN** a whole-file deferred removal (without `symbols`) is recorded for `(core:change, packages/core/src/a.ts)`
+    - **THEN** `removedImplementationLinks` contains a single whole-file entry for `(core:change, packages/core/src/a.ts)` with `symbols` omitted
+    - **AND** any pending `implementationLinks` entry for `(core:change, packages/core/src/a.ts)` is removed
+
+    #### Scenario: Symbol-level deferred removal merges deduplicated symbols and is a no-op under whole-file removal
+
+    - **GIVEN** a `Change` with a symbol-level deferred removal `['foo']` for `(core:change, packages/core/src/a.ts)`
+    - **WHEN** a symbol-level deferred removal `['foo', 'bar']` is recorded for the same `(specId, file)`
+    - **THEN** `removedImplementationLinks` contains a single entry with `symbols: ['foo', 'bar']`
+    - **AND** recording a symbol-level deferred removal when a whole-file deferred removal already exists for `(specId, file)` leaves the whole-file deferred removal unchanged
+
+    #### Scenario: Re-adding a file-level link cancels pending deferred removal
+
+    - **GIVEN** a `Change` with a pending whole-file or symbol-level deferred removal for `(core:change, packages/core/src/a.ts)`
+    - **WHEN** `addImplementationLink` is called with `fileLinkExplicit: true` for `(core:change, packages/core/src/a.ts)`
+    - **THEN** the pending deferred removal for `(core:change, packages/core/src/a.ts)` is removed from `removedImplementationLinks`
+    - **AND** `implementationLinks` contains the added link
+
+    #### Scenario: Re-adding symbol-level links prunes matching symbols from symbol-level removal but preserves whole-file removal
+
+    - **GIVEN** a `Change` with a symbol-level deferred removal `['foo', 'bar']` for `(core:change, packages/core/src/a.ts)`
+    - **WHEN** `addImplementationLink` is called with `fileLinkExplicit: false` and `symbols: ['foo']`
+    - **THEN** the deferred removal is pruned to `symbols: ['bar']` (and removed entirely if `'bar'` is also re-added)
+    - **AND** if a whole-file deferred removal was pending instead, `addImplementationLink` with `fileLinkExplicit: false` and `symbols: ['foo']` preserves the whole-file deferred removal so archive-time ordering replaces the prior persisted entry with `['foo']`
+
+    #### Scenario: Invalid deferred removal inputs are rejected
+
+    - **WHEN** a deferred removal is constructed or recorded with a blank `specId`, a blank `file`, or an empty `symbols` array
+    - **THEN** `Change` throws `InvalidChangeError`

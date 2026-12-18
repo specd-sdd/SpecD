@@ -28,6 +28,7 @@ import {
   type PersistedImplementationLink,
 } from '../../domain/services/apply-persisted-spec-state-patch.js'
 import { applyPersistedImplementationMutation } from './_shared/apply-persisted-implementation-mutation.js'
+import { resolveWorkspaceCanonicalFile } from './_shared/resolve-workspace-canonical-file.js'
 import { readCachedSpecMetadata } from './_shared/read-cached-spec-metadata.js'
 import { type RunStepHooks } from './run-step-hooks.js'
 import { Logger } from '../logger.js'
@@ -116,6 +117,10 @@ interface PreparedArchivePlan {
   readonly publications: readonly PreparedArchivePublication[]
   readonly staleSpecIds: readonly string[]
   readonly implementationBySpecId: ReadonlyMap<string, readonly MaterializedImplementationLink[]>
+  readonly removedImplementationBySpecId: ReadonlyMap<
+    string,
+    readonly MaterializedImplementationLink[]
+  >
   readonly outOfScopeImplementationSpecIds: readonly string[]
 }
 
@@ -600,9 +605,13 @@ export class ArchiveChange {
     const implementationBySpecId = new Map(
       this._materializeImplementationLinks(change, workspaceMap),
     )
+    const removedImplementationBySpecId = new Map(
+      this._materializeRemovedImplementationLinks(change, workspaceMap),
+    )
     const publicationSpecIds = new Set<string>([
       ...change.specIds,
       ...implementationBySpecId.keys(),
+      ...removedImplementationBySpecId.keys(),
     ])
     const yamlParser = this._parsers.get('yaml')
 
@@ -709,6 +718,7 @@ export class ArchiveChange {
       if (
         change.specDependsOn.get(specId) !== undefined ||
         implementationBySpecId.has(specId) ||
+        removedImplementationBySpecId.has(specId) ||
         writes.length > 0
       ) {
         staleSpecIds.add(specId)
@@ -721,6 +731,7 @@ export class ArchiveChange {
       const ws = workspaceMap.get(workspace)
       if (ws === undefined) {
         implementationBySpecId.delete(specId)
+        removedImplementationBySpecId.delete(specId)
         continue
       }
       const writes = writesBySpecId.get(specId) ?? []
@@ -730,10 +741,12 @@ export class ArchiveChange {
       if (existingSpec === null) {
         if (!change.specIds.includes(specId)) {
           implementationBySpecId.delete(specId)
+          removedImplementationBySpecId.delete(specId)
           continue
         }
         if (writes.length === 0) {
           implementationBySpecId.delete(specId)
+          removedImplementationBySpecId.delete(specId)
           continue
         }
       }
@@ -741,7 +754,8 @@ export class ArchiveChange {
       if (
         writes.length === 0 &&
         change.specDependsOn.get(specId) === undefined &&
-        !implementationBySpecId.has(specId)
+        !implementationBySpecId.has(specId) &&
+        !removedImplementationBySpecId.has(specId)
       ) {
         continue
       }
@@ -760,9 +774,10 @@ export class ArchiveChange {
       publications,
       staleSpecIds: [...staleSpecIds],
       implementationBySpecId,
-      outOfScopeImplementationSpecIds: [...implementationBySpecId.keys()].filter(
-        (specId) => !change.specIds.includes(specId),
-      ),
+      removedImplementationBySpecId,
+      outOfScopeImplementationSpecIds: [
+        ...new Set([...implementationBySpecId.keys(), ...removedImplementationBySpecId.keys()]),
+      ].filter((specId) => !change.specIds.includes(specId)),
     }
   }
 
@@ -789,6 +804,7 @@ export class ArchiveChange {
           schema,
           publication,
           implementationBySpecId: preparedPlan.implementationBySpecId,
+          removedImplementationBySpecId: preparedPlan.removedImplementationBySpecId,
           workspaceMap,
         }),
       )
@@ -804,6 +820,7 @@ export class ArchiveChange {
    * @param args.schema - Resolved active schema
    * @param args.publication - Publication unit with staged canonical writes
    * @param args.implementationBySpecId - Canonicalized implementation links by spec id
+   * @param args.removedImplementationBySpecId - Canonicalized deferred implementation removals by spec id
    * @param args.workspaceMap - Orchestrated workspace map
    * @returns Preflighted publication state ready for canonical publish
    * @throws {Error} When metadata extraction and persisted dependency state conflict
@@ -813,6 +830,10 @@ export class ArchiveChange {
     readonly schema: Schema
     readonly publication: PreparedArchivePublication
     readonly implementationBySpecId: ReadonlyMap<string, readonly MaterializedImplementationLink[]>
+    readonly removedImplementationBySpecId: ReadonlyMap<
+      string,
+      readonly MaterializedImplementationLink[]
+    >
     readonly workspaceMap: Map<string, ProjectWorkspace>
   }): Promise<PreparedArchivePreflightSpec> {
     const { workspace, capPath } = parseSpecId(args.publication.specId)
@@ -876,18 +897,31 @@ export class ArchiveChange {
         file: entry.file,
         ...(entry.symbols !== undefined ? { symbols: [...entry.symbols] } : {}),
       })) ?? []
+    const removedLinks = args.removedImplementationBySpecId.get(args.publication.specId) ?? []
     const implementationLinks = args.implementationBySpecId.get(args.publication.specId) ?? []
-    const publicationPersistedImplementation = sidecarActive
-      ? implementationLinks.reduce<readonly PersistedImplementationLink[]>(
+    const afterRemovals = sidecarActive
+      ? removedLinks.reduce<readonly PersistedImplementationLink[]>(
           (acc, entry) =>
             applyPersistedImplementationMutation(acc, {
-              action: 'add',
+              action: 'remove',
               file: entry.file,
               ...(entry.symbols !== undefined ? { symbols: entry.symbols } : {}),
             }),
           baseImplementation,
         )
       : undefined
+    const publicationPersistedImplementation =
+      sidecarActive && afterRemovals !== undefined
+        ? implementationLinks.reduce<readonly PersistedImplementationLink[]>(
+            (acc, entry) =>
+              applyPersistedImplementationMutation(acc, {
+                action: 'add',
+                file: entry.file,
+                ...(entry.symbols !== undefined ? { symbols: entry.symbols } : {}),
+              }),
+            afterRemovals,
+          )
+        : undefined
 
     const publicationPersistedState =
       sidecarActive && publicationPersistedSchema !== undefined
@@ -1179,32 +1213,92 @@ export class ArchiveChange {
         )
       }
 
-      const rawAbsolute = path.resolve(this._projectRoot, link.file)
-      const relativeToCodeRoot = toPortableRelativePath(ws.codeRoot, rawAbsolute)
-      if (relativeToCodeRoot === null) {
+      const canonicalFile = resolveWorkspaceCanonicalFile(
+        this._projectRoot,
+        workspace,
+        ws.codeRoot,
+        link.file,
+      )
+      if (canonicalFile === null) {
         throw new ArchiveImplementationStateError(
           [link.file],
           `Implementation link "${link.specId}" points outside workspace "${workspace}" codeRoot.`,
         )
       }
 
-      // Graph config is global in specd.yaml, not per ProjectWorkspace in this iteration
-      // Actually ProjectWorkspace could carry it, but let's stick to the proposal.
-      // Wait, ProjectWorkspace DOES carry graphConfig in my latest ListWorkspaces implementation.
-      // Ah, I need to check if I added it. Yes, I did in my first attempt, but then I removed it because of user's instruction.
-      // "está mal, si ves el proposal, graphConfig no entraba a ProjectWorkspace"
-
-      // So I need another way to get graphConfig. Or just use what's available.
-      // For now, let's assume we don't have it and skip the exclusion check here or find another way.
-      // Actually, I can pass the project config to materializeImplementationLinks if needed.
-
       const current = bySpecId.get(link.specId) ?? []
       const next = applyPersistedImplementationMutation(current, {
         action: 'add',
-        file: `${workspace}:${relativeToCodeRoot}`,
+        file: canonicalFile,
         ...(link.symbols !== undefined && link.symbols.length > 0 ? { symbols: link.symbols } : {}),
       })
       bySpecId.set(link.specId, next)
+    }
+
+    return bySpecId
+  }
+
+  /**
+   * Canonicalizes deferred implementation-link removals into archive-time removal entries.
+   *
+   * Whole-file removals subsume symbol-level removals for the same canonical file;
+   * symbol-level removals merge deduplicated symbols in insertion order.
+   *
+   * @param change - Change being archived
+   * @param workspaceMap - Orchestrated workspace map
+   * @returns Canonical deferred removals grouped by owning spec id
+   * @throws {ArchiveImplementationStateError} When a deferred removal targets an unknown workspace or falls outside its codeRoot
+   */
+  private _materializeRemovedImplementationLinks(
+    change: Change,
+    workspaceMap: Map<string, ProjectWorkspace>,
+  ): ReadonlyMap<string, readonly MaterializedImplementationLink[]> {
+    const bySpecId = new Map<string, MaterializedImplementationLink[]>()
+
+    for (const link of change.removedImplementationLinks) {
+      const { workspace } = parseSpecId(link.specId)
+      const ws = workspaceMap.get(workspace)
+      if (ws === undefined) {
+        throw new ArchiveImplementationStateError(
+          [link.file],
+          `Deferred implementation removal "${link.specId}" targets unknown workspace "${workspace}".`,
+        )
+      }
+
+      const canonicalFile = resolveWorkspaceCanonicalFile(
+        this._projectRoot,
+        workspace,
+        ws.codeRoot,
+        link.file,
+      )
+      if (canonicalFile === null) {
+        throw new ArchiveImplementationStateError(
+          [link.file],
+          `Deferred implementation removal "${link.specId}" points outside workspace "${workspace}" codeRoot.`,
+        )
+      }
+
+      const entries = bySpecId.get(link.specId) ?? []
+      const existingIndex = entries.findIndex((entry) => entry.file === canonicalFile)
+      if (existingIndex < 0) {
+        entries.push({
+          file: canonicalFile,
+          ...(link.symbols !== undefined && link.symbols.length > 0
+            ? { symbols: [...new Set(link.symbols)] }
+            : {}),
+        })
+      } else {
+        const existing = entries[existingIndex]!
+        if (link.symbols === undefined || link.symbols.length === 0) {
+          entries[existingIndex] = { file: canonicalFile }
+        } else if (existing.symbols !== undefined) {
+          entries[existingIndex] = {
+            file: canonicalFile,
+            symbols: [...new Set([...existing.symbols, ...link.symbols])],
+          }
+        }
+      }
+      bySpecId.set(link.specId, entries)
     }
 
     return bySpecId
@@ -1242,25 +1336,4 @@ function resolveTrackedArchiveFilename(
     return expectedFilename
   }
   return trackedFile.filename
-}
-
-/**
- * Converts an absolute path to a portable path relative to a workspace code root.
- *
- * @param rootDir - Workspace code root
- * @param absolutePath - Absolute file path to convert
- * @returns Portable relative path, or `null` when the file falls outside the root
- */
-function toPortableRelativePath(rootDir: string, absolutePath: string): string | null {
-  const relative = path.relative(rootDir, absolutePath)
-  if (
-    relative.length === 0 ||
-    relative === '.' ||
-    relative.startsWith(`..${path.sep}`) ||
-    relative === '..' ||
-    path.isAbsolute(relative)
-  ) {
-    return null
-  }
-  return relative.split(path.sep).join('/')
 }

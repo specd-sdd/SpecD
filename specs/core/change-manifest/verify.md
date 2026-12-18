@@ -76,6 +76,13 @@
 - **THEN** `implementationTrackingStartedAt` is serialized as an ISO 8601 string
 - **AND** loading a legacy manifest without `implementationTrackingStartedAt` falls back to historical implementing timestamp if present
 
+#### Scenario: Manifest round-trips removedImplementationLinks and defaults missing field to empty
+
+- **GIVEN** a `Change` with both a whole-file deferred removal and a symbol-level deferred removal in `removedImplementationLinks`
+- **WHEN** the change manifest is saved and reloaded through `FsChangeRepository`
+- **THEN** both entries round-trip with their `specId`, raw project-relative logical `file`, and optional `symbols` intact
+- **AND** loading a legacy `manifest.json` that omits `removedImplementationLinks` succeeds with `removedImplementationLinks` defaulting to `[]`
+
 ### Requirement: Archive outcome history events
 
 #### Scenario: Failed archive attempt appends archive-failed event

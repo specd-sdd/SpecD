@@ -20,6 +20,7 @@ export interface EnrichedImplementationTracking {
   > & {
     readonly symbolResolutions?: BuildImplementationReviewResult['links'][number]['symbolResolutions']
   })[]
+  readonly removedLinks?: BuildImplementationReviewResult['removedLinks']
   readonly graphHealth?: BuildImplementationReviewResult['graphHealth']
   readonly graphHint: GraphHint
 }
@@ -41,6 +42,7 @@ export async function enrichImplementationTracking(
     specIds: result.review.specIds,
     trackedFiles: result.review.implementationTracking.trackedFiles,
     links: result.links,
+    removedLinks: result.removedLinks,
     graphHealth: result.graphHealth,
     graphHint: graphHint(result),
   }

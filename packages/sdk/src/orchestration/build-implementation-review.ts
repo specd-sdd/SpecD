@@ -1,6 +1,7 @@
 import {
   type GetImplementationReviewResult,
   type ImplementationTrackingProjection,
+  type RemovedImplementationLink,
 } from '@specd/core'
 import {
   type GetGraphHealthResult,
@@ -46,6 +47,8 @@ export interface BuildImplementationReviewResult {
   readonly graphHealth: GetGraphHealthResult
   /** Stored links enriched with conservative symbol resolution. */
   readonly links: readonly ReviewedImplementationLink[]
+  /** Pending deferred removals passed through unchanged without symbol resolution. */
+  readonly removedLinks: readonly RemovedImplementationLink[]
 }
 
 /**
@@ -103,7 +106,12 @@ export async function buildImplementationReview(
       }
     })
 
-    return { review, graphHealth, links }
+    return {
+      review,
+      graphHealth,
+      links,
+      removedLinks: review.implementationTracking.removedLinks,
+    }
   })
 }
 

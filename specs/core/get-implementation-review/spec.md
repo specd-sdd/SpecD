@@ -18,10 +18,10 @@ If no active change with the given name exists, the use case MUST throw `ChangeN
 
 The use case MUST return:
 
-- `implementationTracking` — the raw `ImplementationTrackingProjection` for the change
+- `implementationTracking` — the raw `ImplementationTrackingProjection` for the change, containing `trackedFiles`, `links`, and `removedLinks`
 - `specIds` — the change's current in-scope spec IDs
 
-The implementation-tracking projection MUST be derived from persisted change state and MUST NOT mutate that state during the read.
+The implementation-tracking projection MUST be derived solely from persisted change state (`ChangeRepository`) and MUST NOT mutate that state or scan `spec-lock.json` across specs during the read.
 
 ### Requirement: Delivery-agnostic read boundary
 

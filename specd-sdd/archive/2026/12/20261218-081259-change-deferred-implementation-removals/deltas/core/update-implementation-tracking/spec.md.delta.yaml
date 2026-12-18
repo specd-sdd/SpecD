@@ -1,0 +1,58 @@
+- op: modified
+  description: 'Extend remove action with automatic persisted-link detection and deferred removal recording'
+  selector:
+    type: section
+    matches: '^Requirement: Remove mutation removes implementation links$'
+  content: |
+    When `action = remove`, the use case SHALL remove confirmed implementation links and automatically schedule deferred removals for matching persisted links.
+
+    When symbols are provided, it MUST remove only those symbol refinements from `change.implementationLinks`. When symbols are omitted, it MUST remove the whole `specId + file` link set from `change.implementationLinks`.
+
+    `action = remove` MUST NOT require the target file to exist on disk, so deleted or renamed files can have their implementation links removed.
+
+    After (or alongside) updating `change.implementationLinks`, the use case MUST check whether the target spec has matching persisted implementation links by reading persisted state exclusively through `SpecRepository.readPersistedState(spec)` (never reading `spec-lock.json` directly from disk):
+
+    - Convert the raw project-relative logical `file` to its canonical `workspace:path` identity using the target spec workspace's `codeRoot` (falling back to `projectRoot` when `workspaceCodeRoots` is omitted).
+    - If the spec exists in `SpecRepository` and its persisted `implementation` contains an entry for that canonical `workspace:path`:
+      - When `symbols` are omitted, the use case MUST record a whole-file deferred removal for `(specId, file)` on `change.removedImplementationLinks`.
+      - When `symbols` are provided, the use case MUST compute the subset of requested symbols that exist on the persisted entry's `symbols` (if any) and record a symbol-level deferred removal for those matched symbols only.
+    - If no matching persisted link or matching persisted symbol exists in `spec-lock.json` (for example, when removing a link that was only added during the current change, or when the spec does not yet exist in `SpecRepository`), the use case MUST NOT record a deferred removal.
+
+- op: modified
+  description: 'Include removedLinks in ImplementationTrackingProjection'
+  selector:
+    type: section
+    matches: '^Requirement: Persistence and result projection$'
+  content: |
+    The use case MUST persist mutations through `ChangeRepository.mutate`.
+
+    It MUST return the resulting `ImplementationTrackingProjection` (`trackedFiles`, `links`, and `removedLinks`) after the mutation completes.
+
+- op: modified
+  description: 'Wire workspaceCodeRoots through resolveUpdateImplementationTrackingDeps'
+  selector:
+    type: section
+    matches: '^Requirement: Config-based factory delegates through resolveUpdateImplementationTrackingDeps$'
+  content: |
+    The config-based `createUpdateImplementationTracking(config, options?)` form MUST derive `UpdateImplementationTrackingDeps` through `resolveUpdateImplementationTrackingDeps(resolver)` and then delegate to canonical `createUpdateImplementationTracking(deps)`.
+
+    `resolveUpdateImplementationTrackingDeps(resolver)` MUST resolve:
+
+    - `changes: ChangeRepository`
+    - `files: FileReader`
+    - `projectRoot: string`
+    - `specRepositories: ReadonlyMap<string, SpecRepository>` (required: the use case always validates `specId` workspaces, see "Input contract")
+    - `workspaceCodeRoots?: ReadonlyMap<string, string>` (resolved from configured workspaces' `codeRoot` paths for canonical `workspace:path` matching against persisted state)
+
+    The helper is the only use-case-specific composition entry for config-based bootstrap. The factory MUST NOT reconstruct fs-shaped wiring inline.
+
+- op: modified
+  description: 'Add core:spec-lock dependency for persisted implementation inspection'
+  selector:
+    type: section
+    matches: '^Spec Dependencies$'
+  content: |
+    - [`core:change`](../change/spec.md) — tracked implementation file, confirmed link, and deferred-removal semantics
+    - [`core:refresh-implementation-tracking`](../refresh-implementation-tracking/spec.md) — complementary autodetection-based refresh path
+    - [`core:composition-resolver`](../composition-resolver/spec.md) — normalized public composition path for the factory
+    - [`core:spec-lock`](../spec-lock/spec.md) — canonical persisted implementation links read via `SpecRepository.readPersistedState`

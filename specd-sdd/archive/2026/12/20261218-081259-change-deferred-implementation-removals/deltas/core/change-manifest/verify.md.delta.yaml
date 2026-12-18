@@ -1,0 +1,16 @@
+- op: added
+  description: 'Verify manifest round-trip and backward-compatible default for removedImplementationLinks'
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: Manifest structure$'
+    after:
+      type: section
+      matches: '^Scenario: Manifest round-trips implementationTrackingStartedAt and handles legacy fallback$'
+  content: |
+    #### Scenario: Manifest round-trips removedImplementationLinks and defaults missing field to empty
+
+    - **GIVEN** a `Change` with both a whole-file deferred removal and a symbol-level deferred removal in `removedImplementationLinks`
+    - **WHEN** the change manifest is saved and reloaded through `FsChangeRepository`
+    - **THEN** both entries round-trip with their `specId`, raw project-relative logical `file`, and optional `symbols` intact
+    - **AND** loading a legacy `manifest.json` that omits `removedImplementationLinks` succeeds with `removedImplementationLinks` defaulting to `[]`

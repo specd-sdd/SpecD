@@ -29,7 +29,11 @@
         "touchUpdatedAt",
         "Change.startImplementationTracking",
         "Change.implementationTrackingStartedAt",
-        "Change.isImplementationTrackingActive"
+        "Change.isImplementationTrackingActive",
+        "RemovedImplementationLink",
+        "Change.removedImplementationLinks",
+        "Change.addRemovedImplementationLink",
+        "Change.clearRemovedImplementationLink"
       ]
     },
     {
@@ -78,6 +82,12 @@
     },
     {
       "file": "core:test/domain/entities/change-device-name.spec.ts"
+    },
+    {
+      "file": "core:src/domain/entities/index.ts"
+    },
+    {
+      "file": "core:src/public.ts"
     }
   ],
   "optimizations": {

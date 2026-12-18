@@ -28,7 +28,11 @@ declarations, candidates, public/local binding provenance, and ordered resolutio
 path when available.
 
 File-level links SHALL remain valid and SHALL NOT be forced through symbol resolution.
-The workflow MUST NOT mutate active manifests, confirmed links, or archived sidecars.
+Deferred removals (`removedLinks` from Core's `review.implementationTracking.removedLinks`)
+SHALL be exposed unchanged on the result (`removedLinks: readonly RemovedImplementationLink[]`)
+and SHALL NOT be passed through Code Graph symbol resolution, as removed files or symbols
+may already be absent from the codebase.
+The workflow MUST NOT mutate active manifests, confirmed links, deferred removals, or archived sidecars.
 
 ### Requirement: One health snapshot and batch resolution
 

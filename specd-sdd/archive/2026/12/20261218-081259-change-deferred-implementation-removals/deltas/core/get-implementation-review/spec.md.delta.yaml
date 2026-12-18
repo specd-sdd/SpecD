@@ -1,0 +1,12 @@
+- op: modified
+  description: 'Expose removedLinks in GetImplementationReview projection without scanning spec-lock.json'
+  selector:
+    type: section
+    matches: '^Requirement: Result projection$'
+  content: |
+    The use case MUST return:
+
+    - `implementationTracking` — the raw `ImplementationTrackingProjection` for the change, containing `trackedFiles`, `links`, and `removedLinks`
+    - `specIds` — the change's current in-scope spec IDs
+
+    The implementation-tracking projection MUST be derived solely from persisted change state (`ChangeRepository`) and MUST NOT mutate that state or scan `spec-lock.json` across specs during the read.

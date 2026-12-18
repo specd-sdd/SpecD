@@ -86,6 +86,16 @@ export interface ManifestImplementationLink {
   readonly symbols?: string[]
 }
 
+/** A deferred implementation-link removal persisted in `manifest.json`. */
+export interface ManifestRemovedImplementationLink {
+  /** Canonical spec ID whose persisted implementation link should be removed. */
+  readonly specId: string
+  /** Raw project-relative logical file path. */
+  readonly file: string
+  /** Optional non-empty symbol names to remove from the persisted link. */
+  readonly symbols?: string[]
+}
+
 /** Raw JSON shape for artifact/file payloads attached to invalidation events. */
 export interface RawInvalidatedArtifactEntry {
   readonly type: string
@@ -337,6 +347,12 @@ export const manifestImplementationLinkSchema = z
     }
   })
 
+export const manifestRemovedImplementationLinkSchema = z.object({
+  specId: z.string().min(1),
+  file: z.string().min(1),
+  symbols: z.array(z.string().min(1)).min(1).optional(),
+})
+
 export const rawChangeEventSchema = z
   .object({
     type: z.string(),
@@ -363,6 +379,7 @@ export const changeManifestSchema = z.object({
   implementationTrackingStartedAt: z.string().datetime().optional().nullable(),
   trackedImplementationFiles: z.array(manifestTrackedImplementationFileSchema).optional(),
   implementationLinks: z.array(manifestImplementationLinkSchema).optional(),
+  removedImplementationLinks: z.array(manifestRemovedImplementationLinkSchema).optional(),
   artifacts: z.array(manifestArtifactSchema),
   history: z.array(rawChangeEventSchema),
 })
@@ -425,6 +442,8 @@ export interface ChangeManifest {
   readonly trackedImplementationFiles?: ManifestTrackedImplementationFile[]
   /** Optional confirmed implementation links for the active change. */
   readonly implementationLinks?: ManifestImplementationLink[]
+  /** Optional deferred implementation-link removals for the active change. */
+  readonly removedImplementationLinks?: ManifestRemovedImplementationLink[]
   /** Artifact descriptors including their validation hashes. */
   readonly artifacts: ManifestArtifact[]
   /** Append-only event history. */

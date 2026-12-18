@@ -280,6 +280,8 @@ Subcommands: `start`, `list`, `review`, `add`, `remove`, `ignore`, `resolve`, `u
 
 `--file` takes raw project-relative path(s). Use a listed form (`--file a.ts b.ts`) or repeat the flag. Commas are **not** separators. `add` / `remove` take a single `--file <path>`; `ignore` / `resolve` / `unresolve` take `--file <paths...>`.
 
+When `remove` targets a file or symbol that already exists in the spec's persisted state, it automatically schedules a deferred removal (`removedLinks`) applied atomically during `changes archive` (without requiring the file to still exist on disk). `list` and `review` render pending `removedLinks` and include out-of-scope removal targets in `outOfScopeSpecIds`.
+
 ---
 
 ## changes run-hooks

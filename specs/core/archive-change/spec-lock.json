@@ -75,6 +75,10 @@
     },
     {
       "file": "core:test/application/use-cases/archive-change.spec.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/apply-persisted-implementation-mutation.ts",
+      "symbols": ["applyPersistedImplementationMutation"]
     }
   ],
   "optimizations": {

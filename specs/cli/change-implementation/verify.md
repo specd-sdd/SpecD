@@ -173,6 +173,12 @@
 - **WHEN** `specd changes implementation remove <name> --spec auth/login --file x.ts --symbol "A.b, c"` is run
 - **THEN** the command forwards `auth/login` and the single symbol `A.b, c` unchanged to the use case
 
+#### Scenario: Remove delegates deferred removal for deleted persisted file
+
+- **GIVEN** a file has a persisted link in the target spec's persisted state and is absent from disk
+- **WHEN** `specd changes implementation remove <name> --spec core:change --file packages/core/src/deleted.ts` is run
+- **THEN** the command succeeds and returns `implementationTracking.removedLinks` containing the deferred removal
+
 ### Requirement: Shared path semantics
 
 #### Scenario: Manual add uses raw project-relative path instead of workspace:path
@@ -190,6 +196,13 @@
 - **THEN** it renders the SDK projection with stored values unchanged
 - **AND** no CLI same-file or rightmost-segment query occurs
 
+#### Scenario: List includes pending deferred removals and out-of-scope removal targets
+
+- **GIVEN** a change has pending `removedLinks` including one targeting a spec outside `change.specIds`
+- **WHEN** `specd changes implementation list <name>` runs in text, json, or toon format
+- **THEN** `removedLinks` is rendered in the output
+- **AND** `outOfScopeSpecIds` includes the out-of-scope deferred-removal spec ID
+
 ### Requirement: Review subcommand
 
 #### Scenario: Review distinguishes missing from inconclusive absence
@@ -198,6 +211,13 @@
 - **WHEN** implementation review runs
 - **THEN** the first is missing and the second unresolved
 - **AND** neither stored link is mutated
+
+#### Scenario: Review renders pending deferred removals without mutating tracking state
+
+- **GIVEN** a change has pending `removedLinks`
+- **WHEN** `specd changes implementation review <name>` runs
+- **THEN** pending deferred removals are displayed in text, json, and toon output
+- **AND** neither active tracking nor persisted spec state is mutated
 
 ### Requirement: Start subcommand
 

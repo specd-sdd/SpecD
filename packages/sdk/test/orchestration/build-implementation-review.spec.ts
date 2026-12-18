@@ -55,6 +55,11 @@ function setup(options?: {
     readonly fileLinkExplicit: boolean
     readonly symbols?: readonly string[]
   }[]
+  readonly removedLinks?: {
+    readonly specId: string
+    readonly file: string
+    readonly symbols?: readonly string[]
+  }[]
   readonly resolutions?: readonly SymbolResolutionResult[]
 }) {
   const rawReview = {
@@ -74,6 +79,7 @@ function setup(options?: {
           symbols: ['StoredAlias', 'Owner.member'],
         },
       ],
+      removedLinks: options?.removedLinks ?? [],
     },
   }
   const getImplementationReview = {
@@ -301,4 +307,25 @@ describe('buildImplementationReview', () => {
       expect(close).toHaveBeenCalledOnce()
     },
   )
+
+  it('exposes deferred removedLinks unchanged without passing them to symbol resolution', async () => {
+    const removedLinks = [
+      { specId: 'sdk:build-implementation-review', file: 'packages/sdk/src/deleted.ts' },
+      {
+        specId: 'sdk:build-implementation-review',
+        file: 'packages/sdk/src/review.ts',
+        symbols: ['RemovedSymbol'],
+      },
+    ]
+    const { ctx, resolveSymbolReferences } = setup({
+      links: [],
+      removedLinks,
+      resolutions: [],
+    })
+
+    const result = await buildImplementationReview(ctx, { changeName: 'logical-review' })
+
+    expect(result.removedLinks).toEqual(removedLinks)
+    expect(resolveSymbolReferences).not.toHaveBeenCalled()
+  })
 })

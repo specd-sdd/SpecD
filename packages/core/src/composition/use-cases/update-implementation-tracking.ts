@@ -24,6 +24,8 @@ export interface UpdateImplementationTrackingDeps {
     string,
     import('../../application/ports/spec-repository.js').SpecRepository
   >
+  /** Optional map of workspace name to absolute `codeRoot` for canonical path matching. */
+  readonly workspaceCodeRoots?: ReadonlyMap<string, string>
 }
 
 /**
@@ -40,6 +42,9 @@ export function resolveUpdateImplementationTrackingDeps(
     files: resolver.getFileReader(),
     projectRoot: resolver.config.projectRoot,
     specRepositories: resolver.getSpecRepositories(),
+    workspaceCodeRoots: new Map(
+      resolver.config.workspaces.map((ws) => [ws.name, ws.codeRoot] as const),
+    ),
   }
 }
 
@@ -98,6 +103,8 @@ function createUpdateImplementationTrackingFromNormalized(
       input.deps.files,
       input.deps.projectRoot,
       input.deps.specRepositories,
+      undefined,
+      input.deps.workspaceCodeRoots,
     )
   }
   const resolver = createCompositionResolver(input.config, input.options)

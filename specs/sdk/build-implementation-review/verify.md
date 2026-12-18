@@ -26,6 +26,13 @@
 - **WHEN** a confirmed link has no symbols
 - **THEN** it remains in the result without a fabricated symbol outcome
 
+#### Scenario: Deferred removals are exposed unchanged and bypass symbol resolution
+
+- **GIVEN** Core's `GetImplementationReview` returns pending `removedLinks` including symbol-level deferred removals
+- **WHEN** `buildImplementationReview` is called
+- **THEN** `result.removedLinks` exposes those deferred removals unchanged
+- **AND** `resolveSymbolReferences` is not invoked for any symbol listed in `removedLinks`
+
 ### Requirement: One health snapshot and batch resolution
 
 #### Scenario: Review avoids per-link provider work

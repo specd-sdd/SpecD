@@ -1,0 +1,8 @@
+releases:
+  core:change: minor
+  core:change-manifest: minor
+  core:update-implementation-tracking: minor
+  core:get-implementation-review: minor
+  core:archive-change: minor
+  sdk:build-implementation-review: minor
+  cli:change-implementation: minor

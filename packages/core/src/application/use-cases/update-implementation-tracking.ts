@@ -14,6 +14,7 @@ import {
   type ImplementationTrackingProjection,
   projectImplementationTracking,
 } from './_shared/implementation-tracking.js'
+import { resolveWorkspaceCanonicalFile } from './_shared/resolve-workspace-canonical-file.js'
 
 /** Supported implementation-tracking mutations. */
 export type UpdateImplementationTrackingAction =
@@ -74,6 +75,7 @@ export class UpdateImplementationTracking {
   private readonly _projectRoot: string
   private readonly _specRepositories: ReadonlyMap<string, SpecRepository>
   private readonly _platform: NodeJS.Platform
+  private readonly _workspaceCodeRoots: ReadonlyMap<string, string> | undefined
 
   /**
    * Creates a new `UpdateImplementationTracking` use case instance.
@@ -83,6 +85,7 @@ export class UpdateImplementationTracking {
    * @param projectRoot - Absolute path to the project root directory
    * @param specRepositories - Spec repositories keyed by workspace name
    * @param platform - Host platform used to normalize logical file paths
+   * @param workspaceCodeRoots - Optional map of workspace name to absolute `codeRoot` for canonical path matching
    */
   constructor(
     changes: ChangeRepository,
@@ -90,12 +93,14 @@ export class UpdateImplementationTracking {
     projectRoot: string,
     specRepositories: ReadonlyMap<string, SpecRepository>,
     platform: NodeJS.Platform = process.platform,
+    workspaceCodeRoots?: ReadonlyMap<string, string>,
   ) {
     this._changes = changes
     this._files = files
     this._projectRoot = projectRoot
     this._specRepositories = specRepositories
     this._platform = platform
+    this._workspaceCodeRoots = workspaceCodeRoots
   }
 
   /**
@@ -163,7 +168,7 @@ export class UpdateImplementationTracking {
           for (const file of files) this._applyAdd(change, normalizedInput, file)
           break
         case 'remove':
-          for (const file of files) this._applyRemove(change, normalizedInput, file)
+          for (const file of files) await this._applyRemove(change, normalizedInput, file)
           break
         case 'ignore':
           for (const file of files) this._applyIgnore(change, file)
@@ -266,6 +271,7 @@ export class UpdateImplementationTracking {
     const recorded = [
       ...change.trackedImplementationFiles.map((entry) => entry.file),
       ...change.implementationLinks.map((link) => link.file),
+      ...change.removedImplementationLinks.map((link) => link.file),
     ]
     return recorded.find((file) => sameTrackedFile(file, logical, this._platform)) ?? logical
   }
@@ -308,26 +314,68 @@ export class UpdateImplementationTracking {
   }
 
   /**
-   * Applies a `remove` mutation.
+   * Applies a `remove` mutation, removing matching in-change links and automatically
+   * scheduling a deferred removal when a matching persisted link exists in
+   * `SpecRepository.readPersistedState(spec)`.
    *
    * @param change - The persisted change under mutation
    * @param input - Mutation parameters
    * @param file - Raw project-relative file path to unlink
    */
-  private _applyRemove(
+  private async _applyRemove(
     change: Change,
     input: UpdateImplementationTrackingInput,
     file: string,
-  ): void {
+  ): Promise<void> {
     const specId = input.specId!
-    if (input.symbols !== undefined && input.symbols.length > 0) {
-      for (const symbol of input.symbols) {
+    const requestedSymbols = input.symbols ?? []
+    const hasSymbols = requestedSymbols.length > 0
+    if (hasSymbols) {
+      for (const symbol of requestedSymbols) {
         change.removeImplementationSymbol(specId, file, symbol)
       }
+    } else {
+      change.removeImplementationLink(specId, file)
+    }
+
+    const { workspace, capPath } = parseSpecId(specId, {
+      workspaces: this._specRepositories.keys(),
+    })
+    const repo = this._specRepositories.get(workspace)
+    if (repo === undefined) return
+
+    const spec = await repo.get(SpecPath.parse(capPath))
+    if (spec === null) return
+
+    const persistedState = await repo.readPersistedState(spec)
+    if (persistedState === null || persistedState.implementation.length === 0) return
+
+    const codeRoot = this._workspaceCodeRoots?.get(workspace) ?? this._projectRoot
+    const canonicalFile = resolveWorkspaceCanonicalFile(
+      this._projectRoot,
+      workspace,
+      codeRoot,
+      file,
+    )
+    if (canonicalFile === null) return
+
+    const persistedEntry = persistedState.implementation.find(
+      (entry) => entry.file === canonicalFile,
+    )
+    if (persistedEntry === undefined) return
+
+    if (!hasSymbols) {
+      change.addRemovedImplementationLink({ specId, file })
       return
     }
 
-    change.removeImplementationLink(specId, file)
+    const persistedSymbols = persistedEntry.symbols ?? []
+    const matchedSymbols = [
+      ...new Set(requestedSymbols.filter((s) => persistedSymbols.includes(s))),
+    ]
+    if (matchedSymbols.length > 0) {
+      change.addRemovedImplementationLink({ specId, file, symbols: matchedSymbols })
+    }
   }
 
   /**

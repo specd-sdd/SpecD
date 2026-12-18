@@ -365,10 +365,10 @@ Review or mutate implementation tracking for an active change. Paths are always 
 Available subcommands:
 
 - `start` — explicitly activate implementation tracking for a change
-- `list` — show tracked files and confirmed links
-- `review` — show tracked files, confirmed links, stale symbol diagnostics, and out-of-scope sidecar preview
+- `list` — show tracked files, confirmed links, pending deferred removals (`removedLinks`), and out-of-scope sidecar targets (`outOfScopeSpecIds`)
+- `review` — show tracked files, confirmed links, pending deferred removals (`removedLinks`), stale symbol diagnostics, and out-of-scope sidecar preview
 - `add` — create or enrich a confirmed implementation link
-- `remove` — remove a file-level link or specific symbols
+- `remove` — remove a file-level link or specific symbols, automatically scheduling a deferred removal (`removedLinks`) when a matching persisted link exists (does not require the file to exist on disk)
 - `ignore` — mark a tracked file as ignored (already-tracked missing files may be ignored)
 - `resolve` — mark a tracked file as reviewed/resolved
 - `unresolve` — reopen a resolved file back to `open`
@@ -402,7 +402,7 @@ File existence validation is performed by the core use case, not the CLI. The CL
 
 `resolve` and `unresolve` operate on tracked-file review state only. They do not create new tracked entries, and `resolve` cannot be used to promote an untracked file directly to `resolved`.
 
-The `ignore` action is an exception: files that are already tracked (including those missing from disk) may be ignored without an existence check. Untracked files must exist on disk before they can be ignored.
+The `ignore` and `remove` actions are exceptions: files that are already tracked (including those missing from disk) may be ignored without an existence check (untracked files must exist on disk before they can be ignored), and `remove` never requires the target file to exist on disk so deleted or renamed files can schedule deferred removals.
 
 Examples:
 

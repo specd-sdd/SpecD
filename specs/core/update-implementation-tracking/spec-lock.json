@@ -3,7 +3,12 @@
     "name": "schema-std",
     "version": 1
   },
-  "dependsOn": ["core:change", "core:refresh-implementation-tracking", "core:composition-resolver"],
+  "dependsOn": [
+    "core:change",
+    "core:refresh-implementation-tracking",
+    "core:composition-resolver",
+    "core:spec-lock"
+  ],
   "implementation": [
     {
       "file": "core:src/domain/services/to-logical-file-path.ts",
@@ -26,7 +31,15 @@
     },
     {
       "file": "core:src/composition/use-cases/update-implementation-tracking.ts",
-      "symbols": ["resolveUpdateImplementationTrackingDeps"]
+      "symbols": [
+        "resolveUpdateImplementationTrackingDeps",
+        "UpdateImplementationTrackingDeps",
+        "createUpdateImplementationTracking"
+      ]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/resolve-workspace-canonical-file.ts",
+      "symbols": ["resolveWorkspaceCanonicalFile"]
     }
   ],
   "optimizations": {

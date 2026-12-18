@@ -24,7 +24,7 @@
     },
     {
       "file": "cli:src/commands/change/_implementation-tracking.ts",
-      "symbols": ["enrichImplementationTracking"]
+      "symbols": ["enrichImplementationTracking", "EnrichedImplementationTracking"]
     },
     {
       "file": "cli:test/commands/change-implementation-tracking.spec.ts"

@@ -47,9 +47,19 @@ It MUST create or enrich a confirmed implementation link for the given `specId +
 
 ### Requirement: Remove mutation removes implementation links
 
-When `action = remove`, the use case SHALL remove confirmed implementation links.
+When `action = remove`, the use case SHALL remove confirmed implementation links and automatically schedule deferred removals for matching persisted links.
 
-When symbols are provided, it MUST remove only those symbol refinements. When symbols are omitted, it MUST remove the whole `specId + file` link set.
+When symbols are provided, it MUST remove only those symbol refinements from `change.implementationLinks`. When symbols are omitted, it MUST remove the whole `specId + file` link set from `change.implementationLinks`.
+
+`action = remove` MUST NOT require the target file to exist on disk, so deleted or renamed files can have their implementation links removed.
+
+After (or alongside) updating `change.implementationLinks`, the use case MUST check whether the target spec has matching persisted implementation links by reading persisted state exclusively through `SpecRepository.readPersistedState(spec)` (never reading `spec-lock.json` directly from disk):
+
+- Convert the raw project-relative logical `file` to its canonical `workspace:path` identity using the target spec workspace's `codeRoot` (falling back to `projectRoot` when `workspaceCodeRoots` is omitted).
+- If the spec exists in `SpecRepository` and its persisted `implementation` contains an entry for that canonical `workspace:path`:
+  - When `symbols` are omitted, the use case MUST record a whole-file deferred removal for `(specId, file)` on `change.removedImplementationLinks`.
+  - When `symbols` are provided, the use case MUST compute the subset of requested symbols that exist on the persisted entry's `symbols` (if any) and record a symbol-level deferred removal for those matched symbols only.
+- If no matching persisted link or matching persisted symbol exists in `spec-lock.json` (for example, when removing a link that was only added during the current change, or when the spec does not yet exist in `SpecRepository`), the use case MUST NOT record a deferred removal.
 
 ### Requirement: Resolve mutation closes tracked-file review
 
@@ -91,7 +101,7 @@ When a file-required mutation targets a file that is missing on disk or invalid 
 
 The use case MUST persist mutations through `ChangeRepository.mutate`.
 
-It MUST return the resulting `ImplementationTrackingProjection` after the mutation completes.
+It MUST return the resulting `ImplementationTrackingProjection` (`trackedFiles`, `links`, and `removedLinks`) after the mutation completes.
 
 ### Requirement: Config-based factory delegates through resolveUpdateImplementationTrackingDeps
 
@@ -103,6 +113,7 @@ The config-based `createUpdateImplementationTracking(config, options?)` form MUS
 - `files: FileReader`
 - `projectRoot: string`
 - `specRepositories: ReadonlyMap<string, SpecRepository>` (required: the use case always validates `specId` workspaces, see "Input contract")
+- `workspaceCodeRoots?: ReadonlyMap<string, string>` (resolved from configured workspaces' `codeRoot` paths for canonical `workspace:path` matching against persisted state)
 
 The helper is the only use-case-specific composition entry for config-based bootstrap. The factory MUST NOT reconstruct fs-shaped wiring inline.
 
@@ -114,6 +125,7 @@ The helper is the only use-case-specific composition entry for config-based boot
 
 ## Spec Dependencies
 
-- [`core:change`](../change/spec.md) — tracked implementation file and confirmed link semantics
+- [`core:change`](../change/spec.md) — tracked implementation file, confirmed link, and deferred-removal semantics
 - [`core:refresh-implementation-tracking`](../refresh-implementation-tracking/spec.md) — complementary autodetection-based refresh path
 - [`core:composition-resolver`](../composition-resolver/spec.md) — normalized public composition path for the factory
+- [`core:spec-lock`](../spec-lock/spec.md) — canonical persisted implementation links read via `SpecRepository.readPersistedState`

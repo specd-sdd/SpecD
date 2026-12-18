@@ -6,8 +6,10 @@ import { ChangeNotFoundError } from '../../../src/application/errors/change-not-
 import { UpdateImplementationTracking } from '../../../src/application/use-cases/update-implementation-tracking.js'
 import { type SpecdConfig } from '../../../src/application/specd-config.js'
 import { InvalidCompositionFactoryArgumentsError } from '../../../src/domain/errors/invalid-composition-factory-arguments-error.js'
+import { createCompositionResolver } from '../../../src/composition/composition-resolver.js'
 import {
   createUpdateImplementationTracking,
+  resolveUpdateImplementationTrackingDeps,
   type UpdateImplementationTrackingDeps,
 } from '../../../src/composition/use-cases/update-implementation-tracking.js'
 
@@ -105,5 +107,13 @@ describe('createUpdateImplementationTracking', () => {
         extraNodeModulesPaths: [],
       }),
     ).toThrow(InvalidCompositionFactoryArgumentsError)
+  })
+
+  it('resolves workspaceCodeRoots from configured workspaces via resolveUpdateImplementationTrackingDeps', async () => {
+    const config = await makeConfig()
+    const resolver = createCompositionResolver(config)
+    const deps = resolveUpdateImplementationTrackingDeps(resolver)
+
+    expect(deps.workspaceCodeRoots).toEqual(new Map([['default', config.workspaces[0]!.codeRoot]]))
   })
 })

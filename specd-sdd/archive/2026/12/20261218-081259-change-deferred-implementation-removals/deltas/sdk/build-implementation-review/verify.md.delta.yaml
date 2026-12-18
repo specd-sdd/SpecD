@@ -1,0 +1,16 @@
+- op: added
+  description: 'Verify buildImplementationReview exposes removedLinks unchanged without symbol resolution'
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: Stable review projection$'
+    after:
+      type: section
+      matches: '^Scenario: File-level link bypasses symbol resolution$'
+  content: |
+    #### Scenario: Deferred removals are exposed unchanged and bypass symbol resolution
+
+    - **GIVEN** Core's `GetImplementationReview` returns pending `removedLinks` including symbol-level deferred removals
+    - **WHEN** `buildImplementationReview` is called
+    - **THEN** `result.removedLinks` exposes those deferred removals unchanged
+    - **AND** `resolveSymbolReferences` is not invoked for any symbol listed in `removedLinks`

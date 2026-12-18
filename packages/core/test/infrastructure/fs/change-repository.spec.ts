@@ -2854,4 +2854,37 @@ describe('FsChangeRepository', () => {
       expect(raw.schema).toEqual({ name: '@specd/schema-std', version: 1 })
     })
   })
+
+  describe('removedImplementationLinks persistence', () => {
+    it('round-trips whole-file and symbol-level removedImplementationLinks', async () => {
+      const change = makeChange('removed-links-roundtrip')
+      change.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/legacy.ts',
+      })
+      change.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['dropFn'],
+      })
+
+      await persistChange(ctx.repo, change)
+
+      const loaded = await ctx.repo.get('removed-links-roundtrip')
+      expect(loaded).not.toBeNull()
+      expect(loaded!.removedImplementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/legacy.ts' },
+        { specId: 'core:change', file: 'packages/core/src/a.ts', symbols: ['dropFn'] },
+      ])
+    })
+
+    it('defaults missing removedImplementationLinks in legacy manifests to empty array', async () => {
+      const change = makeChange('legacy-no-removed-links')
+      await persistChange(ctx.repo, change)
+
+      const loaded = await ctx.repo.get('legacy-no-removed-links')
+      expect(loaded).not.toBeNull()
+      expect(loaded!.removedImplementationLinks).toEqual([])
+    })
+  })
 })

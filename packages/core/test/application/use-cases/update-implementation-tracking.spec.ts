@@ -1024,4 +1024,113 @@ describe('UpdateImplementationTracking', () => {
       expect(result.trackingStartedAt).toBeInstanceOf(Date)
     })
   })
+
+  describe('deferred removal detection on remove', () => {
+    it('schedules whole-file deferred removal when persisted link exists even if file is missing on disk', async () => {
+      const change = changeInImplementing('remove-persisted-whole')
+      const repo = makeChangeRepository([change])
+      const coreSpec = makeSpec({ workspace: 'core', name: 'change' })
+      const coreSpecRepo = makeSpecRepository({ specs: [coreSpec] })
+      vi.spyOn(coreSpecRepo, 'readPersistedState').mockResolvedValue({
+        schema: { name: '@specd/schema-std', version: 1 },
+        dependsOn: [],
+        implementation: [{ file: 'core:src/legacy.ts' }],
+        optimizations: {},
+        originalHash: 'sha256:test',
+      })
+
+      const uc = new UpdateImplementationTracking(
+        repo,
+        makeFileReader({}),
+        PROJECT_ROOT,
+        new Map([['core', coreSpecRepo]]),
+        process.platform,
+        new Map([['core', path.resolve(PROJECT_ROOT, 'packages/core')]]),
+      )
+
+      const result = await uc.execute({
+        name: 'remove-persisted-whole',
+        action: 'remove',
+        specId: 'core:change',
+        file: 'packages/core/src/legacy.ts',
+      })
+
+      expect(result.implementationTracking.removedLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/legacy.ts' },
+      ])
+    })
+
+    it('schedules symbol-level deferred removal only for symbols present in persisted state', async () => {
+      const change = changeInImplementing('remove-persisted-symbols')
+      const repo = makeChangeRepository([change])
+      const coreSpec = makeSpec({ workspace: 'core', name: 'change' })
+      const coreSpecRepo = makeSpecRepository({ specs: [coreSpec] })
+      vi.spyOn(coreSpecRepo, 'readPersistedState').mockResolvedValue({
+        schema: { name: '@specd/schema-std', version: 1 },
+        dependsOn: [],
+        implementation: [{ file: 'core:src/a.ts', symbols: ['foo', 'bar'] }],
+        optimizations: {},
+        originalHash: 'sha256:test',
+      })
+
+      const uc = new UpdateImplementationTracking(
+        repo,
+        makeFileReader({}),
+        PROJECT_ROOT,
+        new Map([['core', coreSpecRepo]]),
+        process.platform,
+        new Map([['core', path.resolve(PROJECT_ROOT, 'packages/core')]]),
+      )
+
+      const result = await uc.execute({
+        name: 'remove-persisted-symbols',
+        action: 'remove',
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['foo', 'notPersisted'],
+      })
+
+      expect(result.implementationTracking.removedLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/a.ts', symbols: ['foo'] },
+      ])
+    })
+
+    it('does not record a deferred removal when removing an in-change-only link', async () => {
+      const change = changeInImplementing('remove-in-change-only')
+      change.addImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/new.ts',
+        fileLinkExplicit: true,
+      })
+      const repo = makeChangeRepository([change])
+      const coreSpec = makeSpec({ workspace: 'core', name: 'change' })
+      const coreSpecRepo = makeSpecRepository({ specs: [coreSpec] })
+      vi.spyOn(coreSpecRepo, 'readPersistedState').mockResolvedValue({
+        schema: { name: '@specd/schema-std', version: 1 },
+        dependsOn: [],
+        implementation: [{ file: 'core:src/other.ts' }],
+        optimizations: {},
+        originalHash: 'sha256:test',
+      })
+
+      const uc = new UpdateImplementationTracking(
+        repo,
+        makeFileReader({}),
+        PROJECT_ROOT,
+        new Map([['core', coreSpecRepo]]),
+        process.platform,
+        new Map([['core', path.resolve(PROJECT_ROOT, 'packages/core')]]),
+      )
+
+      const result = await uc.execute({
+        name: 'remove-in-change-only',
+        action: 'remove',
+        specId: 'core:change',
+        file: 'packages/core/src/new.ts',
+      })
+
+      expect(result.implementationTracking.links).toEqual([])
+      expect(result.implementationTracking.removedLinks).toEqual([])
+    })
+  })
 })

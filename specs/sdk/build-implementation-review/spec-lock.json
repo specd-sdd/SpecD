@@ -27,6 +27,9 @@
     },
     {
       "file": "sdk:test/orchestration/build-implementation-review.spec.ts"
+    },
+    {
+      "file": "sdk:src/core-reexports.ts"
     }
   ],
   "optimizations": {

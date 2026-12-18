@@ -1520,4 +1520,174 @@ describe('Change', () => {
       expect(c.schemaVersion).toBe(42)
     })
   })
+
+  describe('removedImplementationLinks', () => {
+    it('subsumes symbol-level deferred removal and clears pending addition on whole-file removal', () => {
+      const c = makeChange()
+      c.addImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        fileLinkExplicit: true,
+        symbols: ['foo'],
+      })
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['bar'],
+      })
+
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+      })
+
+      expect(c.removedImplementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/a.ts' },
+      ])
+      expect(c.implementationLinks).toEqual([])
+    })
+
+    it('merges deduplicated symbols and is a no-op under an existing whole-file removal', () => {
+      const c = makeChange()
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['foo'],
+      })
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['foo', 'bar'],
+      })
+
+      expect(c.removedImplementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/a.ts', symbols: ['foo', 'bar'] },
+      ])
+
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+      })
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['baz'],
+      })
+
+      expect(c.removedImplementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/a.ts' },
+      ])
+    })
+
+    it('cancels pending deferred removal when re-adding an explicit file-level link', () => {
+      const c = makeChange()
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+      })
+
+      c.addImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        fileLinkExplicit: true,
+      })
+
+      expect(c.removedImplementationLinks).toEqual([])
+      expect(c.implementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/a.ts', fileLinkExplicit: true },
+      ])
+    })
+
+    it('prunes matching symbols from symbol-level removal on symbol add, but preserves whole-file removal', () => {
+      const c = makeChange()
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['foo', 'bar'],
+      })
+
+      c.addImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        fileLinkExplicit: false,
+        symbols: ['foo'],
+      })
+
+      expect(c.removedImplementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/a.ts', symbols: ['bar'] },
+      ])
+
+      c.addImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        fileLinkExplicit: false,
+        symbols: ['bar'],
+      })
+
+      expect(c.removedImplementationLinks).toEqual([])
+
+      // Whole-file removal + symbol-level add preserves whole-file removal for archive ordering
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/b.ts',
+      })
+      c.addImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/b.ts',
+        fileLinkExplicit: false,
+        symbols: ['freshFn'],
+      })
+
+      expect(c.removedImplementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/b.ts' },
+      ])
+      expect(c.implementationLinks).toEqual([
+        {
+          specId: 'core:change',
+          file: 'packages/core/src/a.ts',
+          fileLinkExplicit: false,
+          symbols: ['foo', 'bar'],
+        },
+        {
+          specId: 'core:change',
+          file: 'packages/core/src/b.ts',
+          fileLinkExplicit: false,
+          symbols: ['freshFn'],
+        },
+      ])
+    })
+
+    it('clears deferred removal explicitly without modifying implementationLinks', () => {
+      const c = makeChange()
+      c.addRemovedImplementationLink({
+        specId: 'core:change',
+        file: 'packages/core/src/a.ts',
+        symbols: ['foo', 'bar'],
+      })
+      c.clearRemovedImplementationLink('core:change', 'packages/core/src/a.ts', ['foo'])
+      expect(c.removedImplementationLinks).toEqual([
+        { specId: 'core:change', file: 'packages/core/src/a.ts', symbols: ['bar'] },
+      ])
+
+      c.clearRemovedImplementationLink('core:change', 'packages/core/src/a.ts')
+      expect(c.removedImplementationLinks).toEqual([])
+    })
+
+    it('rejects blank specId, blank file, or empty symbols with InvalidChangeError', () => {
+      const c = makeChange()
+      expect(() =>
+        c.addRemovedImplementationLink({ specId: '  ', file: 'packages/core/src/a.ts' }),
+      ).toThrow(InvalidChangeError)
+      expect(() => c.addRemovedImplementationLink({ specId: 'core:change', file: '   ' })).toThrow(
+        InvalidChangeError,
+      )
+      expect(() =>
+        c.addRemovedImplementationLink({
+          specId: 'core:change',
+          file: 'packages/core/src/a.ts',
+          symbols: [],
+        }),
+      ).toThrow(InvalidChangeError)
+    })
+  })
 })

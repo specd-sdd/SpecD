@@ -76,6 +76,29 @@
 - **WHEN** `action = remove` is executed with one symbol
 - **THEN** only that symbol refinement is removed
 
+#### Scenario: Remove schedules whole-file deferred removal when persisted link exists even if file is missing on disk
+
+- **GIVEN** a spec's persisted state returned by `SpecRepository.readPersistedState(spec)` contains `{ file: 'core:src/legacy.ts' }`
+- **AND** `packages/core/src/legacy.ts` no longer exists on disk
+- **WHEN** `action = remove` is executed for `specId: 'core:change'` and `file: 'packages/core/src/legacy.ts'` without `symbols`
+- **THEN** the mutation succeeds without requiring on-disk file existence
+- **AND** `change.removedImplementationLinks` records `{ specId: 'core:change', file: 'packages/core/src/legacy.ts' }`
+- **AND** the returned `ImplementationTrackingProjection` includes that entry in `removedLinks`
+
+#### Scenario: Remove with symbols schedules deferred removals only for symbols present in persisted state
+
+- **GIVEN** a spec's persisted state returned by `SpecRepository.readPersistedState(spec)` contains `{ file: 'core:src/a.ts', symbols: ['foo', 'bar'] }`
+- **WHEN** `action = remove` is executed with `symbols: ['foo', 'notPersisted']`
+- **THEN** `change.removedImplementationLinks` records `{ specId: 'core:change', file: 'packages/core/src/a.ts', symbols: ['foo'] }`
+
+#### Scenario: Remove of in-change-only link does not record a deferred removal
+
+- **GIVEN** a link exists in `change.implementationLinks` for `(core:change, packages/core/src/new.ts)`
+- **AND** `SpecRepository.readPersistedState(spec)` has no persisted entry for `core:src/new.ts`
+- **WHEN** `action = remove` is executed for `(core:change, packages/core/src/new.ts)`
+- **THEN** the link is removed from `change.implementationLinks`
+- **AND** `change.removedImplementationLinks` remains empty
+
 ### Requirement: Resolve mutation closes tracked-file review
 
 #### Scenario: Resolve requires tracked existing file

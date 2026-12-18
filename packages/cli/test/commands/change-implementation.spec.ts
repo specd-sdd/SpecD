@@ -585,4 +585,101 @@ describe('change implementation gaps (audit hardening)', () => {
     expect(kernel.changes.updateImplementationTracking.execute).toHaveBeenCalledTimes(2)
     expect(stdout().match(/Implementation tracking is active/g)).toHaveLength(2)
   })
+
+  it('list and review render removedLinks and include removal targets in outOfScopeSpecIds', async () => {
+    const kernel = makeMockKernel()
+    vi.mocked(resolveCliContext).mockResolvedValue({
+      config: makeMockConfig(),
+      configFilePath: null,
+      kernel,
+    })
+    vi.mocked(enrichImplementationTracking).mockResolvedValue({
+      specIds: ['core:change'],
+      trackedFiles: [],
+      links: [],
+      removedLinks: [
+        { specId: 'core:change', file: 'packages/core/src/deleted.ts' },
+        { specId: 'core:other', file: 'packages/core/src/a.ts', symbols: ['oldFn'] },
+      ],
+      graphHint: { status: 'fresh', message: 'Code graph is fresh.' },
+    })
+
+    const textStdout = captureStdout()
+    const textProgram = makeProgram()
+    registerChangeImplementation(textProgram.command('change'))
+    await textProgram.parseAsync(['node', 'specd', 'change', 'implementation', 'list', 'my-change'])
+    const textOut = textStdout()
+    expect(textOut).toContain('removed links:')
+    expect(textOut).toContain('- core:change -> packages/core/src/deleted.ts')
+    expect(textOut).toContain('- core:other -> packages/core/src/a.ts')
+    expect(textOut).toContain('      oldFn')
+    expect(textOut).toContain('out-of-scope sidecars:\n  core:other')
+
+    const jsonStdout = captureStdout()
+    const jsonProgram = makeProgram()
+    registerChangeImplementation(jsonProgram.command('change'))
+    await jsonProgram.parseAsync([
+      'node',
+      'specd',
+      'change',
+      'implementation',
+      'review',
+      'my-change',
+      '--format',
+      'json',
+    ])
+    const parsed = JSON.parse(jsonStdout())
+    expect(parsed.removedLinks).toEqual([
+      { specId: 'core:change', file: 'packages/core/src/deleted.ts' },
+      { specId: 'core:other', file: 'packages/core/src/a.ts', symbols: ['oldFn'] },
+    ])
+    expect(parsed.outOfScopeSpecIds).toEqual(['core:other'])
+  })
+
+  it('remove without --symbol returns implementationTracking.removedLinks in JSON output', async () => {
+    const kernel = makeMockKernel()
+    vi.mocked(resolveCliContext).mockResolvedValue({
+      config: makeMockConfig(),
+      configFilePath: null,
+      kernel,
+    })
+    kernel.changes.updateImplementationTracking.execute.mockResolvedValue({
+      implementationTracking: {
+        trackedFiles: [],
+        links: [],
+        removedLinks: [{ specId: 'core:change', file: 'packages/core/src/deleted.ts' }],
+      },
+      trackingStartedAt: null,
+    })
+
+    const stdout = captureStdout()
+    const program = makeProgram()
+    registerChangeImplementation(program.command('change'))
+    await program.parseAsync([
+      'node',
+      'specd',
+      'change',
+      'implementation',
+      'remove',
+      'my-change',
+      '--spec',
+      'core:change',
+      '--file',
+      'packages/core/src/deleted.ts',
+      '--format',
+      'json',
+    ])
+
+    expect(kernel.changes.updateImplementationTracking.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'remove',
+        specId: 'core:change',
+        files: ['packages/core/src/deleted.ts'],
+      }),
+    )
+    const parsed = JSON.parse(stdout())
+    expect(parsed.implementationTracking.removedLinks).toEqual([
+      { specId: 'core:change', file: 'packages/core/src/deleted.ts' },
+    ])
+  })
 })

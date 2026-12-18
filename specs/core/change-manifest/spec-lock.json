@@ -34,7 +34,9 @@
         "manifestTrackedImplementationFileSchema",
         "ManifestTrackedImplementationFileState",
         "changeManifestSchema",
-        "ChangeManifest"
+        "ChangeManifest",
+        "ManifestRemovedImplementationLink",
+        "manifestRemovedImplementationLinkSchema"
       ]
     },
     {

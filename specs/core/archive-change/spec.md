@@ -327,7 +327,7 @@ For each modified spec, during preflight, `ArchiveChange`:
 1. Reads the aggregate persisted-state snapshot (`readPersistedState`), if any, and captures its revision (`originalHash`) for the concurrency guard.
 2. When a lock already exists, builds the base as `{ kind: 'existing', state: <snapshot> }`.
 3. When no lock exists, resolves the initial dependency set through `resolveInitialPersistedDependsOn()` — preferring a complete dependency value supplied by the archive publication plan when one exists — and builds the base as `{ kind: 'initial', schema: <canonicalSpecSchema()>, dependsOn: <resolved deps> }` where canonical schema identity is derived from `schema.canonicalSpecSchema()` (following the 3-tier fallback `compat` → `extends` → `name@version`).
-4. Computes the final `implementation` list by starting from the spec's existing persisted `implementation` array (`snapshot.implementation` when a lock exists, or `[]` when lock-less) and folding each materialized implementation link for that spec additively using the shared persisted implementation add/merge semantics (matching `UpdatePersistedSpecImplementation`). Then calls the shared `applyPersistedSpecStatePatch(base, patch)` helper with the final `dependsOn` and the merged `implementation` list as the patch. It does not maintain a second artifact/metadata fallback algorithm for initial dependency resolution.
+4. Computes the final `implementation` list by starting from the spec's existing persisted `implementation` array (`snapshot.implementation` when a lock exists, or `[]` when lock-less), applying materialized deferred removals (`removedImplementationLinks`) **first** via the shared persisted-implementation `remove` mutation semantics, and then folding materialized confirmed additions (`implementationLinks`) **second** via the shared persisted-implementation `add` mutation semantics (matching `UpdatePersistedSpecImplementation`). Then calls the shared `applyPersistedSpecStatePatch(base, patch)` helper with the final `dependsOn` and the resulting `implementation` list as the patch. It does not maintain a second artifact/metadata fallback algorithm for initial dependency resolution.
 5. Copies forward any existing `optimizations` unchanged — archive never authors or clears optimization values. A changed artifact naturally makes the corresponding optimization field stale on the next read; archive does not need to detect that itself.
 6. Passes the complete resulting `PersistedSpecState` to `SpecRepository.publish()` together with the observed `expectedRevision` (`null` when no lock existed).
 
@@ -337,7 +337,7 @@ Sidecar rules:
 
 - `schema` records the schema identity for the persisted spec. For new specs without an existing lock, it is set to `schema.canonicalSpecSchema()`. Once a lock exists for a spec, its `schema` object is immutable through this path — schema reassignment is the explicit, separate `UpdatePersistedSpecSchema` operation.
 - `dependsOn` records the final persisted dependency set for that archive attempt; on later re-archives it is refreshed from the final `change.specDependsOn` value — it is not a set union and it is not preserved as historical baggage.
-- `implementation` is merged additively onto the spec's previously persisted `implementation` entries rather than replaced wholesale: existing persisted files not touched by the change MUST be preserved in their original order, newly linked files MUST be appended, and archiving a change with no implementation links for a spec MUST leave its persisted `implementation` list unchanged (or `[]` when lock-less). Out-of-scope specs published under `--allow-out-of-scope` MUST follow the exact same additive merge onto their existing persisted `implementation` list.
+- `implementation` starts from the spec's previously persisted `implementation` entries, applies any deferred removals for that spec first, and then merges confirmed additions additively: untouched persisted files MUST be preserved in their original order, removed files/symbols MUST be removed (and removing the last symbol from a persisted entry removes that entry), newly linked files MUST be appended, and archiving a change with neither additions nor deferred removals for a spec MUST leave its persisted `implementation` list unchanged (or `[]` when lock-less). Out-of-scope specs published under `--allow-out-of-scope` MUST follow the exact same removals-then-additions pipeline onto their existing persisted `implementation` list.
 - The final sidecar content MUST be determined before canonical publication begins, so publication can stage and publish the merged spec artifacts plus `spec-lock.json` together.
 
 ### Requirement: Result shape
@@ -373,14 +373,17 @@ Files in `resolved` or `ignored` state satisfy this guard. If any tracked implem
 
 ### Requirement: Implementation materialization into spec-lock
 
-During archive, confirmed `implementationLinks` from the active change manifest MUST be materialized into the affected specs' `spec-lock.json` sidecars.
+During archive, both confirmed `implementationLinks` and deferred `removedImplementationLinks` from the active change manifest MUST be materialized into the affected specs' `spec-lock.json` sidecars.
 
 Materialization MUST:
 
-- normalize eligible raw file paths into canonical `workspace:path` identities
+- normalize eligible raw file paths (for both additions and deferred removals) into canonical `workspace:path` identities
 - deduplicate and merge multiple raw paths in the same change that normalize to the same canonical `workspace:path`, producing at most one entry per canonical `file` with unique `symbols` in insertion order
-- merge materialized links additively onto each target spec's existing persisted `implementation` array (including out-of-scope specs updated under `--allow-out-of-scope`), preserving previously persisted files in their original order and appending newly linked files
-- preserve previously persisted `implementation` entries unchanged when the change records no confirmed implementation links for that spec
+- apply materialized deferred removals **before** materialized confirmed additions onto each target spec's existing persisted `implementation` array (including out-of-scope specs updated under `--allow-out-of-scope`), using shared `applyPersistedImplementationMutation` semantics (`action: 'remove'` then `action: 'add'`)
+- treat a deferred removal targeting a canonical `file` or symbol not currently present in the spec's persisted `implementation` array as a safe no-op
+- remove the entire persisted entry when a symbol-level deferred removal removes the last remaining symbol on that canonical `file`
+- preserve previously persisted files not targeted by removals in their original order and append newly linked files
+- preserve previously persisted `implementation` entries unchanged when the change records neither confirmed implementation links nor deferred removals for that spec
 - union and deduplicate `symbols` in insertion order when an incoming symbol-level link targets a canonical `file` that already has symbol-level entries
 - persist file-level links when a confirmed link has no `symbols` and no symbol-level entry exists for that canonical `file`
 - preserve existing `symbols` without stripping them or duplicating the entry when an incoming file-level link (no `symbols`) targets a canonical `file` that already has symbol-level entries
@@ -388,12 +391,12 @@ Materialization MUST:
 - persist symbol-level links when a confirmed link has one or more `symbols`
 - ignore links whose raw file path falls under the target workspace `graph.excludePaths`
 - discard links that cannot be normalized into a valid `workspace:path`
-- discard implementation links whose target `specId` does not exist in the canonical repository and is not being created in the change, ensuring nonexistent spec IDs never trigger sidecar publication
-- fail archive when a confirmed link points outside the `codeRoot` of the workspace implied by `specId`
+- discard implementation links and deferred removals whose target `specId` does not exist in the canonical repository and is not being created in the change, ensuring nonexistent spec IDs never trigger sidecar publication
+- fail archive when a confirmed link or deferred removal targets an unknown workspace or points outside the `codeRoot` of the workspace implied by `specId`
 
 ### Requirement: Out-of-scope sidecar update guard
 
-Archive-time implementation integrity maintenance MAY discover that preserving a consistent implementation map would require sidecar updates outside the immediately archived spec scope.
+Archive-time implementation integrity maintenance MAY discover that preserving a consistent implementation map (via confirmed `implementationLinks` or deferred `removedImplementationLinks`) would require sidecar updates outside the immediately archived spec scope (`change.specIds`).
 
 By default, `ArchiveChange` MUST fail when those out-of-scope updates would occur.
 

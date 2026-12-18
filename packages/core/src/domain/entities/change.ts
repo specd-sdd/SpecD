@@ -215,6 +215,8 @@ export interface ChangeProps {
   readonly trackedImplementationFiles?: readonly TrackedImplementationFile[]
   /** Confirmed implementation links for the active change. */
   readonly implementationLinks?: readonly ImplementationLink[]
+  /** Deferred implementation-link removals scheduled for archive time. */
+  readonly removedImplementationLinks?: readonly RemovedImplementationLink[]
   /** Timestamp when implementation tracking commenced, or null/undefined if inactive. */
   readonly implementationTrackingStartedAt?: Date | null
 }
@@ -248,6 +250,22 @@ export interface ImplementationLink {
 }
 
 /**
+ * One deferred removal of a previously persisted `spec + file` implementation link.
+ *
+ * When `symbols` is omitted, the entire file link is scheduled for removal at
+ * archive time. When `symbols` is present, only those symbols are scheduled for
+ * removal.
+ */
+export interface RemovedImplementationLink {
+  /** Canonical spec ID whose persisted implementation link should be removed. */
+  readonly specId: string
+  /** Raw project-relative logical file path. */
+  readonly file: string
+  /** Optional non-empty, deduplicated symbol names to remove from the persisted link. */
+  readonly symbols?: readonly string[]
+}
+
+/**
  * The central domain entity representing an in-progress spec change.
  *
  * Lifecycle state is derived entirely from the `history` — the `to` field
@@ -270,6 +288,7 @@ export class Change {
   private _invalidationPolicy: InvalidationPolicy
   private _trackedImplementationFiles: Map<string, TrackedImplementationFileState>
   private _implementationLinks: Map<string, ImplementationLink>
+  private _removedImplementationLinks: Map<string, RemovedImplementationLink>
   private _implementationTrackingStartedAt: Date | null
 
   /**
@@ -308,6 +327,12 @@ export class Change {
     if (props.trackedImplementationFiles !== undefined) {
       for (const entry of props.trackedImplementationFiles) {
         this._trackedImplementationFiles.set(entry.file, entry.state)
+      }
+    }
+    this._removedImplementationLinks = new Map<string, RemovedImplementationLink>()
+    if (props.removedImplementationLinks !== undefined) {
+      for (const link of props.removedImplementationLinks) {
+        this._mergeRemovedImplementationLink(link)
       }
     }
     this._implementationLinks = new Map<string, ImplementationLink>()
@@ -454,6 +479,15 @@ export class Change {
     }))
   }
 
+  /** Deferred implementation-link removals scheduled for archive time. */
+  get removedImplementationLinks(): readonly RemovedImplementationLink[] {
+    return [...this._removedImplementationLinks.values()].map((link) => ({
+      specId: link.specId,
+      file: link.file,
+      ...(link.symbols !== undefined ? { symbols: [...link.symbols] } : {}),
+    }))
+  }
+
   /**
    * The active spec approval — the most recent `spec-approved` event that has
    * not been superseded by a subsequent `invalidated` event, or `undefined`.
@@ -569,19 +603,98 @@ export class Change {
     const existing = this._implementationLinks.get(key)
     if (existing === undefined) {
       this._setImplementationLink(link)
+    } else {
+      const mergedSymbols = new Set<string>(existing.symbols ?? [])
+      for (const symbol of link.symbols ?? []) {
+        mergedSymbols.add(symbol)
+      }
+
+      this._setImplementationLink({
+        specId: existing.specId,
+        file: existing.file,
+        fileLinkExplicit: existing.fileLinkExplicit || link.fileLinkExplicit,
+        ...(mergedSymbols.size > 0 ? { symbols: [...mergedSymbols] } : {}),
+      })
+    }
+
+    const pendingRemoval = this._removedImplementationLinks.get(key)
+    if (pendingRemoval !== undefined) {
+      if (link.fileLinkExplicit) {
+        this._removedImplementationLinks.delete(key)
+      } else if (
+        pendingRemoval.symbols !== undefined &&
+        link.symbols !== undefined &&
+        link.symbols.length > 0
+      ) {
+        const remaining = pendingRemoval.symbols.filter((symbol) => !link.symbols!.includes(symbol))
+        if (remaining.length === 0) {
+          this._removedImplementationLinks.delete(key)
+        } else {
+          this._removedImplementationLinks.set(key, {
+            specId: pendingRemoval.specId,
+            file: pendingRemoval.file,
+            symbols: remaining,
+          })
+        }
+      }
+    }
+  }
+
+  /**
+   * Records a deferred removal of a previously persisted implementation link.
+   *
+   * Whole-file removals (`symbols` omitted) subsume any existing symbol-level
+   * deferred removal for the same `(specId, file)` and clear any pending
+   * in-change `implementationLinks` entry for `(specId, file)`.
+   *
+   * Symbol-level removals (`symbols` non-empty) are a no-op if a whole-file
+   * deferred removal is already recorded for `(specId, file)`; otherwise they
+   * merge deduplicated symbols into the existing symbol-level deferred removal.
+   *
+   * @param link - Deferred removal specification
+   * @throws {InvalidChangeError} If `specId` or `file` is empty, or `symbols` is empty or contains blank entries
+   */
+  addRemovedImplementationLink(link: RemovedImplementationLink): void {
+    this._mergeRemovedImplementationLink(link)
+    if (link.symbols === undefined) {
+      this._implementationLinks.delete(implementationLinkKey(link.specId, link.file))
+    }
+  }
+
+  /**
+   * Explicitly clears a pending deferred removal for `(specId, file)`.
+   *
+   * When `symbols` is omitted, removes the entire deferred-removal entry.
+   * When `symbols` is provided and the pending entry is symbol-level, prunes only
+   * those symbols and removes the entry if none remain (does not alter a whole-file
+   * deferred removal).
+   *
+   * @param specId - Canonical spec ID
+   * @param file - Raw project-relative logical file path
+   * @param symbols - Optional symbols to clear from a symbol-level deferred removal
+   */
+  clearRemovedImplementationLink(specId: string, file: string, symbols?: readonly string[]): void {
+    const key = implementationLinkKey(specId, file)
+    const existing = this._removedImplementationLinks.get(key)
+    if (existing === undefined) return
+
+    if (symbols === undefined || symbols.length === 0) {
+      this._removedImplementationLinks.delete(key)
       return
     }
 
-    const mergedSymbols = new Set<string>(existing.symbols ?? [])
-    for (const symbol of link.symbols ?? []) {
-      mergedSymbols.add(symbol)
+    if (existing.symbols === undefined) return
+
+    const remaining = existing.symbols.filter((candidate) => !symbols.includes(candidate))
+    if (remaining.length === 0) {
+      this._removedImplementationLinks.delete(key)
+      return
     }
 
-    this._setImplementationLink({
+    this._removedImplementationLinks.set(key, {
       specId: existing.specId,
       file: existing.file,
-      fileLinkExplicit: existing.fileLinkExplicit || link.fileLinkExplicit,
-      ...(mergedSymbols.size > 0 ? { symbols: [...mergedSymbols] } : {}),
+      symbols: remaining,
     })
   }
 
@@ -697,6 +810,56 @@ export class Change {
         'container-only implementation links require one or more symbols',
       )
     }
+  }
+
+  /**
+   * Validates one deferred implementation-link removal before persistence.
+   *
+   * @param link - Deferred removal data to validate
+   * @throws {InvalidChangeError} When deferred removal invariants are violated
+   */
+  private _assertRemovedImplementationLink(link: RemovedImplementationLink): void {
+    if (link.specId.trim().length === 0) {
+      throw new InvalidChangeError('removed implementation link specId must not be empty')
+    }
+    this._assertImplementationFile(link.file)
+    if (link.symbols !== undefined) {
+      if (link.symbols.length === 0 || link.symbols.some((symbol) => symbol.trim().length === 0)) {
+        throw new InvalidChangeError(
+          'removed implementation link symbols must be non-empty when provided',
+        )
+      }
+    }
+  }
+
+  /**
+   * Validates and merges one deferred implementation-link removal into the internal map.
+   *
+   * @param link - Deferred removal to merge
+   */
+  private _mergeRemovedImplementationLink(link: RemovedImplementationLink): void {
+    this._assertRemovedImplementationLink(link)
+    const key = implementationLinkKey(link.specId, link.file)
+
+    if (link.symbols === undefined) {
+      this._removedImplementationLinks.set(key, {
+        specId: link.specId,
+        file: link.file,
+      })
+      return
+    }
+
+    const existing = this._removedImplementationLinks.get(key)
+    if (existing !== undefined && existing.symbols === undefined) {
+      return
+    }
+
+    const mergedSymbols = [...new Set([...(existing?.symbols ?? []), ...link.symbols])]
+    this._removedImplementationLinks.set(key, {
+      specId: link.specId,
+      file: link.file,
+      symbols: mergedSymbols,
+    })
   }
 
   /** Whether this change is in `archivable` or `archiving` state and may be archived. */

@@ -535,7 +535,7 @@ export class GetStatus {
       artifactStatuses,
       specDependsOn,
       lifecycle,
-      implementationTracking: { trackedFiles: [], links: [] },
+      implementationTracking: { trackedFiles: [], links: [], removedLinks: [] },
       review: {
         required: false,
         route: null,

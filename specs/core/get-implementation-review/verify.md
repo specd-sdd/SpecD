@@ -25,6 +25,13 @@
 - **THEN** the result includes `implementationTracking`
 - **AND** it includes the change `specIds`
 
+#### Scenario: Review result includes pending deferred removals from change state only
+
+- **GIVEN** an active change with pending `removedImplementationLinks`
+- **WHEN** `GetImplementationReview.execute({ name })` is called
+- **THEN** `result.implementationTracking.removedLinks` contains the change's deferred removals unchanged
+- **AND** the read uses only `ChangeRepository` without scanning persisted spec state across workspaces
+
 ### Requirement: Delivery-agnostic read boundary
 
 #### Scenario: Use case returns raw review model without delivery formatting
@@ -41,7 +48,5 @@
 - **THEN** it creates a composition resolver for that composition session
 - **AND** it derives `GetImplementationReviewDeps` through `resolveGetImplementationReviewDeps(resolver)`
 - **AND** `resolveGetImplementationReviewDeps(resolver)` resolves:
-
 - `changes: ChangeRepository`
-
 - **AND** the factory delegates to canonical `createGetImplementationReview(deps)`

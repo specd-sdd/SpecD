@@ -21,6 +21,8 @@ Its output MUST include:
 - tracked implementation files grouped by review state (`open`, `resolved`, `ignored`, `removed`)
 - confirmed implementation links grouped by `specId` and file
 - symbol-level refinements when a link has `symbols`
+- pending deferred implementation-link removals (`removedLinks`, showing `specId`, `file`, and optional `symbols`)
+- out-of-scope sidecar spec IDs (`outOfScopeSpecIds`) covering both confirmed `links` and pending `removedLinks` targeting specs outside `change.specIds`
 - the SDK implementation-review projection for every symbol-level link, including `resolved`, `ambiguous`, `unresolved`, or `missing` status, machine-readable reason, canonical logical target, candidates, graph health/coverage, and binding or hierarchy provenance when present
 
 The CLI SHALL obtain this projection from `sdk:build-implementation-review`. It MUST NOT implement exact-file, rightmost-member, same-name, re-export, or hierarchy fallback policy and MUST NOT rewrite stored link values.
@@ -87,11 +89,13 @@ Ignoring a file means that file remains part of tracked review history for the c
 
 ### Requirement: Remove subcommand
 
-`specd changes implementation remove <name> --spec <specId> --file <path> [--symbol <name> ...]` SHALL remove confirmed implementation links.
+`specd changes implementation remove <name> --spec <specId> --file <path> [--symbol <name> ...]` SHALL remove confirmed implementation links and, when a matching link or symbol is already persisted in `spec-lock.json`, schedule a deferred removal for archive time via `UpdateImplementationTracking`.
 
-When one or more `--symbol` values are supplied, the command MUST remove only those symbol-level links for the `spec + file` set.
+When one or more `--symbol` values are supplied, the command MUST remove only those symbol-level links for the `spec + file` set (and schedule deferred removals only for requested symbols that exist in persisted state).
 
-When no `--symbol` is supplied, the command MUST remove the whole `spec + file` set, including any symbol-level refinements attached to it.
+When no `--symbol` is supplied, the command MUST remove the whole `spec + file` set, including any symbol-level refinements attached to it (and schedule a whole-file deferred removal if the file exists in persisted state).
+
+`remove` MUST NOT require the target file to exist on disk.
 
 If the last symbol is removed from a `spec + file` set whose file-level presence was never explicitly created, the command MAY remove the whole `spec + file` set. If the file-level link was explicitly created earlier, removing symbols MUST preserve that file-level link.
 
@@ -101,11 +105,12 @@ If the last symbol is removed from a `spec + file` set whose file-level presence
 
 The review flow MUST:
 
-- use current tracked implementation files and confirmed links as raw input
+- use current tracked implementation files, confirmed links, and pending deferred removals (`removedLinks`) as raw input
+- render pending deferred removals (`removedLinks`) clearly in text, JSON, and TOON output
 - render structured `resolved`, `ambiguous`, `unresolved`, and `missing` outcomes without selecting an ambiguous candidate
 - distinguish incomplete/non-current graph evidence from a fresh, complete proof of absence
 - distinguish symbol diagnostics from archive-time materialization and workspace-boundary failures
-- surface when sidecar maintenance would require updates outside current spec scope
+- surface when sidecar maintenance (from either confirmed `links` or pending `removedLinks`) would require updates outside current spec scope
 - leave active tracking and archived sidecars unchanged
 
 ### Requirement: Start subcommand

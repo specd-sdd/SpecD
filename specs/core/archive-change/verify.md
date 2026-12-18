@@ -701,6 +701,42 @@
 - **THEN** that spec is safely discarded from the publication plan
 - **AND** no orphan spec directory or lock sidecar is published
 
+#### Scenario: Whole-file deferred removal deletes target persisted file while preserving untouched entries
+
+- **GIVEN** a spec's persisted state (via `SpecRepository.readPersistedState`) has implementation entries for `core:src/keep.ts` and `core:src/old.ts`
+- **AND** the change records a whole-file deferred removal for `packages/core/src/old.ts`
+- **WHEN** `ArchiveChange` publishes the spec via `SpecRepository.publish`
+- **THEN** `persistedState.implementation` contains `core:src/keep.ts` and no longer contains `core:src/old.ts`
+
+#### Scenario: Symbol-level deferred removal strips targeted symbols and removes entry when last symbol is removed
+
+- **GIVEN** a spec's persisted state has `{ file: 'core:src/a.ts', symbols: ['keepFn', 'dropFn'] }` and `{ file: 'core:src/b.ts', symbols: ['onlyFn'] }`
+- **AND** the change records symbol-level deferred removals for `packages/core/src/a.ts` (`['dropFn']`) and `packages/core/src/b.ts` (`['onlyFn']`)
+- **WHEN** `ArchiveChange` publishes the spec
+- **THEN** `core:src/a.ts` remains with `symbols: ['keepFn']`
+- **AND** `core:src/b.ts` is removed from `persistedState.implementation`
+
+#### Scenario: Deferred removals apply before confirmed additions for the same spec and file
+
+- **GIVEN** a spec's persisted state has `{ file: 'core:src/a.ts', symbols: ['oldA', 'oldB'] }`
+- **AND** the change records both a whole-file deferred removal and a confirmed symbol-level addition `['newC']` for `packages/core/src/a.ts`
+- **WHEN** `ArchiveChange` publishes the spec
+- **THEN** deferred removals run first and confirmed additions run second
+- **AND** `persistedState.implementation` contains `{ file: 'core:src/a.ts', symbols: ['newC'] }`
+
+#### Scenario: Deferred removal for absent file or symbol is a safe no-op
+
+- **GIVEN** a spec's persisted state does not contain `core:src/missing.ts`
+- **AND** the change records a deferred removal for `packages/core/src/missing.ts`
+- **WHEN** `ArchiveChange` publishes the spec
+- **THEN** archive succeeds and existing persisted implementation entries remain intact
+
+#### Scenario: Deferred removal outside target workspace codeRoot fails archive
+
+- **GIVEN** a change records a deferred removal for `core:change` with a file path outside the `core` workspace `codeRoot`
+- **WHEN** `ArchiveChange` runs preflight
+- **THEN** archive fails with `ArchiveImplementationStateError` before publication begins
+
 ### Requirement: Out-of-scope sidecar update guard
 
 #### Scenario: Out-of-scope sidecar maintenance fails by default
@@ -714,6 +750,14 @@
 - **GIVEN** the same out-of-scope sidecar maintenance situation
 - **WHEN** archive runs with `--allow-out-of-scope`
 - **THEN** archive is allowed to proceed with those external sidecar updates
+
+#### Scenario: Out-of-scope deferred removal fails by default and succeeds with allowOutOfScope
+
+- **GIVEN** a change records a deferred removal targeting an existing spec outside `change.specIds`
+- **WHEN** `ArchiveChange` runs with `allowOutOfScope: false`
+- **THEN** archive fails with `ArchiveImplementationStateError`
+- **WHEN** `ArchiveChange` is re-run with `allowOutOfScope: true`
+- **THEN** the out-of-scope spec's persisted state is published with the deferred removal applied
 
 ### Requirement: Typed errors for archive failures
 

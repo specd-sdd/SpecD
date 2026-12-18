@@ -60,7 +60,10 @@ export function applyPersistedImplementationMutation(
   }
 
   if (input.symbols !== undefined && input.symbols.length > 0) {
-    const remaining = (existing.symbols ?? []).filter((symbol) => !input.symbols!.includes(symbol))
+    if (existing.symbols === undefined) {
+      return current
+    }
+    const remaining = existing.symbols.filter((symbol) => !input.symbols!.includes(symbol))
     if (remaining.length === 0) {
       return current.filter((entry) => entry.file !== input.file)
     }

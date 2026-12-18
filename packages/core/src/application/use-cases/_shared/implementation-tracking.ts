@@ -1,6 +1,7 @@
 import {
   type Change,
   type ImplementationLink,
+  type RemovedImplementationLink,
   type TrackedImplementationFile,
 } from '../../../domain/entities/change.js'
 
@@ -10,6 +11,8 @@ export interface ImplementationTrackingProjection {
   readonly trackedFiles: readonly TrackedImplementationFile[]
   /** Confirmed file-level and symbol-level implementation links. */
   readonly links: readonly ImplementationLink[]
+  /** Pending deferred removals of previously persisted implementation links. */
+  readonly removedLinks: readonly RemovedImplementationLink[]
 }
 
 /**
@@ -22,5 +25,6 @@ export function projectImplementationTracking(change: Change): ImplementationTra
   return {
     trackedFiles: change.trackedImplementationFiles,
     links: change.implementationLinks,
+    removedLinks: change.removedImplementationLinks,
   }
 }

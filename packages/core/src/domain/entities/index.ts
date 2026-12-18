@@ -13,6 +13,9 @@ export {
   type DiscardedEvent,
   type ArtifactSkippedEvent,
   type ArtifactsSyncedEvent,
+  type ImplementationLink,
+  type RemovedImplementationLink,
+  type TrackedImplementationFile,
   SYSTEM_ACTOR,
 } from './change.js'
 export { Spec } from './spec.js'

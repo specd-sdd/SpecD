@@ -1,0 +1,985 @@
+{
+  "name": "change-deferred-implementation-removals",
+  "createdAt": "2026-12-18T08:12:59.421Z",
+  "updatedAt": "2026-12-18T18:30:02.921Z",
+  "description": "Adds explicit deferred implementation-link removals to active changes so obsolete file-level and symbol-level links can be recorded in manifest.json (removedImplementationLinks) even when the target file no longer exists on disk, while keeping spec-lock.json untouched until archival. During ArchiveChange, deferred removals are applied atomically before additive link merges through SpecRepository, and both the SDK review builder and CLI (changes implementation list/review/remove) surface scheduled removals alongside confirmed links (Closes #67).",
+  "schema": {
+    "name": "schema-std",
+    "version": 1
+  },
+  "specIds": [
+    "core:change",
+    "core:change-manifest",
+    "core:update-implementation-tracking",
+    "core:get-implementation-review",
+    "core:archive-change",
+    "sdk:build-implementation-review",
+    "cli:change-implementation"
+  ],
+  "specDependsOn": {
+    "core:change": [
+      "core:change-manifest",
+      "core:workflow-model",
+      "core:spec-metadata",
+      "core:spec-id-format",
+      "default:_global/architecture",
+      "core:lifecycle-engine",
+      "default:_global/logging",
+      "core:implementation-detector-port"
+    ],
+    "core:change-manifest": [
+      "core:change",
+      "core:change-layout",
+      "core:storage",
+      "core:spec-metadata",
+      "core:spec-id-format",
+      "core:workspace"
+    ],
+    "core:update-implementation-tracking": [
+      "core:change",
+      "core:refresh-implementation-tracking",
+      "core:composition-resolver",
+      "core:spec-lock"
+    ],
+    "core:get-implementation-review": [
+      "core:change",
+      "core:update-implementation-tracking",
+      "core:refresh-implementation-tracking",
+      "core:composition-resolver"
+    ],
+    "core:archive-change": [
+      "core:change",
+      "core:schema-format",
+      "core:delta-format",
+      "core:validate-artifacts",
+      "core:storage",
+      "core:run-step-hooks",
+      "core:hook-execution-model",
+      "core:template-variables",
+      "core:spec-metadata",
+      "core:content-extraction",
+      "default:_global/architecture",
+      "core:workspace",
+      "core:spec-id-format",
+      "core:spec-overlap",
+      "default:_global/logging",
+      "core:spec-lock",
+      "default:_global/error-handling-conventions",
+      "core:composition-resolver",
+      "core:regenerate-spec-metadata",
+      "core:spec-optimization",
+      "core:initialize-persisted-spec-state"
+    ],
+    "sdk:build-implementation-review": [
+      "sdk:host-context",
+      "sdk:with-open-graph-provider",
+      "core:get-implementation-review",
+      "code-graph:resolve-symbol-reference",
+      "code-graph:get-graph-health"
+    ],
+    "cli:change-implementation": [
+      "core:change",
+      "sdk:build-implementation-review",
+      "core:update-implementation-tracking",
+      "core:get-implementation-review",
+      "core:refresh-implementation-tracking"
+    ]
+  },
+  "invalidationPolicy": "downstream",
+  "implementationTrackingStartedAt": "2026-12-18T15:08:29.472Z",
+  "trackedImplementationFiles": [
+    {
+      "file": "EXPLORATION_CODE_GRAPH_FLOWS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_GRAPH_CLI_OUTPUT_OPTIMIZATION.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_KERNEL_PLUGINS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_SpecD — Análisis de identidad LogicalSymbol dependencias y casos de uso.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_VERIFY_FOLLOWUPS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/graph-file-doc.js",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/index.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/vcs-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/working-copy-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/symbol-inspect-poc.mjs",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/schema-std/test/.gitkeep",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/src/domain/entities/change.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/domain/entities/index.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/infrastructure/fs/manifest.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/infrastructure/fs/change-repository.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/_shared/resolve-workspace-canonical-file.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/_shared/implementation-tracking.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/update-implementation-tracking.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/composition/use-cases/update-implementation-tracking.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/archive-change.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/build-implementation-review.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/src/commands/change/implementation.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/src/commands/change/_implementation-tracking.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "docs/cli/changes.md",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/cli/test/commands/change-implementation-tracking.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/cli/test/commands/change-implementation.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/cli/test/commands/guide-sdk/guide-sdk.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/application/ports/pass1-chunk-analyzer.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/application/use-cases/index-code-graph.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/domain/value-objects/index-options.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/pass1-worker/pass1-worker-child.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/ast-index.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/go-language-adapter.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/php-language-adapter.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/python-language-adapter.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/tree-sitter/typescript-language-adapter.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/test/application/use-cases/index-performance.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/get-status.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/src/public.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/test/application/use-cases/archive-change.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/test/application/use-cases/get-implementation-review.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/test/application/use-cases/update-implementation-tracking.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/test/domain/entities/change.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/test/infrastructure/fs/change-repository.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/guide/generated/guides-sdk.json",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/guide/test/integration/sdk-catalog.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/sdk/src/core-reexports.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/build-implementation-review.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/graph-path-identity/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/php-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "test-min.md",
+      "state": "ignored"
+    },
+    {
+      "file": "test.md",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/code-graph/src/infrastructure/pass1-worker/adaptive-gc-policy.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/_shared/apply-persisted-implementation-mutation.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "docs/cli/cli-reference.md",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/test/composition/use-cases/update-implementation-tracking.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/graph-store/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/sqlite-graph-store/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/repository-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-lock/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": ".changeset/20261218-code-graph-indexing-performance-specd.md",
+      "state": "ignored"
+    },
+    {
+      "file": ".changeset/20261218-code-graph-indexing-performance.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/go-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/go-language-adapter/spec.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/go-language-adapter/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/indexer/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/indexer/spec.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/indexer/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/php-language-adapter/spec.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/php-language-adapter/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/python-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/python-language-adapter/spec.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/python-language-adapter/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/typescript-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/typescript-language-adapter/spec.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/typescript-language-adapter/verify.md",
+      "state": "ignored"
+    }
+  ],
+  "implementationLinks": [
+    {
+      "specId": "core:change",
+      "file": "packages/core/src/domain/entities/change.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "RemovedImplementationLink",
+        "Change.removedImplementationLinks",
+        "Change.addRemovedImplementationLink",
+        "Change.clearRemovedImplementationLink",
+        "Change.addImplementationLink"
+      ]
+    },
+    {
+      "specId": "core:change",
+      "file": "packages/core/src/domain/entities/index.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "core:change-manifest",
+      "file": "packages/core/src/infrastructure/fs/manifest.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "ManifestRemovedImplementationLink",
+        "manifestRemovedImplementationLinkSchema",
+        "changeManifestSchema",
+        "ChangeManifest"
+      ]
+    },
+    {
+      "specId": "core:change-manifest",
+      "file": "packages/core/src/infrastructure/fs/change-repository.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["FsChangeRepository"]
+    },
+    {
+      "specId": "core:update-implementation-tracking",
+      "file": "packages/core/src/application/use-cases/_shared/resolve-workspace-canonical-file.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["resolveWorkspaceCanonicalFile"]
+    },
+    {
+      "specId": "core:get-implementation-review",
+      "file": "packages/core/src/application/use-cases/_shared/implementation-tracking.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["ImplementationTrackingProjection", "projectImplementationTracking"]
+    },
+    {
+      "specId": "core:update-implementation-tracking",
+      "file": "packages/core/src/application/use-cases/update-implementation-tracking.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["UpdateImplementationTracking"]
+    },
+    {
+      "specId": "core:update-implementation-tracking",
+      "file": "packages/core/src/composition/use-cases/update-implementation-tracking.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "UpdateImplementationTrackingDeps",
+        "resolveUpdateImplementationTrackingDeps",
+        "createUpdateImplementationTracking"
+      ]
+    },
+    {
+      "specId": "core:archive-change",
+      "file": "packages/core/src/application/use-cases/archive-change.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["ArchiveChange"]
+    },
+    {
+      "specId": "sdk:build-implementation-review",
+      "file": "packages/sdk/src/orchestration/build-implementation-review.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["BuildImplementationReviewResult", "buildImplementationReview"]
+    },
+    {
+      "specId": "cli:change-implementation",
+      "file": "packages/cli/src/commands/change/implementation.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["registerChangeImplementation"]
+    },
+    {
+      "specId": "cli:change-implementation",
+      "file": "packages/cli/src/commands/change/_implementation-tracking.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["EnrichedImplementationTracking", "enrichImplementationTracking"]
+    },
+    {
+      "specId": "core:archive-change",
+      "file": "packages/core/src/application/use-cases/_shared/apply-persisted-implementation-mutation.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["applyPersistedImplementationMutation"]
+    },
+    {
+      "specId": "core:change",
+      "file": "packages/core/src/public.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "sdk:build-implementation-review",
+      "file": "packages/sdk/src/core-reexports.ts",
+      "fileLinkExplicit": true
+    }
+  ],
+  "artifacts": [
+    {
+      "type": "proposal",
+      "optional": false,
+      "requires": [],
+      "state": "complete",
+      "files": [
+        {
+          "key": "proposal",
+          "filename": "proposal.md",
+          "state": "complete",
+          "validatedHash": "sha256:14a900e3ded805b46340684533c2b904847496d9b5f973eac6e29dc52e1134b9"
+        }
+      ]
+    },
+    {
+      "type": "specs",
+      "optional": false,
+      "requires": ["proposal"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "core:change",
+          "filename": "deltas/core/change/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:54c016268b179529bbeeb0830a34606bd552c54ab612bb0bc2c107218e41642f"
+        },
+        {
+          "key": "core:change-manifest",
+          "filename": "deltas/core/change-manifest/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:ff26371ccc6c6fba29558efbe51ffa6fb559ab0f9be9339e245fb6cfe382fe25"
+        },
+        {
+          "key": "core:update-implementation-tracking",
+          "filename": "deltas/core/update-implementation-tracking/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:f964319523dd6953486ca512b9f68be88039e4d935850d88d879be6ff4ad9571"
+        },
+        {
+          "key": "core:get-implementation-review",
+          "filename": "deltas/core/get-implementation-review/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:32498a7c02f6672bddc9396660d19e04f5d10a249dcf5b6059490a0eed0a3958"
+        },
+        {
+          "key": "core:archive-change",
+          "filename": "deltas/core/archive-change/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:e7279ed11a4601f020a42cea4b7cdb32007aadea4f74ff9bcdfc887007a40703"
+        },
+        {
+          "key": "sdk:build-implementation-review",
+          "filename": "deltas/sdk/build-implementation-review/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:b2f8b6cfabc9a58b8ae0fa8567bd2afefaaa1ef37e029989226c416c9471aa06"
+        },
+        {
+          "key": "cli:change-implementation",
+          "filename": "deltas/cli/change-implementation/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:017a9e6c8c5176db09267658fdd97d726da86cf8610cd51c42d64ef06991d9d0"
+        }
+      ]
+    },
+    {
+      "type": "verify",
+      "optional": false,
+      "requires": ["specs"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "core:change",
+          "filename": "deltas/core/change/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:7c1efcc8f2a2b4991ead9dc560b4a013a3e5b56abbcc899de070b98c2b0c152b"
+        },
+        {
+          "key": "core:change-manifest",
+          "filename": "deltas/core/change-manifest/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:a6f28d78da5f648e67cd1ee9d5d974503da5e40ead296c6afbb80951d84da2bb"
+        },
+        {
+          "key": "core:update-implementation-tracking",
+          "filename": "deltas/core/update-implementation-tracking/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:1536457467a94211e925c70b1bdc10640c462ad968edc01ba8149f79ec2dd3b4"
+        },
+        {
+          "key": "core:get-implementation-review",
+          "filename": "deltas/core/get-implementation-review/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:ebbff5d84fb78aec29efcb11523e6c7a95ae1036a9b8fae555b433c2f75afa4e"
+        },
+        {
+          "key": "core:archive-change",
+          "filename": "deltas/core/archive-change/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:1a3dc8105abeff0393dabb55cbd02c3c7839c720daa2971cbfb245d298a711ea"
+        },
+        {
+          "key": "sdk:build-implementation-review",
+          "filename": "deltas/sdk/build-implementation-review/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:c5af1e37ff9770713271d503da8e7b112d4470640200bf72cddac6ad9744c6ff"
+        },
+        {
+          "key": "cli:change-implementation",
+          "filename": "deltas/cli/change-implementation/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:8f12f4b69b54ada99b01fbdf4a19e81b8e1dfb89fe2d45b3f4050fa26f7e8da2"
+        }
+      ]
+    },
+    {
+      "type": "design",
+      "optional": false,
+      "requires": ["proposal", "specs", "verify"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "design",
+          "filename": "design.md",
+          "state": "complete",
+          "validatedHash": "sha256:d9722f6855e3676b5e7d9accc4adb599fab9ae32de1330b011020e3a26f4e775"
+        }
+      ]
+    },
+    {
+      "type": "tasks",
+      "optional": false,
+      "requires": ["specs", "verify", "design"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "tasks",
+          "filename": "tasks.md",
+          "state": "complete",
+          "validatedHash": "sha256:3f70a3dc1d2b4975503bdbbf4a1251add0e6963c6724e6620e5354e07d6de656"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "type": "created",
+      "at": "2026-12-18T08:12:59.421Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "specIds": [
+        "core:change",
+        "core:change-manifest",
+        "core:update-implementation-tracking",
+        "core:get-implementation-review",
+        "core:archive-change",
+        "sdk:build-implementation-review",
+        "cli:change-implementation"
+      ],
+      "schemaName": "schema-std",
+      "schemaVersion": 1
+    },
+    {
+      "type": "artifacts-synced",
+      "at": "2026-12-18T08:12:59.445Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "typesAdded": ["proposal", "specs", "verify", "design", "tasks"],
+      "typesRemoved": [],
+      "filesAdded": [
+        {
+          "type": "proposal",
+          "key": "proposal"
+        },
+        {
+          "type": "specs",
+          "key": "core:change"
+        },
+        {
+          "type": "specs",
+          "key": "core:change-manifest"
+        },
+        {
+          "type": "specs",
+          "key": "core:update-implementation-tracking"
+        },
+        {
+          "type": "specs",
+          "key": "core:get-implementation-review"
+        },
+        {
+          "type": "specs",
+          "key": "core:archive-change"
+        },
+        {
+          "type": "specs",
+          "key": "sdk:build-implementation-review"
+        },
+        {
+          "type": "specs",
+          "key": "cli:change-implementation"
+        },
+        {
+          "type": "verify",
+          "key": "core:change"
+        },
+        {
+          "type": "verify",
+          "key": "core:change-manifest"
+        },
+        {
+          "type": "verify",
+          "key": "core:update-implementation-tracking"
+        },
+        {
+          "type": "verify",
+          "key": "core:get-implementation-review"
+        },
+        {
+          "type": "verify",
+          "key": "core:archive-change"
+        },
+        {
+          "type": "verify",
+          "key": "sdk:build-implementation-review"
+        },
+        {
+          "type": "verify",
+          "key": "cli:change-implementation"
+        },
+        {
+          "type": "design",
+          "key": "design"
+        },
+        {
+          "type": "tasks",
+          "key": "tasks"
+        }
+      ],
+      "filesRemoved": []
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-18T11:05:55.135Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'archive-merge-persisted-implementation' was archived with overlapping specs: core:archive-change",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": ["core:archive-change"]
+        },
+        {
+          "type": "verify",
+          "files": ["core:archive-change"]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T11:05:55.135Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "from": "drafting",
+      "to": "designing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T11:12:33.421Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "designing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T11:56:07.029Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T15:08:29.472Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T17:38:06.736Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-18T17:48:12.531Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "cause": "artifact-review-required",
+      "message": "Invalidated because the change returned to designing and all artifacts require review.",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "core:change",
+            "core:change-manifest",
+            "core:update-implementation-tracking",
+            "core:get-implementation-review",
+            "core:archive-change",
+            "sdk:build-implementation-review",
+            "cli:change-implementation"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "core:change",
+            "core:change-manifest",
+            "core:update-implementation-tracking",
+            "core:get-implementation-review",
+            "core:archive-change",
+            "sdk:build-implementation-review",
+            "cli:change-implementation"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T17:48:12.531Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "designing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T18:05:48.418Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T18:07:01.997Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T18:14:08.369Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T18:20:25.773Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "done"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T18:21:04.410Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "done",
+      "to": "archivable"
+    },
+    {
+      "type": "description-updated",
+      "at": "2026-12-18T18:26:22.416Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "description": "Adds explicit deferred implementation-link removals to active changes so obsolete file-level and symbol-level links can be recorded in manifest.json (removedImplementationLinks) even when the target file no longer exists on disk, while keeping spec-lock.json untouched until archival. During ArchiveChange, deferred removals are applied atomically before additive link merges through SpecRepository, and both the SDK review builder and CLI (changes implementation list/review/remove) surface scheduled removals alongside confirmed links (Closes #67)."
+    },
+    {
+      "type": "archive-failed",
+      "at": "2026-12-18T18:29:53.753Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com"
+      },
+      "step": "prepare",
+      "message": "Archive failed: implementation state invalid. Implementation link \"cli:change-implementation\" points outside workspace \"cli\" codeRoot.",
+      "commitStarted": false
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T18:30:02.918Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "archivable",
+      "to": "archiving"
+    }
+  ],
+  "archivedAt": "2026-12-18T18:30:03.222Z",
+  "archivedBy": {
+    "name": "M***a",
+    "email": "1***i@u***.com",
+    "provider": "git"
+  }
+}

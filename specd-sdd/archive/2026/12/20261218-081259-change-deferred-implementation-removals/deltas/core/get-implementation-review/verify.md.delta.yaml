@@ -1,0 +1,16 @@
+- op: added
+  description: 'Verify GetImplementationReview returns removedLinks from persisted change state'
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: Result projection$'
+    after:
+      type: section
+      matches: '^Scenario: Review result returns implementation tracking and spec scope$'
+  content: |
+    #### Scenario: Review result includes pending deferred removals from change state only
+
+    - **GIVEN** an active change with pending `removedImplementationLinks`
+    - **WHEN** `GetImplementationReview.execute({ name })` is called
+    - **THEN** `result.implementationTracking.removedLinks` contains the change's deferred removals unchanged
+    - **AND** the read uses only `ChangeRepository` without scanning persisted spec state across workspaces

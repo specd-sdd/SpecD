@@ -12,6 +12,7 @@ const reviewOutputSchema = `\nJSON/TOON output schema:
     name: string
     trackedFiles: TrackedFile[]
     links: ImplementationLink[]
+    removedLinks: RemovedImplementationLink[]
     graphHealth: GraphHealth
     graphHint: GraphHint
     outOfScopeSpecIds: string[]
@@ -102,7 +103,9 @@ export function registerChangeImplementation(parent: Command): void {
 
   command
     .command('remove <name>')
-    .description('Remove a confirmed implementation link or specific symbols from a link.')
+    .description(
+      'Remove a confirmed implementation link (or specific symbols) and schedule a deferred removal when persisted.',
+    )
     .requiredOption('--spec <id>', 'target spec id')
     .requiredOption('--file <path>', 'raw project-relative file path')
     .option('--symbol <name>', 'symbol name to remove (repeatable)', collect, [])
@@ -206,9 +209,13 @@ async function renderImplementationState(
     const { config, kernel } = await resolveCliContext({ configPath: opts.config })
     const host = await resolveSdkHostContext(config, kernel)
     const enriched = await enrichImplementationTracking(host, name)
-    const outOfScopeSpecIds = [...new Set(enriched.links.map((link) => link.specId))].filter(
-      (specId) => !(enriched.specIds ?? []).includes(specId),
-    )
+    const removedLinks = enriched.removedLinks ?? []
+    const outOfScopeSpecIds = [
+      ...new Set([
+        ...enriched.links.map((link) => link.specId),
+        ...removedLinks.map((link) => link.specId),
+      ]),
+    ].filter((specId) => !(enriched.specIds ?? []).includes(specId))
     const fmt = parseFormat(opts.format)
 
     if (fmt === 'text') {
@@ -275,6 +282,23 @@ async function renderImplementationState(
           }
         }
       }
+      lines.push('')
+      lines.push('removed links:')
+      if (removedLinks.length === 0) {
+        lines.push('  (none)')
+      } else {
+        for (const removed of removedLinks) {
+          lines.push(`  - ${removed.specId} -> ${removed.file}`)
+          if (removed.symbols !== undefined && removed.symbols.length > 0) {
+            lines.push('    symbols:')
+            for (const symbol of removed.symbols) {
+              lines.push(`      ${symbol}`)
+            }
+          } else {
+            lines.push('    symbols: (file-level)')
+          }
+        }
+      }
       output(lines.join('\n'), 'text')
       return
     }
@@ -284,6 +308,7 @@ async function renderImplementationState(
         name,
         trackedFiles: enriched.trackedFiles,
         links: enriched.links,
+        removedLinks,
         graphHealth: enriched.graphHealth,
         graphHint: enriched.graphHint,
         outOfScopeSpecIds,

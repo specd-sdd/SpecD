@@ -67,6 +67,7 @@ import {
   type ManifestArtifact,
   type ManifestArtifactFile,
   type ManifestImplementationLink,
+  type ManifestRemovedImplementationLink,
   type ManifestTrackedImplementationFile,
   type RawChangeEvent,
   changeManifestSchema,
@@ -1467,6 +1468,9 @@ export class FsChangeRepository extends ChangeRepository {
       ...(manifest.implementationLinks !== undefined
         ? { implementationLinks: manifest.implementationLinks }
         : {}),
+      ...(manifest.removedImplementationLinks !== undefined
+        ? { removedImplementationLinks: manifest.removedImplementationLinks }
+        : {}),
       history,
       artifacts: artifactMap,
       ...(specDependsOn !== undefined ? { specDependsOn } : {}),
@@ -1678,6 +1682,12 @@ function changeToManifest(change: Change): ChangeManifest {
       ...(link.symbols !== undefined ? { symbols: [...link.symbols] } : {}),
     }),
   )
+  const removedImplementationLinks: ManifestRemovedImplementationLink[] =
+    change.removedImplementationLinks.map((link) => ({
+      specId: link.specId,
+      file: link.file,
+      ...(link.symbols !== undefined ? { symbols: [...link.symbols] } : {}),
+    }))
 
   return {
     name: change.name,
@@ -1693,6 +1703,7 @@ function changeToManifest(change: Change): ChangeManifest {
       : {}),
     ...(trackedImplementationFiles.length > 0 ? { trackedImplementationFiles } : {}),
     ...(implementationLinks.length > 0 ? { implementationLinks } : {}),
+    ...(removedImplementationLinks.length > 0 ? { removedImplementationLinks } : {}),
     artifacts: [...change.artifacts.values()].map(serializeArtifact),
     history: change.history.map(serializeEvent),
   }

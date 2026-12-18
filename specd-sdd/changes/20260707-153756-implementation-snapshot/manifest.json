@@ -1,7 +1,7 @@
 {
   "name": "implementation-snapshot",
   "createdAt": "2026-07-07T15:37:56.057Z",
-  "updatedAt": "2026-11-13T16:47:24.708Z",
+  "updatedAt": "2026-12-18T18:30:02.233Z",
   "description": "Add VCS-agnostic working tree snapshot capability with mtime+hash baseline filtering and indexed patch restore as safety net against accidental data loss",
   "schema": {
     "name": "schema-std",
@@ -3374,6 +3374,80 @@
         {
           "type": "verify",
           "files": ["core:update-implementation-tracking", "cli:change-implementation"]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-18T18:29:53.713Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'change-deferred-implementation-removals' was archived with overlapping specs: cli:change-implementation, core:change, core:update-implementation-tracking",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "core:change",
+            "core:update-implementation-tracking",
+            "cli:change-implementation"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "core:change",
+            "core:update-implementation-tracking",
+            "cli:change-implementation"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-18T18:30:02.231Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "spec-overlap-conflict",
+      "message": "Invalidated because change 'change-deferred-implementation-removals' was archived with overlapping specs: cli:change-implementation, core:change, core:update-implementation-tracking",
+      "affectedArtifacts": [
+        {
+          "type": "specs",
+          "files": [
+            "core:change",
+            "core:update-implementation-tracking",
+            "cli:change-implementation"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "core:change",
+            "core:update-implementation-tracking",
+            "cli:change-implementation"
+          ]
         },
         {
           "type": "design",

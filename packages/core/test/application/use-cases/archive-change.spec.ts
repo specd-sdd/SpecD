@@ -3296,5 +3296,247 @@ describe('ArchiveChange', () => {
         { file: 'core:src/file.ts', symbols: ['Refined'] },
       ])
     })
+
+    it('applies whole-file deferred removal while preserving untouched persisted files', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/old.ts',
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([
+          { file: 'core:src/keep.ts' },
+          { file: 'core:src/old.ts', symbols: ['OldSym'] },
+        ]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([{ file: 'core:src/keep.ts' }])
+    })
+
+    it('applies symbol-level deferred removals and drops entry when last symbol is removed', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/a.ts',
+        symbols: ['dropFn'],
+      })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/b.ts',
+        symbols: ['onlyFn'],
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([
+          { file: 'core:src/a.ts', symbols: ['keepFn', 'dropFn'] },
+          { file: 'core:src/b.ts', symbols: ['onlyFn'] },
+        ]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([{ file: 'core:src/a.ts', symbols: ['keepFn'] }])
+    })
+
+    it('applies deferred removals before confirmed additions for the same spec and file', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.trackImplementationFile('packages/core/src/a.ts', 'resolved')
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/a.ts',
+      })
+      change.addImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/a.ts',
+        fileLinkExplicit: false,
+        symbols: ['newC'],
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([{ file: 'core:src/a.ts', symbols: ['oldA', 'oldB'] }]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([{ file: 'core:src/a.ts', symbols: ['newC'] }])
+    })
+
+    it('treats deferred removal for an absent file as a safe no-op', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/missing.ts',
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([{ file: 'core:src/keep.ts' }]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([{ file: 'core:src/keep.ts' }])
+    })
+
+    it('fails archive when a deferred removal points outside target workspace codeRoot', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/cli/src/outside.ts',
+      })
+
+      const { uc } = makeCoreArchiveSetup({ change })
+
+      await expect(uc.execute({ name: 'my-change' })).rejects.toThrow(/codeRoot/i)
+    })
+
+    it('guards out-of-scope deferred removals by default and applies them under allowOutOfScope', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/shared',
+        file: 'packages/core/src/existing.ts',
+      })
+
+      const setupBlocked = makeCoreArchiveSetup({
+        change,
+        specs: [
+          makeSpec({ workspace: 'core', name: 'auth/oauth', filenames: ['spec.md'] }),
+          makeSpec({ workspace: 'core', name: 'auth/shared', filenames: ['spec.md'] }),
+        ],
+        specArtifacts: {
+          'auth/shared/spec.md': '# Shared\n',
+          'auth/shared/spec-lock.json': makeSpecLockJson([
+            { file: 'core:src/existing.ts' },
+            { file: 'core:src/keep.ts' },
+          ]),
+        },
+      })
+
+      await expect(setupBlocked.uc.execute({ name: 'my-change' })).rejects.toThrow(
+        /allow-out-of-scope/i,
+      )
+
+      const changeAllowed = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      changeAllowed.addRemovedImplementationLink({
+        specId: 'core:auth/shared',
+        file: 'packages/core/src/existing.ts',
+      })
+
+      const setupAllowed = makeCoreArchiveSetup({
+        change: changeAllowed,
+        specs: [
+          makeSpec({ workspace: 'core', name: 'auth/oauth', filenames: ['spec.md'] }),
+          makeSpec({ workspace: 'core', name: 'auth/shared', filenames: ['spec.md'] }),
+        ],
+        specArtifacts: {
+          'auth/shared/spec.md': '# Shared\n',
+          'auth/shared/spec-lock.json': makeSpecLockJson([
+            { file: 'core:src/existing.ts' },
+            { file: 'core:src/keep.ts' },
+          ]),
+        },
+      })
+
+      await setupAllowed.uc.execute({ name: 'my-change', allowOutOfScope: true })
+
+      const savedSharedLock = JSON.parse(
+        setupAllowed.specRepo.saved.get('auth/shared/spec-lock.json') ?? '{}',
+      )
+      expect(savedSharedLock.implementation).toEqual([{ file: 'core:src/keep.ts' }])
+    })
+
+    it('treats absent-symbol deferred removal on symbol-level and file-level entries as a safe no-op', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/sym.ts',
+        symbols: ['absentSym'],
+      })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/file-only.ts',
+        symbols: ['absentSym'],
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([
+          { file: 'core:src/sym.ts', symbols: ['KeepSym'] },
+          { file: 'core:src/file-only.ts' },
+        ]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([
+        { file: 'core:src/sym.ts', symbols: ['KeepSym'] },
+        { file: 'core:src/file-only.ts' },
+      ])
+    })
+
+    it('discards deferred removal targeting a nonexistent out-of-scope spec without failing or publishing', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/nonexistent',
+        file: 'packages/core/src/old.ts',
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([{ file: 'core:src/keep.ts' }]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      expect(specRepo.saved.has('auth/nonexistent/spec-lock.json')).toBe(false)
+      expect(specRepo.saved.has('auth/oauth/spec-lock.json')).toBe(false)
+    })
+
+    it('deduplicates and merges duplicate raw paths normalizing to the same canonical file for deferred removals', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: './packages/core/src/a.ts',
+        symbols: ['dropA'],
+      })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/a.ts',
+        symbols: ['dropB'],
+      })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: './packages/core/src/b.ts',
+        symbols: ['dropOne'],
+      })
+      change.addRemovedImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/b.ts',
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([
+          { file: 'core:src/a.ts', symbols: ['keepC', 'dropA', 'dropB'] },
+          { file: 'core:src/b.ts', symbols: ['keepD', 'dropOne'] },
+        ]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([{ file: 'core:src/a.ts', symbols: ['keepC'] }])
+    })
   })
 })
