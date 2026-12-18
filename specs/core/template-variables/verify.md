@@ -169,6 +169,7 @@
 #### Scenario: Use cases build contextual variables per invocation
 
 - **GIVEN** a use case that needs template expansion
+- **WHEN** it invokes the expander
 - **THEN** it passes contextual namespaces (e.g. `change`) to the expander methods
 - **AND** built-in variables (e.g. `project.root`) are already in the `TemplateExpander`
 

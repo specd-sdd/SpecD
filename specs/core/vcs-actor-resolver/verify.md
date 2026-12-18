@@ -7,6 +7,7 @@
 #### Scenario: Interface satisfaction
 
 - **GIVEN** a `VcsActorResolver` instance
+- **WHEN** it is checked against the `ActorResolver` port
 - **THEN** it satisfies the `ActorResolver` interface
 
 ### Requirement: Constructor receives VcsAdapter

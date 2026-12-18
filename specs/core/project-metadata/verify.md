@@ -14,6 +14,7 @@
 #### Scenario: Schema validation
 
 - **GIVEN** a project metadata file
+- **WHEN** it is validated
 - **THEN** it MUST match the versioned schema with `optimized`, `freshness`, and `generated` blocks
 
 ### Requirement: Input tracking

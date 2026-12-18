@@ -20,6 +20,7 @@
 #### Scenario: Accessors return construction-time values
 
 - **GIVEN** a `Repository` subclass constructed with `{ workspace: "billing", ownership: "shared", isExternal: true, configPath: "/project/.specd/config" }`
+- **WHEN** its accessors are called
 - **THEN** `workspace()` returns `"billing"`
 - **AND** `ownership()` returns `"shared"`
 - **AND** `isExternal()` returns `true`
