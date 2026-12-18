@@ -66,6 +66,7 @@ import {
   type ReferenceFacts,
   type ResolutionStep,
 } from '../../domain/value-objects/symbol-reference.js'
+import { buildAstKindIndex, hasDescendantOfKind, type AstKindIndex } from './ast-index.js'
 import {
   cleanCommentText,
   extractFileDescription,
@@ -177,8 +178,9 @@ function extractTsFileDescription(root: SgNode): string | undefined {
     const kind = nodeKind(child)
     if (kind === 'hash_bang_line') continue
     if (kind === 'comment') {
-      const startLine = child.range().start.line + 1
-      const endLine = child.range().end.line + 1
+      const r = child.range()
+      const startLine = r.start.line + 1
+      const endLine = r.end.line + 1
       const text = child.text()
       const isLineComment = text.trimStart().startsWith('//')
       const last = headerBlocks[headerBlocks.length - 1]
@@ -216,21 +218,23 @@ function extractTsFileDescription(root: SgNode): string | undefined {
  */
 function extractComment(node: SgNode): string | undefined {
   let target: SgNode = node
+  let parent = target.parent()
 
-  if (nodeKind(target) === 'variable_declarator' && target.parent()) {
-    const declParent = target.parent()!
-    const declParentKind = nodeKind(declParent)
+  if (parent && nodeKind(target) === 'variable_declarator') {
+    const declParentKind = nodeKind(parent)
     if (declParentKind === 'lexical_declaration' || declParentKind === 'variable_declaration') {
-      target = declParent
+      target = parent
+      parent = target.parent()
     }
   }
 
-  if (target.parent() && nodeKind(target.parent()!) === 'ambient_declaration') {
-    target = target.parent()!
+  if (parent && nodeKind(parent) === 'ambient_declaration') {
+    target = parent
+    parent = target.parent()
   }
 
-  if (target.parent() && nodeKind(target.parent()!) === 'export_statement') {
-    target = target.parent()!
+  if (parent && nodeKind(parent) === 'export_statement') {
+    target = parent
   }
 
   let anchorStartLine = target.range().start.line
@@ -245,7 +249,8 @@ function extractComment(node: SgNode): string | undefined {
   }
 
   // A comment separated by a blank line is detached (e.g. a file-level header comment).
-  if (prev.range().end.line + 1 < anchorStartLine) {
+  const prevRange = prev.range()
+  if (prevRange.end.line + 1 < anchorStartLine) {
     return undefined
   }
 
@@ -255,14 +260,15 @@ function extractComment(node: SgNode): string | undefined {
   }
 
   const lines: string[] = [prevText]
-  let currentStartLine = prev.range().start.line
+  let currentStartLine = prevRange.start.line
   let cursor = prev.prev()
   while (cursor && nodeKind(cursor) === 'comment') {
     const cursorText = cursor.text()
     if (!cursorText.trimStart().startsWith('//')) break
-    if (cursor.range().end.line + 1 !== currentStartLine) break
+    const cursorRange = cursor.range()
+    if (cursorRange.end.line + 1 !== currentStartLine) break
     lines.unshift(cursorText)
-    currentStartLine = cursor.range().start.line
+    currentStartLine = cursorRange.start.line
     cursor = cursor.prev()
   }
 
@@ -359,7 +365,8 @@ function extractDeclarationText(
   name: string,
 ): string | undefined {
   const k = nodeKind(node)
-  const isAmbient = node.parent() !== null && nodeKind(node.parent()!) === 'ambient_declaration'
+  const parent = node.parent()
+  const isAmbient = parent !== null && nodeKind(parent) === 'ambient_declaration'
   const ambientPrefix = isAmbient ? 'declare ' : ''
 
   if (
@@ -448,10 +455,11 @@ function extractDeclarationText(
       (declParentKind === 'lexical_declaration' || declParentKind === 'variable_declaration')
         ? (declParent.children()[0]?.text().trim() ?? 'const')
         : 'const'
+    const declGrandParent = declParent?.parent()
     const isDeclAmbient =
-      declParent?.parent() !== null &&
-      declParent?.parent() !== undefined &&
-      nodeKind(declParent.parent()!) === 'ambient_declaration'
+      declGrandParent !== null &&
+      declGrandParent !== undefined &&
+      nodeKind(declGrandParent) === 'ambient_declaration'
     const prefix = `${isDeclAmbient ? 'declare ' : ''}${kw} `
 
     const nameNode = node.field('name')
@@ -1060,8 +1068,10 @@ function isBindingReassignedInScope(
   if (scopeNode === null) return true
 
   const declRange = declaratorNode.range()
-  const isSameNode = (n: SgNode): boolean =>
-    n.range().start.index === declRange.start.index && n.range().end.index === declRange.end.index
+  const isSameNode = (n: SgNode): boolean => {
+    const nr = n.range()
+    return nr.start.index === declRange.start.index && nr.end.index === declRange.end.index
+  }
 
   const walk = (current: SgNode): boolean => {
     if (isSameNode(current)) return false
@@ -1099,12 +1109,12 @@ function isBindingReassignedInScope(
 }
 
 /**
- * Returns the bound local identifier name if a call expression directly initializes a
+ * Computes the bound local identifier name when `callNode` directly initializes a
  * single-identifier `const`, or never-reassigned `let`/`var`, binding (excluding destructuring).
  * @param callNode - Call expression AST node.
  * @returns Binding name when proven never reassigned, or undefined.
  */
-function extractAssignedBindingName(callNode: SgNode): string | undefined {
+function computeAssignedBindingName(callNode: SgNode): string | undefined {
   let expr: SgNode = callNode
   let parent = expr.parent()
   while (
@@ -1117,10 +1127,12 @@ function extractAssignedBindingName(callNode: SgNode): string | undefined {
   if (!parent || nodeKind(parent) !== 'variable_declarator') return undefined
 
   const valueNode = parent.field('value')
+  if (!valueNode) return undefined
+  const valueRange = valueNode.range()
+  const exprRange = expr.range()
   if (
-    !valueNode ||
-    valueNode.range().start.index !== expr.range().start.index ||
-    valueNode.range().end.index !== expr.range().end.index
+    valueRange.start.index !== exprRange.start.index ||
+    valueRange.end.index !== exprRange.end.index
   ) {
     return undefined
   }
@@ -1151,18 +1163,32 @@ function extractAssignedBindingName(callNode: SgNode): string | undefined {
 }
 
 /**
- * Recursively collects all descendant nodes whose kind is in the given set.
- * @param node - The root node to traverse.
- * @param kinds - Set of node kind strings to collect.
- * @param results - Accumulator array that matching nodes are pushed into.
+ * Returns the bound local identifier name if a call expression directly initializes a
+ * single-identifier `const`, or never-reassigned `let`/`var`, binding (excluding destructuring).
+ * When `cache` is provided, results are memoized by `${start.index}:${end.index}` so
+ * scope reassignment analysis runs at most once per call expression.
+ * @param callNode - Call expression AST node.
+ * @param cache - Optional per-file memoization map keyed by node index range.
+ * @returns Binding name when proven never reassigned, or undefined.
  */
-function collectByKind(node: SgNode, kinds: Set<string>, results: SgNode[]): void {
-  if (kinds.has(nodeKind(node))) {
-    results.push(node)
+function extractAssignedBindingName(
+  callNode: SgNode,
+  cache?: Map<string, string | null>,
+): string | undefined {
+  let cacheKey: string | undefined
+  if (cache !== undefined) {
+    const r = callNode.range()
+    cacheKey = `${r.start.index}:${r.end.index}`
+    const cached = cache.get(cacheKey)
+    if (cached !== undefined) {
+      return cached ?? undefined
+    }
   }
-  for (const child of node.children()) {
-    collectByKind(child, kinds, results)
+  const result = computeAssignedBindingName(callNode)
+  if (cache !== undefined && cacheKey !== undefined) {
+    cache.set(cacheKey, result ?? null)
   }
+  return result
 }
 
 const FUNCTION_SCOPE_KINDS = new Set([
@@ -1317,17 +1343,12 @@ function normalizeTypeReference(reference: string): string {
  * @returns One range per parsed name.
  */
 function heritageExpressionRanges(clause: SgNode, count: number): SourceRange[] {
-  const toRange = (node: SgNode): SourceRange => ({
-    startLine: node.range().start.line + 1,
-    startColumn: node.range().start.column,
-    endLine: node.range().end.line + 1,
-    endColumn: node.range().end.column,
-  })
   const expressions = clause
     .children()
     .filter((child) => child.isNamed() && nodeKind(child) !== 'type_arguments')
-  if (expressions.length >= count) return expressions.slice(0, count).map(toRange)
-  return Array.from({ length: count }, () => toRange(clause))
+  if (expressions.length >= count) return expressions.slice(0, count).map(rangeOf)
+  const clauseRange = rangeOf(clause)
+  return Array.from({ length: count }, () => clauseRange)
 }
 
 /**
@@ -1396,15 +1417,15 @@ function rangeOf(node: SgNode): SourceRange {
   }
 }
 
+const TS_CALL_OR_NEW_KINDS: ReadonlySet<string> = new Set(['call_expression', 'new_expression'])
+
 /**
  * Tests whether a subtree contains a call or construction expression.
  * @param node - Subtree root.
  * @returns Whether a call-like expression is present.
  */
 function containsCallExpression(node: SgNode): boolean {
-  const calls: SgNode[] = []
-  collectByKind(node, new Set(['call_expression', 'new_expression']), calls)
-  return calls.length > 0
+  return hasDescendantOfKind(node, TS_CALL_OR_NEW_KINDS)
 }
 
 /**
@@ -1548,6 +1569,70 @@ export const TS_MEMBER_NODE_KINDS: ReadonlySet<string> = new Set([
   'property_definition',
 ])
 
+const TS_SYMBOL_TARGET_KINDS: ReadonlySet<string> = new Set([
+  'function_declaration',
+  'generator_function_declaration',
+  'function_signature',
+  'class_declaration',
+  'abstract_class_declaration',
+  'type_alias_declaration',
+  'interface_declaration',
+  'enum_declaration',
+  'lexical_declaration',
+  'variable_declaration',
+  'export_statement',
+  'assignment_expression',
+  'pair',
+  'arrow_function',
+  'function_expression',
+  ...TS_MEMBER_NODE_KINDS,
+])
+
+const TS_CLASS_DECL_KINDS: ReadonlySet<string> = new Set([
+  'class_declaration',
+  'abstract_class_declaration',
+])
+
+const TS_TYPE_DECL_KINDS: ReadonlySet<string> = new Set([
+  'class_declaration',
+  'abstract_class_declaration',
+  'interface_declaration',
+])
+
+const TS_PARAMETER_KINDS: ReadonlySet<string> = new Set([
+  'required_parameter',
+  'optional_parameter',
+])
+
+const TS_RETURN_TYPE_CALLABLE_KINDS: ReadonlySet<string> = new Set([
+  'function_declaration',
+  'generator_function_declaration',
+  'function_signature',
+  'method_definition',
+  'method_signature',
+  'abstract_method_signature',
+  'arrow_function',
+  'function_expression',
+])
+
+const TS_PROPERTY_TYPE_KINDS: ReadonlySet<string> = new Set([
+  'property_signature',
+  'field_definition',
+  'public_field_definition',
+])
+
+const TS_INDEXED_KINDS: ReadonlySet<string> = new Set([
+  ...TS_SYMBOL_TARGET_KINDS,
+  ...TS_CALL_OR_NEW_KINDS,
+  ...TS_CLASS_DECL_KINDS,
+  ...TS_TYPE_DECL_KINDS,
+  ...TS_PARAMETER_KINDS,
+  ...TS_RETURN_TYPE_CALLABLE_KINDS,
+  ...TS_PROPERTY_TYPE_KINDS,
+  'variable_declarator',
+  'type_alias_declaration',
+])
+
 /**
  * Direct member evidence associated with its declaring type owner.
  */
@@ -1566,7 +1651,8 @@ export interface TsDirectMemberEvidence {
  */
 export function typeScriptMemberSemantics(node: SgNode, name: string): MemberSemantics {
   if (name === 'constructor') return { kind: MemberKind.Constructor }
-  if (nodeKind(node) === 'method_signature' || nodeKind(node) === 'abstract_method_signature') {
+  const k = nodeKind(node)
+  if (k === 'method_signature' || k === 'abstract_method_signature') {
     return { kind: MemberKind.Signature }
   }
   // Modifier keywords are parser tokens that precede the member name. A member merely named
@@ -1584,7 +1670,6 @@ export function typeScriptMemberSemantics(node: SgNode, name: string): MemberSem
   if (leadingTokens.has('set')) {
     return { kind: MemberKind.Property, dispatch, accessor: MemberAccessor.Set }
   }
-  const k = nodeKind(node)
   if (
     k === 'property_signature' ||
     k === 'field_definition' ||
@@ -1592,13 +1677,7 @@ export function typeScriptMemberSemantics(node: SgNode, name: string): MemberSem
     k === 'property_definition'
   ) {
     const valueNode = node.field('value')
-    if (
-      valueNode &&
-      (nodeKind(valueNode) === 'arrow_function' ||
-        nodeKind(valueNode) === 'function' ||
-        nodeKind(valueNode) === 'function_expression' ||
-        nodeKind(valueNode) === 'generator_function')
-    ) {
+    if (valueNode && TS_CALLABLE_VALUE_KINDS.has(nodeKind(valueNode))) {
       return { kind: MemberKind.Method, dispatch }
     }
     return { kind: MemberKind.Property, dispatch }
@@ -1642,8 +1721,9 @@ export function collectTsDirectMemberEvidence(
     const name = nameNode ? nameNode.text().trim() : getName(child)
     if (!name) continue
 
-    const line = child.range().start.line + 1
-    const column = child.range().start.column
+    const start = child.range().start
+    const line = start.line + 1
+    const column = start.column
 
     let symbol = declIndex.find(SymbolKind.Method, name, line, column)
     if (!symbol) {
@@ -1977,6 +2057,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       })
     }
     const root = sgRoot.root()
+    const astIndex = buildAstKindIndex(root, TS_INDEXED_KINDS)
     const fileDescription = extractTsFileDescription(root)
     const symbols: SymbolNode[] = []
     const returnPrincipalFacts: ReturnPrincipalReferenceFact[] = []
@@ -1995,27 +2076,29 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       comment: string | undefined,
     ): SymbolNode | undefined => {
       if (!selectionNode) return undefined
-      const line = node.range().start.line + 1
-      const col = node.range().start.column
+      const nr = node.range()
+      const line = nr.start.line + 1
+      const col = nr.start.column
       const key = `${kind}:${name}:${line}:${col}`
       if (seenSymbol.has(key)) return undefined
       const declarationText = extractDeclarationText(node, kind, content, name)
       const returnContract = extractReturnContract(node, comment, filePath)
       const throwsContract = extractThrowsContract(node, comment, filePath)
+      const sr = selectionNode.range()
       try {
         const symbol = createSymbolNode({
           name,
           kind,
           filePath,
           line,
-          column: node.range().start.column,
-          endLine: node.range().end.line + 1,
-          endColumn: node.range().end.column,
+          column: col,
+          endLine: nr.end.line + 1,
+          endColumn: nr.end.column,
           selectionRange: {
-            startLine: selectionNode.range().start.line + 1,
-            startColumn: selectionNode.range().start.column,
-            endLine: selectionNode.range().end.line + 1,
-            endColumn: selectionNode.range().end.column,
+            startLine: sr.start.line + 1,
+            startColumn: sr.start.column,
+            endLine: sr.end.line + 1,
+            endColumn: sr.end.column,
           },
           comment,
           ...(declarationText !== undefined ? { declarationText } : {}),
@@ -2053,26 +2136,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const allNodes: SgNode[] = []
-    const targetKinds = new Set([
-      'function_declaration',
-      'generator_function_declaration',
-      'function_signature',
-      'class_declaration',
-      'abstract_class_declaration',
-      'type_alias_declaration',
-      'interface_declaration',
-      'enum_declaration',
-      'lexical_declaration',
-      'variable_declaration',
-      'export_statement',
-      'assignment_expression',
-      'pair',
-      'arrow_function',
-      'function_expression',
-      ...TS_MEMBER_NODE_KINDS,
-    ])
-    collectByKind(root, targetKinds, allNodes)
+    const allNodes = astIndex.getMany(TS_SYMBOL_TARGET_KINDS)
 
     for (const node of allNodes) {
       switch (nodeKind(node)) {
@@ -2248,17 +2312,26 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
     )
     const lexicalIndex = createTsLexicalBindingIndex(observer)
 
-    const imports = this.extractImportedNamesFromData(content, root)
-    const bindingFacts = this.extractBindingFactsFromData(filePath, content, symbols, imports, root)
+    const assignedBindingCache = new Map<string, string | null>()
+    const imports = this.extractImportedNamesFromData(content, root, astIndex)
+    const bindingFacts = this.extractBindingFactsFromData(
+      filePath,
+      content,
+      symbols,
+      imports,
+      astIndex,
+      assignedBindingCache,
+    )
     const callFacts = this.extractCallFactsFromData(
       filePath,
       symbols,
-      root,
+      astIndex,
       callableIndex,
       lexicalIndex,
+      assignedBindingCache,
     )
 
-    const declarations = this.collectTypeDeclarations(root, symbols, declarationIndex, observer)
+    const declarations = this.collectTypeDeclarations(astIndex, symbols, declarationIndex, observer)
 
     for (const child of root.children()) {
       if (nodeKind(child) !== 'export_statement') continue
@@ -2330,6 +2403,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       }
     }
 
+    const symbolsWithParents = withEnclosingTypeParents(symbols)
     const referenceFacts = this.buildReferenceFacts(
       context.workspaceName,
       filePath,
@@ -2340,6 +2414,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       reExports,
       declarations,
       signatureSymbolIds,
+      symbolsWithParents,
     )
 
     return {
@@ -2351,7 +2426,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
             ? 'tsx'
             : 'javascript',
       ...(fileDescription !== undefined ? { fileDescription } : {}),
-      symbols: withEnclosingTypeParents(symbols),
+      symbols: symbolsWithParents,
       imports,
       bindingFacts,
       callFacts,
@@ -2378,6 +2453,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
    * @param _reExports - Re-exports are linked later from parser state, not stored unresolved.
    * @param typeDeclarations - Syntax-proven local type owners and base clauses.
    * @param signatureSymbolIds - Symbol IDs that represent signatures rather than definitions.
+   * @param symbolsWithParents - Precomputed `withEnclosingTypeParents(symbols)` result.
    * @returns Additive reference facts.
    */
   private buildReferenceFacts(
@@ -2390,12 +2466,11 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
     _reExports: readonly TsReExportInfo[],
     typeDeclarations: readonly TsTypeDeclarationInfo[],
     signatureSymbolIds: ReadonlySet<string> = new Set(),
+    symbolsWithParents: readonly SymbolNode[] = withEnclosingTypeParents(symbols),
   ): ReferenceFacts {
     const ownerByMemberId = new Map<string, string>()
     const semanticsByMemberId = new Map<string, MemberSemantics>()
-    const typeDeclarationsById = new Map<string, TsTypeDeclarationInfo>()
     for (const declaration of typeDeclarations) {
-      typeDeclarationsById.set(declaration.symbolId, declaration)
       for (const methodId of declaration.memberSymbolIds) {
         ownerByMemberId.set(methodId, declaration.symbolId)
       }
@@ -2403,10 +2478,42 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         semanticsByMemberId.set(methodId, semantics)
       }
     }
+    const implementedMethodKeys = new Set<string>()
+    for (const declaration of typeDeclarations) {
+      const memberIdSet = new Set(declaration.memberSymbolIds)
+      for (const [memberName, memberIds] of Object.entries(declaration.memberIdsByName)) {
+        for (const id of memberIds) {
+          if (
+            memberIdSet.has(id) &&
+            !signatureSymbolIds.has(id) &&
+            semanticsByMemberId.get(id)?.kind === MemberKind.Method
+          ) {
+            implementedMethodKeys.add(`${declaration.symbolId}\u0000${memberName}`)
+            break
+          }
+        }
+      }
+    }
     const lexicalParentById = new Map(
-      withEnclosingTypeParents(symbols).map((symbol) => [symbol.id, symbol.parentId]),
+      symbolsWithParents.map((symbol) => [symbol.id, symbol.parentId]),
     )
-    const symbolKindById = new Map(symbols.map((symbol) => [symbol.id, symbol.kind]))
+    const symbolKindById = new Map<string, SymbolKind>()
+    const functionCountByName = new Map<string, number>()
+    const topLevelSymbolsByName = new Map<string, SymbolNode[]>()
+    for (const symbol of symbols) {
+      symbolKindById.set(symbol.id, symbol.kind)
+      if (symbol.kind === SymbolKind.Function && symbol.name !== '<anonymous>') {
+        functionCountByName.set(symbol.name, (functionCountByName.get(symbol.name) ?? 0) + 1)
+      }
+      if (!ownerByMemberId.has(symbol.id)) {
+        const list = topLevelSymbolsByName.get(symbol.name)
+        if (list !== undefined) {
+          list.push(symbol)
+        } else {
+          topLevelSymbolsByName.set(symbol.name, [symbol])
+        }
+      }
+    }
     const descriptors = symbols.map((symbol) => {
       if (symbol.name === '<anonymous>') {
         return createPhysicalOnlyDeclarationDescriptor({
@@ -2438,13 +2545,8 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         let sem = semanticsByMemberId.get(symbol.id) ?? this.memberSemantics(symbol)
 
         // Check if this owner has an implementation for this method name
-        const ownerDecl = ownerId !== undefined ? typeDeclarationsById.get(ownerId) : undefined
-        const hasImplementation = ownerDecl?.memberSymbolIds.some(
-          (id) =>
-            ownerDecl.memberIdsByName[symbol.name]?.includes(id) &&
-            !signatureSymbolIds.has(id) &&
-            semanticsByMemberId.get(id)?.kind === MemberKind.Method,
-        )
+        const hasImplementation =
+          ownerId !== undefined && implementedMethodKeys.has(`${ownerId}\u0000${symbol.name}`)
 
         // Normalize overload member semantics if there's an implementation in the class
         if (hasImplementation && sem?.kind === MemberKind.Signature) {
@@ -2472,11 +2574,10 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         const occurrenceForm = isSignature
           ? DeclarationOccurrenceForm.Signature
           : DeclarationOccurrenceForm.Definition
-        const sameName = symbols.filter(
-          (s) =>
-            s.kind === SymbolKind.Function && s.name === symbol.name && s.name !== '<anonymous>',
-        )
-        const groupKey = sameName.length > 1 ? `function:${filePath}:${symbol.name}` : undefined
+        const groupKey =
+          (functionCountByName.get(symbol.name) ?? 0) > 1
+            ? `function:${filePath}:${symbol.name}`
+            : undefined
 
         return createAdapterDeclarationDescriptor({
           symbol,
@@ -2557,16 +2658,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       ...exportBindings,
     ]
     const publicBindings = routes.flatMap((route) =>
-      symbols
-        .filter((symbol) => !ownerByMemberId.has(symbol.id) && symbol.name === route.localName)
-        .map((symbol) =>
-          createPublicBinding({
-            surface: filePath,
-            exportedName: route.exportedName,
-            space: this.symbolSpace(symbol.kind),
-            targetId: logicalFacts.logicalBySymbolId.get(symbol.id)?.id,
-          }),
-        ),
+      (topLevelSymbolsByName.get(route.localName) ?? []).map((symbol) =>
+        createPublicBinding({
+          surface: filePath,
+          exportedName: route.exportedName,
+          space: this.symbolSpace(symbol.kind),
+          targetId: logicalFacts.logicalBySymbolId.get(symbol.id)?.id,
+        }),
+      ),
     )
     const localBindings = imports
       .filter((item) => item.localName.length > 0)
@@ -3387,13 +3486,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
     const fieldName = nameNode.text().trim()
     if (!fieldName) return
 
-    if (
-      valueNode &&
-      (nodeKind(valueNode) === 'arrow_function' ||
-        nodeKind(valueNode) === 'function' ||
-        nodeKind(valueNode) === 'function_expression' ||
-        nodeKind(valueNode) === 'generator_function')
-    ) {
+    if (valueNode && TS_CALLABLE_VALUE_KINDS.has(nodeKind(valueNode))) {
       addSymbol(fieldName, SymbolKind.Method, node, nameNode, extractComment(node))
     } else {
       addSymbol(fieldName, SymbolKind.Property, node, nameNode, extractComment(node))
@@ -3404,9 +3497,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
    * Extracts imported names from TS AST.
    * @param content - TS content.
    * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @returns Array of import declarations.
    */
-  private extractImportedNamesFromData(content: string, root: SgNode): ImportDeclaration[] {
+  private extractImportedNamesFromData(
+    content: string,
+    root: SgNode,
+    astIndex: AstKindIndex,
+  ): ImportDeclaration[] {
     const results: ImportDeclaration[] = []
     const seen = new Set<string>()
 
@@ -3490,8 +3588,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const callNodes: SgNode[] = []
-    collectByKind(root, new Set(['call_expression']), callNodes)
+    const callNodes = astIndex.get('call_expression')
     for (const callNode of callNodes) {
       const fn = callNode.field('function')
       if (!fn) continue
@@ -3533,7 +3630,8 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
    * @param content - TS content.
    * @param symbols - SymbolNode array.
    * @param imports - ImportDeclaration array.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
+   * @param assignedBindingCache - Per-file memoization map for call-assigned binding names.
    * @returns Array of binding facts.
    */
   private extractBindingFactsFromData(
@@ -3541,7 +3639,8 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
     content: string,
     symbols: SymbolNode[],
     imports: ImportDeclaration[],
-    root: SgNode,
+    astIndex: AstKindIndex,
+    assignedBindingCache: Map<string, string | null>,
   ): BindingFact[] {
     const facts: BindingFact[] = []
     const seen = new Set<string>()
@@ -3594,13 +3693,13 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       )
     }
 
-    this.extractClassReceiverFacts(filePath, root, addFact)
-    this.extractTypedParameterFacts(filePath, root, addFact)
-    this.extractReturnTypeFacts(filePath, root, addFact)
-    this.extractPropertyTypeFacts(filePath, root, addFact)
-    this.extractConstructionAliasFacts(filePath, root, addFact)
-    this.extractCallInitializedBindingFacts(filePath, root, addFact)
-    this.extractTypeAliasRhsFacts(filePath, root, addFact)
+    this.extractClassReceiverFacts(filePath, astIndex, addFact)
+    this.extractTypedParameterFacts(filePath, astIndex, addFact)
+    this.extractReturnTypeFacts(filePath, astIndex, addFact)
+    this.extractPropertyTypeFacts(filePath, astIndex, addFact)
+    this.extractConstructionAliasFacts(filePath, astIndex, addFact)
+    this.extractCallInitializedBindingFacts(filePath, astIndex, addFact, assignedBindingCache)
+    this.extractTypeAliasRhsFacts(filePath, astIndex, addFact)
 
     return facts
   }
@@ -3609,17 +3708,19 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
    * Extracts call facts from TS AST.
    * @param filePath - Path of the file.
    * @param symbols - SymbolNode array.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param callableIndex - Optional callable containment index.
    * @param lexicalIndex - Optional lexical binding index.
+   * @param assignedBindingCache - Optional per-file memoization map for call-assigned binding names.
    * @returns Array of call facts.
    */
   private extractCallFactsFromData(
     filePath: string,
     symbols: SymbolNode[],
-    root: SgNode,
+    astIndex: AstKindIndex,
     callableIndex?: CallableContainmentIndex,
     lexicalIndex?: TsLexicalBindingIndex,
+    assignedBindingCache?: Map<string, string | null>,
   ): CallFact[] {
     const facts: CallFact[] = []
     const seen = new Set<string>()
@@ -3634,8 +3735,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         .map((s) => s.name),
     )
 
-    const callNodes: SgNode[] = []
-    collectByKind(root, new Set(['call_expression', 'new_expression']), callNodes)
+    const callNodes = astIndex.getMany(TS_CALL_OR_NEW_KINDS)
 
     for (const node of callNodes) {
       const k = nodeKind(node)
@@ -3692,15 +3792,17 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         const fnKind = nodeKind(fn)
 
         // Skip dynamic imports and literal require calls — handled as import declarations
-        if (fnKind === 'import' || fn.text().trim() === 'import') continue
-        if (fnKind === 'identifier' && fn.text().trim() === 'require') continue
+        if (fnKind === 'import') continue
+        const fnText = fn.text().trim()
+        if (fnText === 'import') continue
+        if (fnKind === 'identifier' && fnText === 'require') continue
 
         let name: string | undefined
         let receiverName: string | undefined
         let form: CallForm
 
         if (fnKind === 'identifier') {
-          name = fn.text().trim()
+          name = fnText
           if (isShadowedByEnclosingScope(node, name, lexicals)) continue
           form = CallForm.Free
         } else if (fnKind === 'member_expression') {
@@ -3718,11 +3820,11 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
           }
           const isStatic = receiverName !== undefined && staticReceiverNames.has(receiverName)
           form = isStatic ? CallForm.Static : CallForm.Member
-        } else if (fnKind === 'super' || fn.text().trim() === 'super') {
+        } else if (fnKind === 'super' || fnText === 'super') {
           name = 'super'
           form = CallForm.Free
         } else {
-          name = fn.field('property')?.text().trim() ?? fn.text().trim()
+          name = fn.field('property')?.text().trim() ?? fnText
           form = CallForm.Free
         }
 
@@ -3732,7 +3834,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
         seen.add(key)
         const unwrappedAtCallSite = isAwaitedCall(node)
         const isDirectThrowOperand = isDirectThrowOperandCall(node)
-        const assignedBindingName = extractAssignedBindingName(node)
+        const assignedBindingName = extractAssignedBindingName(node, assignedBindingCache)
         facts.push({
           filePath,
           scopeId: filePath,
@@ -3755,14 +3857,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts class receiver facts using AST traversal.
+   * Extracts class receiver facts using the pre-built AST kind index.
    * @param filePath - Path of the file.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param addFact - Callback to add fact.
    */
   private extractClassReceiverFacts(
     filePath: string,
-    root: SgNode,
+    astIndex: AstKindIndex,
     addFact: (
       name: string,
       sourceKind: BindingSourceKind,
@@ -3771,8 +3873,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       metadata?: Readonly<Record<string, unknown>>,
     ) => void,
   ): void {
-    const classNodes: SgNode[] = []
-    collectByKind(root, new Set(['class_declaration', 'abstract_class_declaration']), classNodes)
+    const classNodes = astIndex.getMany(TS_CLASS_DECL_KINDS)
     for (const node of classNodes) {
       const className = getName(node)
       if (!className) continue
@@ -3783,14 +3884,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts typed parameter facts using AST traversal.
+   * Extracts typed parameter facts using the pre-built AST kind index.
    * @param filePath - Path of the file.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param addFact - Callback to add fact.
    */
   private extractTypedParameterFacts(
     filePath: string,
-    root: SgNode,
+    astIndex: AstKindIndex,
     addFact: (
       name: string,
       sourceKind: BindingSourceKind,
@@ -3799,8 +3900,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       metadata?: Readonly<Record<string, unknown>>,
     ) => void,
   ): void {
-    const paramNodes: SgNode[] = []
-    collectByKind(root, new Set(['required_parameter', 'optional_parameter']), paramNodes)
+    const paramNodes = astIndex.getMany(TS_PARAMETER_KINDS)
     for (const node of paramNodes) {
       const patternNode = node.field('pattern') ?? node.field('name')
       const name = patternNode?.text().trim()
@@ -3813,14 +3913,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts return type facts using AST traversal.
+   * Extracts return type facts using the pre-built AST kind index.
    * @param filePath - Path of the file.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param addFact - Callback to add fact.
    */
   private extractReturnTypeFacts(
     filePath: string,
-    root: SgNode,
+    astIndex: AstKindIndex,
     addFact: (
       name: string,
       sourceKind: BindingSourceKind,
@@ -3829,21 +3929,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       metadata?: Readonly<Record<string, unknown>>,
     ) => void,
   ): void {
-    const fnNodes: SgNode[] = []
-    collectByKind(
-      root,
-      new Set([
-        'function_declaration',
-        'generator_function_declaration',
-        'function_signature',
-        'method_definition',
-        'method_signature',
-        'abstract_method_signature',
-        'arrow_function',
-        'function_expression',
-      ]),
-      fnNodes,
-    )
+    const fnNodes = astIndex.getMany(TS_RETURN_TYPE_CALLABLE_KINDS)
     for (const node of fnNodes) {
       const returnTypeNode = node.field('return_type')
       if (!returnTypeNode) continue
@@ -3859,14 +3945,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts property type facts using AST traversal.
+   * Extracts property type facts using the pre-built AST kind index.
    * @param filePath - Path of the file.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param addFact - Callback to add fact.
    */
   private extractPropertyTypeFacts(
     filePath: string,
-    root: SgNode,
+    astIndex: AstKindIndex,
     addFact: (
       name: string,
       sourceKind: BindingSourceKind,
@@ -3875,12 +3961,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       metadata?: Readonly<Record<string, unknown>>,
     ) => void,
   ): void {
-    const propNodes: SgNode[] = []
-    collectByKind(
-      root,
-      new Set(['property_signature', 'field_definition', 'public_field_definition']),
-      propNodes,
-    )
+    const propNodes = astIndex.getMany(TS_PROPERTY_TYPE_KINDS)
     for (const node of propNodes) {
       const nameNode = node.field('name')
       const typeNode = node.field('type')
@@ -3893,14 +3974,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts construction alias facts using AST traversal.
+   * Extracts construction alias facts using the pre-built AST kind index.
    * @param filePath - Path of the file.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param addFact - Callback to add fact.
    */
   private extractConstructionAliasFacts(
     filePath: string,
-    root: SgNode,
+    astIndex: AstKindIndex,
     addFact: (
       name: string,
       sourceKind: BindingSourceKind,
@@ -3909,8 +3990,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       metadata?: Readonly<Record<string, unknown>>,
     ) => void,
   ): void {
-    const declNodes: SgNode[] = []
-    collectByKind(root, new Set(['variable_declarator']), declNodes)
+    const declNodes = astIndex.get('variable_declarator')
     for (const node of declNodes) {
       const nameNode = node.field('name')
       const valueNode = node.field('value')
@@ -3941,12 +4021,13 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
    * Extracts call-initialized binding facts for single-identifier `const` or never-reassigned
    * `let`/`var` bindings initialized by a call expression (excluding destructuring).
    * @param filePath - Path of the file.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param addFact - Callback to add fact.
+   * @param assignedBindingCache - Per-file memoization map for call-assigned binding names.
    */
   private extractCallInitializedBindingFacts(
     filePath: string,
-    root: SgNode,
+    astIndex: AstKindIndex,
     addFact: (
       name: string,
       sourceKind: BindingSourceKind,
@@ -3954,11 +4035,11 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       location: SourceLocation,
       metadata?: Readonly<Record<string, unknown>>,
     ) => void,
+    assignedBindingCache: Map<string, string | null>,
   ): void {
-    const callNodes: SgNode[] = []
-    collectByKind(root, new Set(['call_expression']), callNodes)
+    const callNodes = astIndex.get('call_expression')
     for (const callNode of callNodes) {
-      const bindingName = extractAssignedBindingName(callNode)
+      const bindingName = extractAssignedBindingName(callNode, assignedBindingCache)
       if (bindingName === undefined) continue
       addFact(
         bindingName,
@@ -3970,14 +4051,14 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts type alias RHS facts using AST traversal.
+   * Extracts type alias RHS facts using the pre-built AST kind index.
    * @param filePath - Path of the file.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param addFact - Callback to add fact.
    */
   private extractTypeAliasRhsFacts(
     filePath: string,
-    root: SgNode,
+    astIndex: AstKindIndex,
     addFact: (
       name: string,
       sourceKind: BindingSourceKind,
@@ -3986,8 +4067,7 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
       metadata?: Readonly<Record<string, unknown>>,
     ) => void,
   ): void {
-    const aliasNodes: SgNode[] = []
-    collectByKind(root, new Set(['type_alias_declaration']), aliasNodes)
+    const aliasNodes = astIndex.get('type_alias_declaration')
     for (const node of aliasNodes) {
       const name = getName(node)
       const valueNode = node.field('value')
@@ -4000,34 +4080,30 @@ export class TypeScriptLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Collects type declarations using AST traversal.
-   * @param root - SgNode root.
+   * Collects type declarations using the pre-built AST kind index.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param symbols - SymbolNode array.
    * @param declarationIndex - Optional declaration symbol index.
    * @param observer - Optional test observer recording structural work.
    * @returns Array of type declarations.
    */
   private collectTypeDeclarations(
-    root: SgNode,
+    astIndex: AstKindIndex,
     symbols: SymbolNode[],
     declarationIndex?: DeclarationSymbolIndex,
     observer?: StructuralWorkObserver,
   ): TsTypeDeclarationInfo[] {
     const declIndex = declarationIndex ?? createDeclarationSymbolIndex(symbols, observer)
     const declarations: TsTypeDeclarationInfo[] = []
-    const nodes: SgNode[] = []
-    collectByKind(
-      root,
-      new Set(['class_declaration', 'abstract_class_declaration', 'interface_declaration']),
-      nodes,
-    )
+    const nodes = astIndex.getMany(TS_TYPE_DECL_KINDS)
 
     for (const node of nodes) {
       const name = getName(node)
       if (!name) continue
 
-      const lineStart = node.range().start.line + 1
-      const colStart = node.range().start.column
+      const start = node.range().start
+      const lineStart = start.line + 1
+      const colStart = start.column
       const k = nodeKind(node)
       const expectedKind = k === 'interface_declaration' ? SymbolKind.Interface : SymbolKind.Class
       const ownerSymbol = declIndex.find(expectedKind, name, lineStart, colStart)

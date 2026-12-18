@@ -7,6 +7,7 @@ import {
   mkdirSync,
   writeFileSync,
 } from 'node:fs'
+import { availableParallelism, totalmem } from 'node:os'
 import { createInterface } from 'node:readline'
 import { GraphDerivationMismatchError } from '../../domain/errors/graph-derivation-mismatch-error.js'
 import { replacesWholeGraph } from '../../domain/services/replaces-whole-graph.js'
@@ -67,6 +68,7 @@ import { type ResolutionManifestSource } from '../ports/resolution-manifest-sour
 import { type RepositoryRootSource } from '../ports/repository-root-source.js'
 import { type WorkspaceAccessibilitySource } from '../ports/workspace-accessibility-source.js'
 import {
+  resolveDefaultPass1Concurrency,
   type Pass1ChunkAnalyzer,
   type Pass1ChunkFileInput,
   type Pass1DraftJsonlRecord,
@@ -544,7 +546,16 @@ export class IndexCodeGraph {
         options.workspaces,
         options.graphConfig,
       )
-      const sizeGate = createFileSizeGate(effectiveGraphConfig)
+      const fileStats = new Map<string, { readonly size: number; readonly mtimeMs: number }>()
+      const sizeGate = createFileSizeGate(effectiveGraphConfig, (absPath) => {
+        try {
+          const st = statSync(absPath)
+          fileStats.set(absPath, { size: st.size, mtimeMs: st.mtimeMs })
+          return st.size
+        } catch {
+          return null
+        }
+      })
       const fileSizes = new Map<string, number | null>()
       const sizeSkipped = new Map<string, SizeSkippedFile>()
       const sizeExempt = new Map<string, SizeExemptFile>()
@@ -1367,269 +1378,12 @@ export class IndexCodeGraph {
 
       progress(7, 'Analyzing files')
 
+      const workspaceByName = new Map(options.workspaces.map((ws) => [ws.name, ws]))
       let processed = 0
-      for (const [chunkIndex, chunk] of chunks.entries()) {
-        const chunkFiles: StagedFileMetadata[] = []
-        const chunkDocuments: StagedDocumentMetadata[] = []
-        const chunkSymbols: SymbolNode[] = []
-        const chunkAnalyses: StagedFileAnalysisEntry[] = []
-        let chunkHasReturnPrincipals = false
 
-        const ingestCodeFileDraft = (params: {
-          readonly prefixedPath: string
-          readonly relPath: string
-          readonly language: string
-          readonly wsName: string
-          readonly hash: string
-          readonly draft: FileAnalysisDraft
-          readonly adapter: LanguageAdapter
-          readonly elapsedMs: number
-        }): void => {
-          const {
-            prefixedPath,
-            relPath,
-            language,
-            wsName,
-            hash,
-            draft: finalDraft,
-            adapter,
-          } = params
-          fileHashes.set(prefixedPath, hash)
-          const wsEffective = effectiveGraphConfig.workspaces.get(wsName)
-          const pathBase = wsEffective?.pathBase ?? ''
-          const category = explainFileCategory(
-            buildPathSubject(pathBase, relPath),
-            pathBase,
-            [
-              {
-                level: 'project',
-                key: 'graph.ignorePaths',
-                patterns:
-                  wsEffective?.projectIgnorePaths ??
-                  options.graphConfig.ignorePaths ??
-                  DEFAULT_GRAPH_IGNORE_PATHS,
-              },
-              {
-                level: 'workspace',
-                key: 'graph.ignorePaths',
-                patterns: wsEffective?.workspaceIgnorePaths ?? [],
-              },
-            ],
-            [
-              {
-                level: 'project',
-                key: 'graph.testPaths',
-                patterns:
-                  wsEffective?.projectTestPaths ??
-                  options.graphConfig.testPaths ??
-                  DEFAULT_GRAPH_TEST_PATHS,
-              },
-              {
-                level: 'workspace',
-                key: 'graph.testPaths',
-                patterns: wsEffective?.workspaceTestPaths ?? [],
-              },
-            ],
-          ).category
-
-          session.registerFile({
-            filePath: prefixedPath,
-            projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
-            language,
-            contentHash: hash,
-            workspace: wsName,
-            category,
-          })
-
-          const registeredAnalysis = session.registerAnalysis({
-            filePath: prefixedPath,
-            analysis: finalDraft,
-          })
-          const capabilities = finalDraft.referenceFacts?.capabilities ?? adapter.capabilities?.()
-          const enabledCapabilities =
-            capabilities === undefined
-              ? []
-              : Object.entries(capabilities)
-                  .filter(([, enabled]) => enabled)
-                  .map(([capability]) => capability)
-                  .sort()
-          coverageByFilePath.set(prefixedPath, {
-            filePath: prefixedPath,
-            contentHash: hash,
-            status:
-              finalDraft.referenceFacts === undefined
-                ? IndexCoverageStatus.Partial
-                : IndexCoverageStatus.Indexed,
-            reason:
-              finalDraft.referenceFacts === undefined ? 'reference-facts-unavailable' : undefined,
-            capabilities: enabledCapabilities,
-          })
-
-          // Stage compact own-file analysis to disk (omitting fileDescription and already-unpacked
-          // referenceFacts tables except localBindings which adapters inspect during resolveImports).
-          const localBindings = registeredAnalysis.referenceFacts?.localBindings
-          if ((registeredAnalysis.returnPrincipalFacts?.length ?? 0) > 0) {
-            chunkHasReturnPrincipals = true
-          }
-          const stagedAnalysis: FileAnalysis = {
-            fileId: registeredAnalysis.fileId,
-            filePath: registeredAnalysis.filePath,
-            contentHash: registeredAnalysis.contentHash,
-            workspace: registeredAnalysis.workspace,
-            projectRelativePath: registeredAnalysis.projectRelativePath,
-            language: registeredAnalysis.language,
-            ...(registeredAnalysis.namespace !== undefined
-              ? { namespace: registeredAnalysis.namespace }
-              : {}),
-            ...(registeredAnalysis.namespaceSeparator !== undefined
-              ? { namespaceSeparator: registeredAnalysis.namespaceSeparator }
-              : {}),
-            symbols: session.findSymbolsByFile(prefixedPath),
-            imports: registeredAnalysis.imports,
-            bindingFacts: registeredAnalysis.bindingFacts,
-            callFacts: registeredAnalysis.callFacts,
-            ...(registeredAnalysis.returnPrincipalFacts !== undefined
-              ? { returnPrincipalFacts: registeredAnalysis.returnPrincipalFacts }
-              : {}),
-            ...(registeredAnalysis.throwFacts !== undefined
-              ? { throwFacts: registeredAnalysis.throwFacts }
-              : {}),
-            ...(registeredAnalysis.qualifiedReferenceFacts !== undefined
-              ? { qualifiedReferenceFacts: registeredAnalysis.qualifiedReferenceFacts }
-              : {}),
-            ...(registeredAnalysis.parserState !== undefined
-              ? { parserState: registeredAnalysis.parserState }
-              : {}),
-            ...(localBindings !== undefined &&
-            localBindings.length > 0 &&
-            registeredAnalysis.referenceFacts !== undefined
-              ? {
-                  referenceFacts: {
-                    declarations: [],
-                    logicalSymbols: [],
-                    publicBindings: [],
-                    localBindings,
-                    steps: [],
-                    hierarchy: [],
-                    capabilities: registeredAnalysis.referenceFacts.capabilities,
-                  },
-                }
-              : {}),
-          }
-          chunkAnalyses.push({ filePath: prefixedPath, analysis: stagedAnalysis })
-
-          chunkFiles.push({
-            path: prefixedPath,
-            projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
-            language,
-            contentHash: hash,
-            workspace: wsName,
-            category,
-            ...(finalDraft.fileDescription !== undefined
-              ? { description: finalDraft.fileDescription }
-              : {}),
-            ...(finalDraft.namespace !== undefined ? { namespace: finalDraft.namespace } : {}),
-            ...(finalDraft.namespaceSeparator !== undefined
-              ? { namespaceSeparator: finalDraft.namespaceSeparator }
-              : {}),
-          })
-          indexedResourceKinds.set(prefixedPath, IndexedResourceKind.File)
-          fileLanguages.set(prefixedPath, language)
-          fileCategories.set(prefixedPath, category)
-          const fileProjRel = projectRelativePaths.get(prefixedPath) ?? ''
-          const symbolsWithProjRel = finalDraft.symbols.map((sym) =>
-            sym.projectRelativePath === fileProjRel
-              ? sym
-              : { ...sym, projectRelativePath: fileProjRel },
-          )
-          chunkSymbols.push(...symbolsWithProjRel)
-          if (contentChangedPaths.has(prefixedPath)) {
-            filesIndexed++
-            const breakdown = wsBreakdowns.get(wsName)
-            if (breakdown) breakdown.filesIndexed++
-          }
-
-          if (params.elapsedMs > 500) {
-            Logger.debug(
-              `[IndexCodeGraph] File processing took ${Math.round(params.elapsedMs)}ms: ${prefixedPath} (${language})`,
-            )
-          }
-        }
-
-        const processNonCodeFile = (prefixedPath: string, absPath: string): void => {
-          processed++
-          emitEvent({
-            kind: 'file-activity',
-            filePath: prefixedPath,
-            sizeBytes: fileSizes.get(prefixedPath) ?? null,
-            index: processed,
-            total: totalToProcess,
-          })
-          if (processed % 50 === 0 || processed === 1) {
-            progress(
-              7 + Math.round((processed / Math.max(totalToProcess, 1)) * 43),
-              'Analyzing files',
-              `${String(processed)}/${String(totalToProcess)}`,
-            )
-          }
-          try {
-            const fileStart = performance.now()
-            const contentBuffer = readFileSync(absPath)
-            const decodedContent = decodeTextualContent(contentBuffer)
-            if (decodedContent === null) {
-              coverageByFilePath.set(prefixedPath, {
-                filePath: prefixedPath,
-                contentHash: fileHashes.get(prefixedPath),
-                status: IndexCoverageStatus.Unsupported,
-                reason: 'non-text-content',
-                capabilities: [],
-              })
-              return
-            }
-            const wsName = workspaceIdentityName(prefixedPath)
-            const hash = fileHashes.get(prefixedPath) ?? computeContentHash(decodedContent)
-            fileHashes.set(prefixedPath, hash)
-            chunkDocuments.push({
-              path: prefixedPath,
-              projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
-              contentHash: hash,
-              workspace: wsName,
-            })
-            indexedResourceKinds.set(prefixedPath, IndexedResourceKind.Document)
-            coverageByFilePath.set(prefixedPath, {
-              filePath: prefixedPath,
-              contentHash: hash,
-              status: IndexCoverageStatus.Unsupported,
-              reason: 'no-language-adapter',
-              capabilities: [],
-            })
-            if (contentChangedPaths.has(prefixedPath)) {
-              documentsIndexed++
-              const breakdown = wsBreakdowns.get(wsName)
-              if (breakdown) {
-                breakdown.filesIndexed++
-                breakdown.documentsIndexed++
-              }
-            }
-            const elapsed = performance.now() - fileStart
-            if (elapsed > 500) {
-              Logger.debug(
-                `[IndexCodeGraph] File processing took ${Math.round(elapsed)}ms: ${prefixedPath} (document)`,
-              )
-            }
-          } catch (err) {
-            errors.push({ filePath: prefixedPath, message: String(err) })
-            coverageByFilePath.set(prefixedPath, {
-              filePath: prefixedPath,
-              contentHash: fileHashes.get(prefixedPath),
-              status: IndexCoverageStatus.ParseFailed,
-              reason: 'analysis-failed',
-              capabilities: [],
-            })
-          }
-        }
-
-        // Check whether this chunk qualifies for out-of-process Pass 1 analysis
+      // Pre-plan Pass 1 chunks so qualifying out-of-process worker chunks can run in parallel
+      // while parent ingestion remains strictly ordered by chunkIndex (0, 1, 2, ...).
+      const plannedChunks = chunks.map((chunk, chunkIndex) => {
         const chunkCodeInputs: Pass1ChunkFileInput[] = []
         const chunkNonCodeEntries: Array<[string, string]> = []
         const chunkAdaptersByPath = new Map<string, LanguageAdapter>()
@@ -1643,7 +1397,7 @@ export class IndexCodeGraph {
             }
             const language = this.registry.getLanguageForFile(relPath) ?? 'unknown'
             const wsName = workspaceIdentityName(prefixedPath)
-            const ws = options.workspaces.find((w) => w.name === wsName)
+            const ws = workspaceByName.get(wsName)
             const wsRepoRoot =
               ws?.codeRoot !== undefined ? repoRootByCodeRoot.get(ws.codeRoot) : undefined
             const existingHash = fileHashes.get(prefixedPath)
@@ -1662,32 +1416,42 @@ export class IndexCodeGraph {
             })
           }
         }
-
         const useOutOfProcessWorker =
           this.pass1ChunkAnalyzer !== undefined &&
           this.pass1ChunkAnalyzer.canAnalyzeChunk(chunkCodeInputs)
+        const outputJsonlPath = join(
+          stageDir,
+          `pass1-drafts-${String(chunkIndex).padStart(5, '0')}.jsonl`,
+        )
+        return {
+          chunkIndex,
+          chunk,
+          chunkCodeInputs,
+          chunkNonCodeEntries,
+          chunkAdaptersByPath,
+          useOutOfProcessWorker,
+          outputJsonlPath,
+        }
+      })
 
-        if (useOutOfProcessWorker && this.pass1ChunkAnalyzer !== undefined) {
-          for (const [prefixedPath, absPath] of chunkNonCodeEntries) {
-            processNonCodeFile(prefixedPath, absPath)
-            if (processed % 50 === 0) {
-              await new Promise<void>((resolve) => globalThis.setImmediate(resolve))
-            }
-          }
-
-          const outputJsonlPath = join(
-            stageDir,
-            `pass1-drafts-${String(chunkIndex).padStart(5, '0')}.jsonl`,
-          )
-          const inputByPath = new Map(chunkCodeInputs.map((item) => [item.prefixedPath, item]))
-          let jsonlStream: ReturnType<typeof createReadStream> | undefined
-          let jsonlRl: ReturnType<typeof createInterface> | undefined
-          try {
-            await this.pass1ChunkAnalyzer.analyzeChunk({
-              chunkIndex,
+      const workerChunkPlans = plannedChunks.filter((plan) => plan.useOutOfProcessWorker)
+      if (workerChunkPlans.length > 0 && this.pass1ChunkAnalyzer !== undefined) {
+        const analyzer = this.pass1ChunkAnalyzer
+        const defaultConcurrency = resolveDefaultPass1Concurrency(
+          availableParallelism(),
+          totalmem(),
+        )
+        const pass1Concurrency =
+          options.pass1Concurrency !== undefined && Number.isFinite(options.pass1Concurrency)
+            ? Math.max(1, Math.floor(options.pass1Concurrency))
+            : defaultConcurrency
+        try {
+          await mapWithConcurrency(workerChunkPlans, pass1Concurrency, async (plan) => {
+            await analyzer.analyzeChunk({
+              chunkIndex: plan.chunkIndex,
               stageDir,
-              outputJsonlPath,
-              files: chunkCodeInputs,
+              outputJsonlPath: plan.outputJsonlPath,
+              files: plan.chunkCodeInputs,
               onFileProgress: (prefixedPath) => {
                 processed++
                 emitEvent({
@@ -1713,52 +1477,206 @@ export class IndexCodeGraph {
                 })
               },
             })
-
-            jsonlStream = createReadStream(outputJsonlPath, { encoding: 'utf-8' })
-            jsonlRl = createInterface({
-              input: jsonlStream,
-              crlfDelay: Infinity,
-            })
-            for await (const line of jsonlRl) {
-              if (line.length === 0) continue
-              const record = JSON.parse(line) as Pass1DraftJsonlRecord
-              if (!record.ok) {
-                errors.push({ filePath: record.prefixedPath, message: record.error })
-                coverageByFilePath.set(record.prefixedPath, {
-                  filePath: record.prefixedPath,
-                  contentHash: record.contentHash ?? fileHashes.get(record.prefixedPath),
-                  status: IndexCoverageStatus.ParseFailed,
-                  reason: 'analysis-failed',
-                  capabilities: [],
-                })
-                continue
-              }
-              const input = inputByPath.get(record.prefixedPath)
-              const adapter = chunkAdaptersByPath.get(record.prefixedPath)
-              if (input === undefined || adapter === undefined) continue
-              ingestCodeFileDraft({
-                prefixedPath: record.prefixedPath,
-                relPath: input.relPath,
-                language: input.language,
-                wsName: input.workspaceName,
-                hash: record.contentHash,
-                draft: record.draft,
-                adapter,
-                elapsedMs: record.elapsedMs,
-              })
-            }
-          } finally {
-            jsonlRl?.close()
-            if (jsonlStream !== undefined && !jsonlStream.closed) {
-              jsonlStream.destroy()
-              await new Promise<void>((resolve) => {
-                jsonlStream?.once('close', () => resolve())
-              })
-            }
-            rmSync(outputJsonlPath, { force: true })
+          })
+        } catch (error) {
+          for (const plan of workerChunkPlans) {
+            rmSync(plan.outputJsonlPath, { force: true })
           }
-        } else {
-          for (const [prefixedPath, absPath] of chunk) {
+          throw error
+        }
+      }
+
+      try {
+        for (const plan of plannedChunks) {
+          const { chunkIndex, chunk } = plan
+          const chunkFiles: StagedFileMetadata[] = []
+          const chunkDocuments: StagedDocumentMetadata[] = []
+          const chunkSymbols: SymbolNode[] = []
+          const chunkAnalyses: StagedFileAnalysisEntry[] = []
+          let chunkHasReturnPrincipals = false
+
+          const ingestCodeFileDraft = (params: {
+            readonly prefixedPath: string
+            readonly relPath: string
+            readonly language: string
+            readonly wsName: string
+            readonly hash: string
+            readonly draft: FileAnalysisDraft
+            readonly adapter: LanguageAdapter
+            readonly elapsedMs: number
+          }): void => {
+            const {
+              prefixedPath,
+              relPath,
+              language,
+              wsName,
+              hash,
+              draft: finalDraft,
+              adapter,
+            } = params
+            fileHashes.set(prefixedPath, hash)
+            const wsEffective = effectiveGraphConfig.workspaces.get(wsName)
+            const pathBase = wsEffective?.pathBase ?? ''
+            const category = explainFileCategory(
+              buildPathSubject(pathBase, relPath),
+              pathBase,
+              [
+                {
+                  level: 'project',
+                  key: 'graph.ignorePaths',
+                  patterns:
+                    wsEffective?.projectIgnorePaths ??
+                    options.graphConfig.ignorePaths ??
+                    DEFAULT_GRAPH_IGNORE_PATHS,
+                },
+                {
+                  level: 'workspace',
+                  key: 'graph.ignorePaths',
+                  patterns: wsEffective?.workspaceIgnorePaths ?? [],
+                },
+              ],
+              [
+                {
+                  level: 'project',
+                  key: 'graph.testPaths',
+                  patterns:
+                    wsEffective?.projectTestPaths ??
+                    options.graphConfig.testPaths ??
+                    DEFAULT_GRAPH_TEST_PATHS,
+                },
+                {
+                  level: 'workspace',
+                  key: 'graph.testPaths',
+                  patterns: wsEffective?.workspaceTestPaths ?? [],
+                },
+              ],
+            ).category
+
+            session.registerFile({
+              filePath: prefixedPath,
+              projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
+              language,
+              contentHash: hash,
+              workspace: wsName,
+              category,
+            })
+
+            const registeredAnalysis = session.registerAnalysis({
+              filePath: prefixedPath,
+              analysis: finalDraft,
+            })
+            const capabilities = finalDraft.referenceFacts?.capabilities ?? adapter.capabilities?.()
+            const enabledCapabilities =
+              capabilities === undefined
+                ? []
+                : Object.entries(capabilities)
+                    .filter(([, enabled]) => enabled)
+                    .map(([capability]) => capability)
+                    .sort()
+            coverageByFilePath.set(prefixedPath, {
+              filePath: prefixedPath,
+              contentHash: hash,
+              status:
+                finalDraft.referenceFacts === undefined
+                  ? IndexCoverageStatus.Partial
+                  : IndexCoverageStatus.Indexed,
+              reason:
+                finalDraft.referenceFacts === undefined ? 'reference-facts-unavailable' : undefined,
+              capabilities: enabledCapabilities,
+            })
+
+            // Stage compact own-file analysis to disk (omitting fileDescription and already-unpacked
+            // referenceFacts tables except localBindings which adapters inspect during resolveImports).
+            const localBindings = registeredAnalysis.referenceFacts?.localBindings
+            if ((registeredAnalysis.returnPrincipalFacts?.length ?? 0) > 0) {
+              chunkHasReturnPrincipals = true
+            }
+            const stagedAnalysis: FileAnalysis = {
+              fileId: registeredAnalysis.fileId,
+              filePath: registeredAnalysis.filePath,
+              contentHash: registeredAnalysis.contentHash,
+              workspace: registeredAnalysis.workspace,
+              projectRelativePath: registeredAnalysis.projectRelativePath,
+              language: registeredAnalysis.language,
+              ...(registeredAnalysis.namespace !== undefined
+                ? { namespace: registeredAnalysis.namespace }
+                : {}),
+              ...(registeredAnalysis.namespaceSeparator !== undefined
+                ? { namespaceSeparator: registeredAnalysis.namespaceSeparator }
+                : {}),
+              symbols: session.findSymbolsByFile(prefixedPath),
+              imports: registeredAnalysis.imports,
+              bindingFacts: registeredAnalysis.bindingFacts,
+              callFacts: registeredAnalysis.callFacts,
+              ...(registeredAnalysis.returnPrincipalFacts !== undefined
+                ? { returnPrincipalFacts: registeredAnalysis.returnPrincipalFacts }
+                : {}),
+              ...(registeredAnalysis.throwFacts !== undefined
+                ? { throwFacts: registeredAnalysis.throwFacts }
+                : {}),
+              ...(registeredAnalysis.qualifiedReferenceFacts !== undefined
+                ? { qualifiedReferenceFacts: registeredAnalysis.qualifiedReferenceFacts }
+                : {}),
+              ...(registeredAnalysis.parserState !== undefined
+                ? { parserState: registeredAnalysis.parserState }
+                : {}),
+              ...(localBindings !== undefined &&
+              localBindings.length > 0 &&
+              registeredAnalysis.referenceFacts !== undefined
+                ? {
+                    referenceFacts: {
+                      declarations: [],
+                      logicalSymbols: [],
+                      publicBindings: [],
+                      localBindings,
+                      steps: [],
+                      hierarchy: [],
+                      capabilities: registeredAnalysis.referenceFacts.capabilities,
+                    },
+                  }
+                : {}),
+            }
+            chunkAnalyses.push({ filePath: prefixedPath, analysis: stagedAnalysis })
+
+            chunkFiles.push({
+              path: prefixedPath,
+              projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
+              language,
+              contentHash: hash,
+              workspace: wsName,
+              category,
+              ...(finalDraft.fileDescription !== undefined
+                ? { description: finalDraft.fileDescription }
+                : {}),
+              ...(finalDraft.namespace !== undefined ? { namespace: finalDraft.namespace } : {}),
+              ...(finalDraft.namespaceSeparator !== undefined
+                ? { namespaceSeparator: finalDraft.namespaceSeparator }
+                : {}),
+            })
+            indexedResourceKinds.set(prefixedPath, IndexedResourceKind.File)
+            fileLanguages.set(prefixedPath, language)
+            fileCategories.set(prefixedPath, category)
+            const fileProjRel = projectRelativePaths.get(prefixedPath) ?? ''
+            const symbolsWithProjRel = finalDraft.symbols.map((sym) =>
+              sym.projectRelativePath === fileProjRel
+                ? sym
+                : { ...sym, projectRelativePath: fileProjRel },
+            )
+            chunkSymbols.push(...symbolsWithProjRel)
+            if (contentChangedPaths.has(prefixedPath)) {
+              filesIndexed++
+              const breakdown = wsBreakdowns.get(wsName)
+              if (breakdown) breakdown.filesIndexed++
+            }
+
+            if (params.elapsedMs > 500) {
+              Logger.debug(
+                `[IndexCodeGraph] File processing took ${Math.round(params.elapsedMs)}ms: ${prefixedPath} (${language})`,
+              )
+            }
+          }
+
+          const processNonCodeFile = (prefixedPath: string, absPath: string): void => {
             processed++
             emitEvent({
               kind: 'file-activity',
@@ -1775,89 +1693,50 @@ export class IndexCodeGraph {
               )
             }
             try {
-              Logger.debug(`[IndexCodeGraph] Start processing file ${processed}: ${prefixedPath}`)
               const fileStart = performance.now()
               const contentBuffer = readFileSync(absPath)
               const decodedContent = decodeTextualContent(contentBuffer)
-              // Use the relative-to-codeRoot path for adapter matching (extension-based)
-              const relPath = relativeIdentityPath(prefixedPath)
-              const adapter = this.registry.getAdapterForFile(relPath)
-              if (!adapter) {
-                if (decodedContent === null) {
-                  coverageByFilePath.set(prefixedPath, {
-                    filePath: prefixedPath,
-                    contentHash: fileHashes.get(prefixedPath),
-                    status: IndexCoverageStatus.Unsupported,
-                    reason: 'non-text-content',
-                    capabilities: [],
-                  })
-                  const elapsed = performance.now() - fileStart
-                  if (elapsed > 500) {
-                    Logger.debug(
-                      `[IndexCodeGraph] File processing took ${Math.round(elapsed)}ms: ${prefixedPath} (skipped/binary)`,
-                    )
-                  }
-                  continue
-                }
-                const wsName = workspaceIdentityName(prefixedPath)
-                const hash = fileHashes.get(prefixedPath) ?? computeContentHash(decodedContent)
-                fileHashes.set(prefixedPath, hash)
-                chunkDocuments.push({
-                  path: prefixedPath,
-                  projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
-                  contentHash: hash,
-                  workspace: wsName,
-                })
-                indexedResourceKinds.set(prefixedPath, IndexedResourceKind.Document)
+              if (decodedContent === null) {
                 coverageByFilePath.set(prefixedPath, {
                   filePath: prefixedPath,
-                  contentHash: hash,
+                  contentHash: fileHashes.get(prefixedPath),
                   status: IndexCoverageStatus.Unsupported,
-                  reason: 'no-language-adapter',
+                  reason: 'non-text-content',
                   capabilities: [],
                 })
-                if (contentChangedPaths.has(prefixedPath)) {
-                  documentsIndexed++
-                  const breakdown = wsBreakdowns.get(wsName)
-                  if (breakdown) {
-                    breakdown.filesIndexed++
-                    breakdown.documentsIndexed++
-                  }
-                }
-                const elapsed = performance.now() - fileStart
-                if (elapsed > 500) {
-                  Logger.debug(
-                    `[IndexCodeGraph] File processing took ${Math.round(elapsed)}ms: ${prefixedPath} (document)`,
-                  )
-                }
-                continue
+                return
               }
-
-              const language = this.registry.getLanguageForFile(relPath) ?? 'unknown'
-              const content = contentBuffer.toString('utf-8')
-              const hash = fileHashes.get(prefixedPath) ?? computeContentHash(content)
               const wsName = workspaceIdentityName(prefixedPath)
-              const ws = options.workspaces.find((w) => w.name === wsName)
-              const wsRepoRoot =
-                ws?.codeRoot !== undefined ? repoRootByCodeRoot.get(ws.codeRoot) : undefined
-
-              const draft = adapter.analyzeFile(prefixedPath, content, {
-                session,
-                workspaceName: wsName,
-                ...(ws?.codeRoot !== undefined ? { codeRoot: ws.codeRoot } : {}),
-                ...(wsRepoRoot !== undefined ? { repoRoot: wsRepoRoot } : {}),
+              const hash = fileHashes.get(prefixedPath) ?? computeContentHash(decodedContent)
+              fileHashes.set(prefixedPath, hash)
+              chunkDocuments.push({
+                path: prefixedPath,
+                projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
+                contentHash: hash,
+                workspace: wsName,
               })
-
-              ingestCodeFileDraft({
-                prefixedPath,
-                relPath,
-                language,
-                wsName,
-                hash,
-                draft,
-                adapter,
-                elapsedMs: performance.now() - fileStart,
+              indexedResourceKinds.set(prefixedPath, IndexedResourceKind.Document)
+              coverageByFilePath.set(prefixedPath, {
+                filePath: prefixedPath,
+                contentHash: hash,
+                status: IndexCoverageStatus.Unsupported,
+                reason: 'no-language-adapter',
+                capabilities: [],
               })
+              if (contentChangedPaths.has(prefixedPath)) {
+                documentsIndexed++
+                const breakdown = wsBreakdowns.get(wsName)
+                if (breakdown) {
+                  breakdown.filesIndexed++
+                  breakdown.documentsIndexed++
+                }
+              }
+              const elapsed = performance.now() - fileStart
+              if (elapsed > 500) {
+                Logger.debug(
+                  `[IndexCodeGraph] File processing took ${Math.round(elapsed)}ms: ${prefixedPath} (document)`,
+                )
+              }
             } catch (err) {
               errors.push({ filePath: prefixedPath, message: String(err) })
               coverageByFilePath.set(prefixedPath, {
@@ -1867,42 +1746,217 @@ export class IndexCodeGraph {
                 reason: 'analysis-failed',
                 capabilities: [],
               })
+            }
+          }
+
+          if (plan.useOutOfProcessWorker) {
+            for (const [prefixedPath, absPath] of plan.chunkNonCodeEntries) {
+              processNonCodeFile(prefixedPath, absPath)
+              if (processed % 50 === 0) {
+                await new Promise<void>((resolve) => globalThis.setImmediate(resolve))
+              }
+            }
+
+            const inputByPath = new Map(
+              plan.chunkCodeInputs.map((item) => [item.prefixedPath, item]),
+            )
+            let jsonlStream: ReturnType<typeof createReadStream> | undefined
+            let jsonlRl: ReturnType<typeof createInterface> | undefined
+            try {
+              jsonlStream = createReadStream(plan.outputJsonlPath, { encoding: 'utf-8' })
+              jsonlRl = createInterface({
+                input: jsonlStream,
+                crlfDelay: Infinity,
+              })
+              for await (const line of jsonlRl) {
+                if (line.length === 0) continue
+                const record = JSON.parse(line) as Pass1DraftJsonlRecord
+                if (!record.ok) {
+                  errors.push({ filePath: record.prefixedPath, message: record.error })
+                  coverageByFilePath.set(record.prefixedPath, {
+                    filePath: record.prefixedPath,
+                    contentHash: record.contentHash ?? fileHashes.get(record.prefixedPath),
+                    status: IndexCoverageStatus.ParseFailed,
+                    reason: 'analysis-failed',
+                    capabilities: [],
+                  })
+                  continue
+                }
+                const input = inputByPath.get(record.prefixedPath)
+                const adapter = plan.chunkAdaptersByPath.get(record.prefixedPath)
+                if (input === undefined || adapter === undefined) continue
+                ingestCodeFileDraft({
+                  prefixedPath: record.prefixedPath,
+                  relPath: input.relPath,
+                  language: input.language,
+                  wsName: input.workspaceName,
+                  hash: record.contentHash,
+                  draft: record.draft,
+                  adapter,
+                  elapsedMs: record.elapsedMs,
+                })
+              }
             } finally {
-              const closeResult = closeParserResourceEpoch(session.parserResources, (failure) =>
-                emitEvent({
-                  kind: 'resource-disposal-failed',
-                  filePath: prefixedPath,
-                  message: failure.message,
-                }),
-              )
-              if (closeResult.registered > 0) {
-                await new Promise<void>((resolve) => globalThis.setImmediate(resolve))
-              } else if (processed % 50 === 0) {
-                Logger.debug(`[IndexCodeGraph] Yielding event loop at ${processed} files`)
-                await new Promise<void>((resolve) => globalThis.setImmediate(resolve))
-                Logger.debug(
-                  `[IndexCodeGraph] Resuming from event loop yield at ${processed} files`,
+              jsonlRl?.close()
+              if (jsonlStream !== undefined && !jsonlStream.closed) {
+                jsonlStream.destroy()
+                await new Promise<void>((resolve) => {
+                  jsonlStream?.once('close', () => resolve())
+                })
+              }
+              rmSync(plan.outputJsonlPath, { force: true })
+            }
+          } else {
+            for (const [prefixedPath, absPath] of chunk) {
+              processed++
+              emitEvent({
+                kind: 'file-activity',
+                filePath: prefixedPath,
+                sizeBytes: fileSizes.get(prefixedPath) ?? null,
+                index: processed,
+                total: totalToProcess,
+              })
+              if (processed % 50 === 0 || processed === 1) {
+                progress(
+                  7 + Math.round((processed / Math.max(totalToProcess, 1)) * 43),
+                  'Analyzing files',
+                  `${String(processed)}/${String(totalToProcess)}`,
                 )
+              }
+              try {
+                Logger.debug(`[IndexCodeGraph] Start processing file ${processed}: ${prefixedPath}`)
+                const fileStart = performance.now()
+                const contentBuffer = readFileSync(absPath)
+                // Check adapter first so code files are decoded once instead of twice
+                const relPath = relativeIdentityPath(prefixedPath)
+                const adapter = this.registry.getAdapterForFile(relPath)
+                if (!adapter) {
+                  const decodedContent = decodeTextualContent(contentBuffer)
+                  if (decodedContent === null) {
+                    coverageByFilePath.set(prefixedPath, {
+                      filePath: prefixedPath,
+                      contentHash: fileHashes.get(prefixedPath),
+                      status: IndexCoverageStatus.Unsupported,
+                      reason: 'non-text-content',
+                      capabilities: [],
+                    })
+                    const elapsed = performance.now() - fileStart
+                    if (elapsed > 500) {
+                      Logger.debug(
+                        `[IndexCodeGraph] File processing took ${Math.round(elapsed)}ms: ${prefixedPath} (skipped/binary)`,
+                      )
+                    }
+                    continue
+                  }
+                  const wsName = workspaceIdentityName(prefixedPath)
+                  const hash = fileHashes.get(prefixedPath) ?? computeContentHash(decodedContent)
+                  fileHashes.set(prefixedPath, hash)
+                  chunkDocuments.push({
+                    path: prefixedPath,
+                    projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
+                    contentHash: hash,
+                    workspace: wsName,
+                  })
+                  indexedResourceKinds.set(prefixedPath, IndexedResourceKind.Document)
+                  coverageByFilePath.set(prefixedPath, {
+                    filePath: prefixedPath,
+                    contentHash: hash,
+                    status: IndexCoverageStatus.Unsupported,
+                    reason: 'no-language-adapter',
+                    capabilities: [],
+                  })
+                  if (contentChangedPaths.has(prefixedPath)) {
+                    documentsIndexed++
+                    const breakdown = wsBreakdowns.get(wsName)
+                    if (breakdown) {
+                      breakdown.filesIndexed++
+                      breakdown.documentsIndexed++
+                    }
+                  }
+                  const elapsed = performance.now() - fileStart
+                  if (elapsed > 500) {
+                    Logger.debug(
+                      `[IndexCodeGraph] File processing took ${Math.round(elapsed)}ms: ${prefixedPath} (document)`,
+                    )
+                  }
+                  continue
+                }
+
+                const language = this.registry.getLanguageForFile(relPath) ?? 'unknown'
+                const content = contentBuffer.toString('utf-8')
+                const hash = fileHashes.get(prefixedPath) ?? computeContentHash(content)
+                const wsName = workspaceIdentityName(prefixedPath)
+                const ws = workspaceByName.get(wsName)
+                const wsRepoRoot =
+                  ws?.codeRoot !== undefined ? repoRootByCodeRoot.get(ws.codeRoot) : undefined
+
+                const draft = adapter.analyzeFile(prefixedPath, content, {
+                  session,
+                  workspaceName: wsName,
+                  ...(ws?.codeRoot !== undefined ? { codeRoot: ws.codeRoot } : {}),
+                  ...(wsRepoRoot !== undefined ? { repoRoot: wsRepoRoot } : {}),
+                })
+
+                ingestCodeFileDraft({
+                  prefixedPath,
+                  relPath,
+                  language,
+                  wsName,
+                  hash,
+                  draft,
+                  adapter,
+                  elapsedMs: performance.now() - fileStart,
+                })
+              } catch (err) {
+                errors.push({ filePath: prefixedPath, message: String(err) })
+                coverageByFilePath.set(prefixedPath, {
+                  filePath: prefixedPath,
+                  contentHash: fileHashes.get(prefixedPath),
+                  status: IndexCoverageStatus.ParseFailed,
+                  reason: 'analysis-failed',
+                  capabilities: [],
+                })
+              } finally {
+                const closeResult = closeParserResourceEpoch(session.parserResources, (failure) =>
+                  emitEvent({
+                    kind: 'resource-disposal-failed',
+                    filePath: prefixedPath,
+                    message: failure.message,
+                  }),
+                )
+                if (closeResult.registered > 0) {
+                  await new Promise<void>((resolve) => globalThis.setImmediate(resolve))
+                } else if (processed % 50 === 0) {
+                  Logger.debug(`[IndexCodeGraph] Yielding event loop at ${processed} files`)
+                  await new Promise<void>((resolve) => globalThis.setImmediate(resolve))
+                  Logger.debug(
+                    `[IndexCodeGraph] Resuming from event loop yield at ${processed} files`,
+                  )
+                }
               }
             }
           }
+          const metaStageFile = `pass1-meta-${String(chunkIndex).padStart(5, '0')}.json`
+          writeStageChunk(stageDir, metaStageFile, {
+            files: chunkFiles,
+            documents: chunkDocuments,
+            symbols: chunkSymbols,
+          })
+          pass1ChunkFiles.push(metaStageFile)
+          const analysisStageFile = `pass1-analysis-${String(chunkIndex).padStart(5, '0')}.json`
+          writeStageChunk(stageDir, analysisStageFile, { entries: chunkAnalyses })
+          pass1AnalysisChunkFiles.push({
+            filename: analysisStageFile,
+            hasReturnPrincipals: chunkHasReturnPrincipals,
+          })
+          stagedFileCount += chunkFiles.length
+          stagedFileCount += chunkDocuments.length
+          stagedSymbolCount += chunkSymbols.length
         }
-        const metaStageFile = `pass1-meta-${String(chunkIndex).padStart(5, '0')}.json`
-        writeStageChunk(stageDir, metaStageFile, {
-          files: chunkFiles,
-          documents: chunkDocuments,
-          symbols: chunkSymbols,
-        })
-        pass1ChunkFiles.push(metaStageFile)
-        const analysisStageFile = `pass1-analysis-${String(chunkIndex).padStart(5, '0')}.json`
-        writeStageChunk(stageDir, analysisStageFile, { entries: chunkAnalyses })
-        pass1AnalysisChunkFiles.push({
-          filename: analysisStageFile,
-          hasReturnPrincipals: chunkHasReturnPrincipals,
-        })
-        stagedFileCount += chunkFiles.length
-        stagedFileCount += chunkDocuments.length
-        stagedSymbolCount += chunkSymbols.length
+      } finally {
+        for (const plan of workerChunkPlans) {
+          rmSync(plan.outputJsonlPath, { force: true })
+        }
       }
       // Populate session with existing symbols from unchanged files not already hydrated
       const processedPaths = new Set(filesToProcess)
@@ -2030,7 +2084,7 @@ export class IndexCodeGraph {
             if (!adapter) continue
 
             const wsName = workspaceIdentityName(prefixedPath)
-            const ws = options.workspaces.find((w) => w.name === wsName)
+            const ws = workspaceByName.get(wsName)
             const wsRepoRoot =
               ws?.codeRoot !== undefined ? repoRootByCodeRoot.get(ws.codeRoot) : undefined
 
@@ -2238,7 +2292,7 @@ export class IndexCodeGraph {
             if (!adapter) continue
 
             const wsName = workspaceIdentityName(prefixedPath)
-            const ws = options.workspaces.find((w) => w.name === wsName)
+            const ws = workspaceByName.get(wsName)
             const wsRepoRoot =
               ws?.codeRoot !== undefined ? repoRootByCodeRoot.get(ws.codeRoot) : undefined
 
@@ -2673,7 +2727,7 @@ export class IndexCodeGraph {
         ) {
           continue
         }
-        const stat = statSync(absolutePath)
+        const stat = fileStats.get(absolutePath) ?? statSync(absolutePath)
         observations.push({
           workspace: workspaceIdentityName(resourceId),
           resourceKind,

@@ -495,3 +495,12 @@
 - **GIVEN** sibling files `helper.js` and `helper.d.ts` in the same workspace
 - **WHEN** the TypeScript language adapter analyzes both files
 - **THEN** each file retains its literal `filePath` as `surface` without merging declarations across files
+
+### Requirement: Single-pass AST traversal and linear extraction
+
+#### Scenario: TypeScriptLanguageAdapter analyzes a file in a single AST bucketing pass with identical facts
+
+- **GIVEN** a TypeScript source file with classes, methods, arrow callbacks, imports, call-initialized bindings, and contract annotations
+- **WHEN** `TypeScriptLanguageAdapter.analyzeFile` executes
+- **THEN** it indexes AST nodes by kind in a single DFS pass over `root` instead of repeated full-AST `collectByKind` passes
+- **AND** all extracted symbols, imports, binding facts, call facts, and reference facts match existing adapter behavior

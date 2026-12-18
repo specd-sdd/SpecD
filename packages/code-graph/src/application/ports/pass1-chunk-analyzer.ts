@@ -95,3 +95,28 @@ export abstract class Pass1ChunkAnalyzer {
    */
   abstract analyzeChunk(request: Pass1ChunkRequest): Promise<Pass1ChunkResult>
 }
+
+const TWO_GIB_BYTES = 2 * 1024 * 1024 * 1024
+const MAX_DEFAULT_PASS1_CONCURRENCY = 4
+
+/**
+ * Computes the default CPU- and RAM-aware concurrency limit for parallel Pass 1 chunk workers.
+ *
+ * Reserves one logical CPU for the parent/SQLite/OS, caps parallelism at 4 to avoid
+ * excessive aggregate native RSS, and bounds worker count by 1 worker per 2 GiB of host RAM.
+ *
+ * @param availableParallelism - Logical CPU count available to the process (e.g. `os.availableParallelism()`).
+ * @param totalMemBytes - Total host memory in bytes (e.g. `os.totalmem()`).
+ * @returns Worker concurrency clamped to `[1, 4]`.
+ */
+export function resolveDefaultPass1Concurrency(
+  availableParallelism: number,
+  totalMemBytes: number,
+): number {
+  const safeCpus = Number.isFinite(availableParallelism) ? Math.floor(availableParallelism) : 1
+  const safeMem =
+    Number.isFinite(totalMemBytes) && totalMemBytes > 0 ? totalMemBytes : TWO_GIB_BYTES
+  const cpuBound = Math.max(1, Math.min(MAX_DEFAULT_PASS1_CONCURRENCY, safeCpus - 1))
+  const ramBound = Math.max(1, Math.floor(safeMem / TWO_GIB_BYTES))
+  return Math.min(cpuBound, ramBound)
+}

@@ -92,6 +92,98 @@ import {
   type LogicalSymbol,
   type ParsedSymbolReference,
 } from '../../domain/value-objects/symbol-reference.js'
+import { buildAstKindIndex, type AstKindIndex } from './ast-index.js'
+
+const PYTHON_IMPORT_KINDS: ReadonlySet<string> = new Set([
+  'import_statement',
+  'import_from_statement',
+])
+
+const PYTHON_TYPED_PARAM_KINDS: ReadonlySet<string> = new Set([
+  'typed_parameter',
+  'typed_default_parameter',
+])
+
+const PYTHON_INDEXED_KINDS: ReadonlySet<string> = new Set([
+  'import_statement',
+  'import_from_statement',
+  'call',
+  'typed_parameter',
+  'typed_default_parameter',
+  'assignment',
+  'type',
+  'function_definition',
+  'type_alias_statement',
+  'class_definition',
+  'decorated_definition',
+])
+
+const PYTHON_UPPER_IDENT_PATTERN = /[A-Z][A-Za-z_]\w*/g
+const PYTHON_IDENT_PATTERN = /[A-Za-z_]\w*/g
+
+const PYTHON_ALIAS_EXCLUDED_TYPES: ReadonlySet<string> = new Set([
+  'Dict',
+  'List',
+  'Tuple',
+  'Set',
+  'FrozenSet',
+  'Sequence',
+  'Mapping',
+  'MutableMapping',
+  'Optional',
+  'Union',
+  'Callable',
+  'Final',
+  'Literal',
+  'Type',
+  'TypeAlias',
+])
+
+const PYTHON_EXCLUDED_CALL_NAMES: ReadonlySet<string> = new Set([
+  'def',
+  'class',
+  'if',
+  'for',
+  'while',
+  'return',
+  'getattr',
+  '__import__',
+])
+
+const PYTHON_EXCLUDED_DECORATOR_NAMES: ReadonlySet<string> = new Set([
+  'staticmethod',
+  'classmethod',
+  'property',
+  'setter',
+])
+
+const PYTHON_FIELD_EXCLUDED_TYPES: ReadonlySet<string> = new Set([
+  'int',
+  'str',
+  'float',
+  'bool',
+  'bytes',
+  'None',
+  'list',
+  'dict',
+  'set',
+  'tuple',
+  'Any',
+  'Optional',
+  'Union',
+  'List',
+  'Dict',
+  'Set',
+  'Tuple',
+  'Callable',
+  'Sequence',
+  'Iterable',
+  'Mapping',
+  'TypeVar',
+  'Generic',
+  'Final',
+  'ClassVar',
+])
 
 /**
  * Determines whether an import declaration is file-only/side-effect only.
@@ -370,8 +462,9 @@ function extractPythonFileDescription(root: SgNode): string | undefined {
   for (const child of root.children()) {
     const kind = nodeKind(child)
     if (kind === 'comment') {
-      const startLine = child.range().start.line + 1
-      const endLine = child.range().end.line + 1
+      const childRange = child.range()
+      const startLine = childRange.start.line + 1
+      const endLine = childRange.end.line + 1
       const text = child.text()
       if (isPythonMetaComment(text, startLine)) continue
       const prev = headerBlocks.at(-1)
@@ -415,13 +508,14 @@ function extractPrecedingHashComment(node: SgNode): string | undefined {
   let nextStartLine = anchor.range().start.line
   let current = anchor.prev()
   while (current !== null && nodeKind(current) === 'comment') {
-    const endLine = current.range().end.line
-    const startLine1Based = current.range().start.line + 1
+    const currentRange = current.range()
+    const endLine = currentRange.end.line
+    const startLine1Based = currentRange.start.line + 1
     if (endLine + 1 !== nextStartLine) break
     const text = current.text()
     if (isPythonMetaComment(text, startLine1Based)) break
     collected.push(text)
-    nextStartLine = current.range().start.line
+    nextStartLine = currentRange.start.line
     current = current.prev()
   }
   if (collected.length === 0) return undefined
@@ -1017,16 +1111,17 @@ function resolvePythonAssignedBindingName(
   scopeCache: Map<string, PythonScopeWriteSummary>,
 ): string | undefined {
   let exprNode: SgNode = callNode
-  while (exprNode.parent() !== null) {
-    const parentKind = nodeKind(exprNode.parent()!)
+  let assignment = exprNode.parent()
+  while (assignment !== null) {
+    const parentKind = nodeKind(assignment)
     if (parentKind === 'parenthesized_expression' || parentKind === 'await') {
-      exprNode = exprNode.parent()!
+      exprNode = assignment
+      assignment = exprNode.parent()
       continue
     }
     break
   }
 
-  const assignment = exprNode.parent()
   if (assignment === null || nodeKind(assignment) !== 'assignment') return undefined
   if (assignment.field('right')?.id() !== exprNode.id()) return undefined
 
@@ -1214,8 +1309,9 @@ export function collectPythonDirectMemberEvidence(
     if (k === 'function_definition' || k === 'async_function_definition') {
       const name = child.field('name')?.text().trim()
       if (!name) continue
-      const line = child.range().start.line + 1
-      const col = child.range().start.column
+      const childRange = child.range()
+      const line = childRange.start.line + 1
+      const col = childRange.start.column
       const symbol = symbols.find(SymbolKind.Method, name, line, col)
       if (!symbol) continue
       results.push({
@@ -1240,8 +1336,9 @@ export function collectPythonDirectMemberEvidence(
       if (defNode) {
         const name = defNode.field('name')?.text().trim()
         if (!name) continue
-        const line = defNode.range().start.line + 1
-        const col = defNode.range().start.column
+        const defRange = defNode.range()
+        const line = defRange.start.line + 1
+        const col = defRange.start.column
         const symbol = symbols.find(SymbolKind.Method, name, line, col)
         if (!symbol) continue
         results.push({
@@ -1257,8 +1354,9 @@ export function collectPythonDirectMemberEvidence(
         const left = firstChild.field('left')
         if (left && nodeKind(left) === 'identifier') {
           const name = left.text()
-          const line = child.range().start.line + 1
-          const col = child.range().start.column
+          const childRange = child.range()
+          const line = childRange.start.line + 1
+          const col = childRange.start.column
           const symbol = symbols.find(SymbolKind.Property, name, line, col)
           if (!symbol) continue
           results.push({
@@ -1276,18 +1374,62 @@ export function collectPythonDirectMemberEvidence(
 }
 
 /**
- * Recursively collects all descendant nodes whose kind is in the given set.
- * @param node - The root node to traverse.
- * @param kinds - Set of node kind strings to collect.
- * @param results - Accumulator array that matching nodes are pushed into.
+ * Computes the set of function symbol IDs nested inside another function or method
+ * in the same file using a single range-sorted sweep instead of quadratic pairwise scans.
+ * @param symbols - Extracted symbols in the file.
+ * @returns Set of symbol IDs for nested `SymbolKind.Function` declarations.
  */
-function collectByKind(node: SgNode, kinds: Set<string>, results: SgNode[]): void {
-  if (kinds.has(nodeKind(node))) {
-    results.push(node)
+function computeNestedFunctionIds(symbols: readonly SymbolNode[]): ReadonlySet<string> {
+  const callables: SymbolNode[] = []
+  for (const symbol of symbols) {
+    if (symbol.kind === SymbolKind.Function || symbol.kind === SymbolKind.Method) {
+      callables.push(symbol)
+    }
   }
-  for (const child of node.children()) {
-    collectByKind(child, kinds, results)
+  if (callables.length < 2) return new Set()
+
+  callables.sort(
+    (a, b) =>
+      a.line - b.line ||
+      a.column - b.column ||
+      b.endLine - a.endLine ||
+      b.endColumn - a.endColumn ||
+      a.id.localeCompare(b.id),
+  )
+
+  const nested = new Set<string>()
+  const stack: SymbolNode[] = []
+
+  for (const callable of callables) {
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!
+      if (
+        top.endLine < callable.line ||
+        (top.endLine === callable.line && top.endColumn < callable.column)
+      ) {
+        stack.pop()
+      } else {
+        break
+      }
+    }
+
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const enclosing = stack[i]!
+      if (containsSymbolRange(enclosing, callable)) {
+        if (callable.kind === SymbolKind.Function) {
+          nested.add(callable.id)
+        }
+        if (enclosing.kind === SymbolKind.Function && containsSymbolRange(callable, enclosing)) {
+          nested.add(enclosing.id)
+        }
+        break
+      }
+    }
+
+    stack.push(callable)
   }
+
+  return nested
 }
 
 /**
@@ -1609,6 +1751,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     // Register the parsed root in the session's parser resource scope for epoch lifecycle management.
     context.session.parserResources.register(sgRoot)
     const root = sgRoot.root()
+    const astIndex = buildAstKindIndex(root, PYTHON_INDEXED_KINDS)
     const fileDescription = extractPythonFileDescription(root)
     const symbols: SymbolNode[] = []
     const seenSymbol = new Set<string>()
@@ -1626,24 +1769,26 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       contracts?: PythonSymbolContracts,
     ): SymbolNode | undefined => {
       if (!selectionNode) return undefined
-      const line = node.range().start.line + 1
-      const col = node.range().start.column
+      const nodeRange = node.range()
+      const line = nodeRange.start.line + 1
+      const col = nodeRange.start.column
       const key = `${kind}:${name}:${line}:${col}`
       if (seenSymbol.has(key)) return undefined
       try {
+        const selectionRange = selectionNode.range()
         const symbol = createSymbolNode({
           name,
           kind,
           filePath,
           line,
-          column: node.range().start.column,
-          endLine: node.range().end.line + 1,
-          endColumn: node.range().end.column,
+          column: col,
+          endLine: nodeRange.end.line + 1,
+          endColumn: nodeRange.end.column,
           selectionRange: {
-            startLine: selectionNode.range().start.line + 1,
-            startColumn: selectionNode.range().start.column,
-            endLine: selectionNode.range().end.line + 1,
-            endColumn: selectionNode.range().end.column,
+            startLine: selectionRange.start.line + 1,
+            startColumn: selectionRange.start.column,
+            endLine: selectionRange.end.line + 1,
+            endColumn: selectionRange.end.column,
           },
           comment,
           ...(contracts?.declarationText !== undefined
@@ -1695,8 +1840,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     }
 
     // Imports inside functions, classes and conditional blocks bind names too.
-    const importNodes: SgNode[] = []
-    collectByKind(root, new Set(['import_statement', 'import_from_statement']), importNodes)
+    const importNodes = astIndex.getMany(PYTHON_IMPORT_KINDS)
     for (const child of importNodes) {
       const kind = nodeKind(child)
 
@@ -1766,8 +1910,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const callNodes: SgNode[] = []
-    collectByKind(root, new Set(['call']), callNodes)
+    const callNodes = astIndex.get('call')
     for (const callNode of callNodes) {
       const fn = callNode.field('function') ?? callNode.child(0)
       if (!fn) continue
@@ -1820,14 +1963,28 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       observer,
     )
     const lexicalIndex = createPythonLexicalBindingIndex(observer)
+    const scopeWriteCache = new Map<string, PythonScopeWriteSummary>()
 
-    const bindingFacts = this.extractBindingFactsFromData(filePath, symbols, imports, root)
+    const bindingFacts = this.extractBindingFactsFromData(
+      filePath,
+      symbols,
+      imports,
+      astIndex,
+      scopeWriteCache,
+    )
     const callFacts = [
-      ...this.extractCallFactsFromData(filePath, symbols, root, callableIndex, lexicalIndex),
-      ...this.extractDecoratorCallFacts(root, filePath, symbols, declarationIndex),
+      ...this.extractCallFactsFromData(
+        filePath,
+        symbols,
+        astIndex,
+        scopeWriteCache,
+        callableIndex,
+        lexicalIndex,
+      ),
+      ...this.extractDecoratorCallFacts(astIndex, filePath, symbols, declarationIndex),
     ]
 
-    const classes = this.collectClassInfo(root, filePath, symbols, declarationIndex, observer)
+    const classes = this.collectClassInfo(astIndex, filePath, symbols, declarationIndex, observer)
     const serializedClasses = classes.map((cls) => {
       const methodsByName: Record<string, string> = {}
       const memberFormsById: Record<string, MemberSemantics> = {}
@@ -2196,20 +2353,12 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       for (const [methodId, form] of cls.memberFormsById) formByMemberId.set(methodId, form)
     }
 
-    const isNestedFunction = (symbol: SymbolNode): boolean => {
-      if (symbol.kind !== SymbolKind.Function) return false
-      return symbols.some(
-        (other) =>
-          other.id !== symbol.id &&
-          (other.kind === SymbolKind.Function || other.kind === SymbolKind.Method) &&
-          containsSymbolRange(other, symbol),
-      )
-    }
+    const nestedFunctionIds = computeNestedFunctionIds(symbols)
 
     const logicalFacts = buildLogicalDeclarationFacts({
       workspace,
       declarations: symbols.map((symbol) => {
-        if (isNestedFunction(symbol)) {
+        if (nestedFunctionIds.has(symbol.id)) {
           return createPhysicalOnlyDeclarationDescriptor({
             symbol,
             reason: 'nested-function',
@@ -2266,7 +2415,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       .filter(
         (symbol) =>
           !ownerByMemberId.has(symbol.id) &&
-          !isNestedFunction(symbol) &&
+          !nestedFunctionIds.has(symbol.id) &&
           !symbol.name.startsWith('_') &&
           logicalFacts.logicalBySymbolId.has(symbol.id),
       )
@@ -2686,7 +2835,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
 
   /**
    * Collects class info from Python AST.
-   * @param root - SgNode AST root.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param filePath - Path of the file.
    * @param symbols - Extracted symbols array.
    * @param declarationIndex - Optional declaration symbol index.
@@ -2694,7 +2843,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
    * @returns Array of class info.
    */
   private collectClassInfo(
-    root: SgNode,
+    astIndex: AstKindIndex,
     filePath: string,
     symbols: SymbolNode[],
     declarationIndex?: DeclarationSymbolIndex,
@@ -2702,14 +2851,14 @@ export class PythonLanguageAdapter implements LanguageAdapter {
   ): PythonClassInfo[] {
     const declIndex = declarationIndex ?? createDeclarationSymbolIndex(symbols, observer)
     const infos: PythonClassInfo[] = []
-    const classNodes: SgNode[] = []
-    collectByKind(root, new Set(['class_definition']), classNodes)
+    const classNodes = astIndex.get('class_definition')
 
     for (const classNode of classNodes) {
       const name = classNode.field('name')?.text().trim()
       if (!name) continue
-      const line = classNode.range().start.line + 1
-      const column = classNode.range().start.column
+      const classRange = classNode.range()
+      const line = classRange.start.line + 1
+      const column = classRange.start.column
       const ownerSymbol = declIndex.find(SymbolKind.Class, name, line, column)
       if (!ownerSymbol) continue
 
@@ -2738,8 +2887,9 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       while (current) {
         if (nodeKind(current) === 'class_definition') {
           const parentName = current.field('name')?.text().trim()
-          const parentLine = current.range().start.line + 1
-          const parentCol = current.range().start.column
+          const parentRange = current.range()
+          const parentLine = parentRange.start.line + 1
+          const parentCol = parentRange.start.column
           const parentSym = declIndex.find(
             SymbolKind.Class,
             parentName ?? '',
@@ -2788,7 +2938,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
         baseRanges,
         ...(ownerSymbolId !== undefined ? { ownerSymbolId } : {}),
         indent: column,
-        endLine: classNode.range().end.line + 1,
+        endLine: classRange.end.line + 1,
         methodsByName,
         memberSymbolIds,
         memberFormsById,
@@ -2803,14 +2953,16 @@ export class PythonLanguageAdapter implements LanguageAdapter {
    * @param filePath - Path of the file.
    * @param symbols - Extracted symbols array.
    * @param imports - Extracted imports array.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
+   * @param scopeWriteCache - Per-file shared scope write-summary cache.
    * @returns Array of binding facts.
    */
   private extractBindingFactsFromData(
     filePath: string,
     symbols: SymbolNode[],
     imports: ImportDeclaration[],
-    root: SgNode,
+    astIndex: AstKindIndex,
+    scopeWriteCache: Map<string, PythonScopeWriteSummary>,
   ): BindingFact[] {
     const facts: BindingFact[] = []
     const seen = new Set<string>()
@@ -2860,8 +3012,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const paramNodes: SgNode[] = []
-    collectByKind(root, new Set(['typed_parameter', 'typed_default_parameter']), paramNodes)
+    const paramNodes = astIndex.getMany(PYTHON_TYPED_PARAM_KINDS)
     for (const pNode of paramNodes) {
       const nameNode = pNode.field('name') ?? pNode.child(0)
       const typeNode = pNode.field('type')
@@ -2873,8 +3024,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const assignNodes: SgNode[] = []
-    collectByKind(root, new Set(['assignment']), assignNodes)
+    const assignNodes = astIndex.get('assignment')
     for (const aNode of assignNodes) {
       const typeNode = aNode.field('type')
       const leftNode = aNode.field('left')
@@ -2888,8 +3038,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const typeNodes: SgNode[] = []
-    collectByKind(root, new Set(['type']), typeNodes)
+    const typeNodes = astIndex.get('type')
     for (const tNode of typeNodes) {
       const parent = tNode.parent()
       if (parent && nodeKind(parent) === 'expression_statement') {
@@ -2905,8 +3054,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const fnNodes: SgNode[] = []
-    collectByKind(root, new Set(['function_definition']), fnNodes)
+    const fnNodes = astIndex.get('function_definition')
     for (const fnNode of fnNodes) {
       const returnTypeNode = fnNode.field('return_type')
       if (returnTypeNode) {
@@ -2929,29 +3077,12 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       if (!aliasName || !/^[A-Z]/.test(aliasName)) continue
 
       const rhsText = right.text().trim()
-      const identPattern = /[A-Z][A-Za-z_]\w*/g
-      for (const match of rhsText.matchAll(identPattern)) {
+      for (const match of rhsText.matchAll(PYTHON_UPPER_IDENT_PATTERN)) {
         const targetName = match[0]
         if (
           targetName &&
           targetName !== aliasName &&
-          ![
-            'Dict',
-            'List',
-            'Tuple',
-            'Set',
-            'FrozenSet',
-            'Sequence',
-            'Mapping',
-            'MutableMapping',
-            'Optional',
-            'Union',
-            'Callable',
-            'Final',
-            'Literal',
-            'Type',
-            'TypeAlias',
-          ].includes(targetName)
+          !PYTHON_ALIAS_EXCLUDED_TYPES.has(targetName)
         ) {
           addFact(
             aliasName,
@@ -2963,16 +3094,14 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const typeAliasNodes: SgNode[] = []
-    collectByKind(root, new Set(['type_alias_statement']), typeAliasNodes)
+    const typeAliasNodes = astIndex.get('type_alias_statement')
     for (const tNode of typeAliasNodes) {
       const nameNode = tNode.field('name')
       const valueNode = tNode.field('value') ?? tNode.field('type')
       if (nameNode && valueNode) {
         const aliasName = nameNode.text().trim()
         const rhsText = valueNode.text().trim()
-        const identPattern = /[A-Z][A-Za-z_]\w*/g
-        for (const match of rhsText.matchAll(identPattern)) {
+        for (const match of rhsText.matchAll(PYTHON_UPPER_IDENT_PATTERN)) {
           const targetName = match[0]
           if (targetName && targetName !== aliasName) {
             addFact(
@@ -2986,9 +3115,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
     }
 
-    const scopeWriteCache = new Map<string, PythonScopeWriteSummary>()
-    const callNodes: SgNode[] = []
-    collectByKind(root, new Set(['call']), callNodes)
+    const callNodes = astIndex.get('call')
     for (const callNode of callNodes) {
       const bindingName = resolvePythonAssignedBindingName(callNode, scopeWriteCache)
       if (bindingName === undefined) continue
@@ -3007,7 +3134,8 @@ export class PythonLanguageAdapter implements LanguageAdapter {
    * Extracts call facts from Python AST.
    * @param filePath - Path of the file.
    * @param symbols - Extracted symbols array.
-   * @param root - SgNode root.
+   * @param astIndex - Pre-built single-pass AST kind index.
+   * @param scopeWriteCache - Per-file shared scope write-summary cache.
    * @param callableIndex - Optional callable containment index.
    * @param lexicalIndex - Optional lexical binding index.
    * @returns Array of call facts.
@@ -3015,7 +3143,8 @@ export class PythonLanguageAdapter implements LanguageAdapter {
   private extractCallFactsFromData(
     filePath: string,
     symbols: SymbolNode[],
-    root: SgNode,
+    astIndex: AstKindIndex,
+    scopeWriteCache: Map<string, PythonScopeWriteSummary>,
     callableIndex?: CallableContainmentIndex,
     lexicalIndex?: PythonLexicalBindingIndex,
   ): CallFact[] {
@@ -3025,20 +3154,19 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     const callables =
       callableIndex ?? createCallableContainmentIndex(symbols, { callableKinds: PY_CALLABLE_KINDS })
     const lexicals = lexicalIndex ?? createPythonLexicalBindingIndex()
-    const scopeWriteCache = new Map<string, PythonScopeWriteSummary>()
 
-    const callNodes: SgNode[] = []
-    collectByKind(root, new Set(['call']), callNodes)
+    const callNodes = astIndex.get('call')
 
     for (const node of callNodes) {
       let parent = node.parent()
       let inDecorator = false
       while (parent) {
-        if (nodeKind(parent) === 'decorator') {
+        const parentKind = nodeKind(parent)
+        if (parentKind === 'decorator') {
           inDecorator = true
           break
         }
-        if (nodeKind(parent) === 'function_definition' || nodeKind(parent) === 'class_definition') {
+        if (parentKind === 'function_definition' || parentKind === 'class_definition') {
           break
         }
         parent = parent.parent()
@@ -3055,9 +3183,7 @@ export class PythonLanguageAdapter implements LanguageAdapter {
 
       if (fnKind === 'identifier') {
         name = fnNode.text().trim()
-        if (
-          ['def', 'class', 'if', 'for', 'while', 'return', 'getattr', '__import__'].includes(name)
-        ) {
+        if (PYTHON_EXCLUDED_CALL_NAMES.has(name)) {
           continue
         }
         if (isPythonShadowedByEnclosingScope(node, name, lexicals)) continue
@@ -3105,23 +3231,20 @@ export class PythonLanguageAdapter implements LanguageAdapter {
       }
 
       let unwrappedNode: SgNode = node
-      while (
-        unwrappedNode.parent() !== null &&
-        nodeKind(unwrappedNode.parent()!) === 'parenthesized_expression'
-      ) {
-        unwrappedNode = unwrappedNode.parent()!
+      let unwrappedParent = unwrappedNode.parent()
+      while (unwrappedParent !== null && nodeKind(unwrappedParent) === 'parenthesized_expression') {
+        unwrappedNode = unwrappedParent
+        unwrappedParent = unwrappedNode.parent()
       }
-      const unwrappedAtCallSite =
-        unwrappedNode.parent() !== null && nodeKind(unwrappedNode.parent()!) === 'await'
+      const unwrappedAtCallSite = unwrappedParent !== null && nodeKind(unwrappedParent) === 'await'
 
-      let throwOperandNode: SgNode = unwrappedAtCallSite ? unwrappedNode.parent()! : unwrappedNode
-      while (
-        throwOperandNode.parent() !== null &&
-        nodeKind(throwOperandNode.parent()!) === 'parenthesized_expression'
-      ) {
-        throwOperandNode = throwOperandNode.parent()!
+      let throwOperandNode: SgNode =
+        unwrappedAtCallSite && unwrappedParent !== null ? unwrappedParent : unwrappedNode
+      let throwParent = throwOperandNode.parent()
+      while (throwParent !== null && nodeKind(throwParent) === 'parenthesized_expression') {
+        throwOperandNode = throwParent
+        throwParent = throwOperandNode.parent()
       }
-      const throwParent = throwOperandNode.parent()
       const isDirectThrowOperand =
         throwParent !== null &&
         nodeKind(throwParent) === 'raise_statement' &&
@@ -3154,14 +3277,14 @@ export class PythonLanguageAdapter implements LanguageAdapter {
 
   /**
    * Extracts decorator invocations as call facts from AST.
-   * @param root - AST root node.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param filePath - File path being analyzed.
    * @param symbols - Emitted symbol nodes.
    * @param declarationIndex - Optional declaration symbol index.
    * @returns Extracted call facts for decorators.
    */
   private extractDecoratorCallFacts(
-    root: SgNode,
+    astIndex: AstKindIndex,
     filePath: string,
     symbols: readonly SymbolNode[],
     declarationIndex?: DeclarationSymbolIndex,
@@ -3169,101 +3292,93 @@ export class PythonLanguageAdapter implements LanguageAdapter {
     const facts: CallFact[] = []
     const seen = new Set<string>()
 
-    const visit = (node: SgNode): void => {
-      if (nodeKind(node) === 'decorated_definition') {
-        const decorators: SgNode[] = []
-        let defNode: SgNode | undefined
-        for (const child of node.children()) {
-          const k = nodeKind(child)
-          if (k === 'decorator') {
-            decorators.push(child)
-          } else if (k === 'function_definition' || k === 'class_definition') {
-            defNode = child
-          }
+    for (const node of astIndex.get('decorated_definition')) {
+      const decorators: SgNode[] = []
+      let defNode: SgNode | undefined
+      for (const child of node.children()) {
+        const k = nodeKind(child)
+        if (k === 'decorator') {
+          decorators.push(child)
+        } else if (k === 'function_definition' || k === 'class_definition') {
+          defNode = child
         }
+      }
 
-        if (defNode && decorators.length > 0) {
-          const defName = defNode.field('name')?.text()
-          const defLine = defNode.range().start.line + 1
-          const defCol = defNode.range().start.column
-          const defKind =
-            nodeKind(defNode) === 'class_definition' ? SymbolKind.Class : SymbolKind.Function
-          const caller = declarationIndex
-            ? (declarationIndex.find(defKind, defName ?? '', defLine, defCol) ??
-              declarationIndex.find(SymbolKind.Method, defName ?? '', defLine, defCol))
-            : symbols.find(
-                (s) => s.filePath === filePath && s.line === defLine && s.name === defName,
-              )
+      if (defNode && decorators.length > 0) {
+        const defName = defNode.field('name')?.text()
+        const defRange = defNode.range()
+        const defLine = defRange.start.line + 1
+        const defCol = defRange.start.column
+        const defKind =
+          nodeKind(defNode) === 'class_definition' ? SymbolKind.Class : SymbolKind.Function
+        const caller = declarationIndex
+          ? (declarationIndex.find(defKind, defName ?? '', defLine, defCol) ??
+            declarationIndex.find(SymbolKind.Method, defName ?? '', defLine, defCol))
+          : symbols.find((s) => s.filePath === filePath && s.line === defLine && s.name === defName)
 
-          if (caller) {
-            for (const deco of decorators) {
-              for (const expr of deco.children()) {
-                if (expr.text() === '@') continue
-                const exprKind = nodeKind(expr)
-                let name: string | undefined
-                let receiverName: string | undefined
-                let form: CallForm = CallForm.Free
+        if (caller) {
+          for (const deco of decorators) {
+            for (const expr of deco.children()) {
+              if (expr.text() === '@') continue
+              const exprKind = nodeKind(expr)
+              let name: string | undefined
+              let receiverName: string | undefined
+              let form: CallForm = CallForm.Free
 
-                if (exprKind === 'call') {
-                  const fnNode = expr.field('function') ?? expr.child(0)
-                  if (fnNode) {
-                    const fnKind = nodeKind(fnNode)
-                    if (fnKind === 'identifier') {
-                      name = fnNode.text()
-                      form = CallForm.Free
-                    } else if (fnKind === 'attribute') {
-                      receiverName = fnNode.field('object')?.text()
-                      name = fnNode.field('attribute')?.text()
-                      form = CallForm.Member
-                    }
+              if (exprKind === 'call') {
+                const fnNode = expr.field('function') ?? expr.child(0)
+                if (fnNode) {
+                  const fnKind = nodeKind(fnNode)
+                  if (fnKind === 'identifier') {
+                    name = fnNode.text()
+                    form = CallForm.Free
+                  } else if (fnKind === 'attribute') {
+                    receiverName = fnNode.field('object')?.text()
+                    name = fnNode.field('attribute')?.text()
+                    form = CallForm.Member
                   }
-                } else if (exprKind === 'attribute') {
-                  receiverName = expr.field('object')?.text()
-                  name = expr.field('attribute')?.text()
-                  form = CallForm.Member
-                } else if (exprKind === 'identifier') {
-                  name = expr.text()
-                  form = CallForm.Free
                 }
+              } else if (exprKind === 'attribute') {
+                receiverName = expr.field('object')?.text()
+                name = expr.field('attribute')?.text()
+                form = CallForm.Member
+              } else if (exprKind === 'identifier') {
+                name = expr.text()
+                form = CallForm.Free
+              }
 
-                if (name && !['staticmethod', 'classmethod', 'property', 'setter'].includes(name)) {
-                  const loc = deco.range().start
-                  const location: SourceLocation = {
+              if (name && !PYTHON_EXCLUDED_DECORATOR_NAMES.has(name)) {
+                const loc = deco.range().start
+                const location: SourceLocation = {
+                  filePath,
+                  line: loc.line + 1,
+                  column: loc.column,
+                  endLine: undefined,
+                  endColumn: undefined,
+                }
+                const key = `${caller.id}:${name}:${location.line}:${location.column}`
+                if (!seen.has(key)) {
+                  seen.add(key)
+                  facts.push({
                     filePath,
-                    line: loc.line + 1,
-                    column: loc.column,
-                    endLine: undefined,
-                    endColumn: undefined,
-                  }
-                  const key = `${caller.id}:${name}:${location.line}:${location.column}`
-                  if (!seen.has(key)) {
-                    seen.add(key)
-                    facts.push({
-                      filePath,
-                      scopeId: filePath,
-                      callerSymbolId: caller.id,
-                      form,
-                      name,
-                      receiverName,
-                      targetName: name,
-                      arity: undefined,
-                      location,
-                      metadata: undefined,
-                    })
-                  }
+                    scopeId: filePath,
+                    callerSymbolId: caller.id,
+                    form,
+                    name,
+                    receiverName,
+                    targetName: name,
+                    arity: undefined,
+                    location,
+                    metadata: undefined,
+                  })
                 }
               }
             }
           }
         }
       }
-
-      for (const child of node.children()) {
-        visit(child)
-      }
     }
 
-    visit(root)
     return facts
   }
 
@@ -3449,38 +3564,10 @@ export class PythonLanguageAdapter implements LanguageAdapter {
                     const typeNode = firstChild.field('type')
                     if (typeNode) {
                       const rawType = typeNode.text()
-                      const matches = rawType.match(/[A-Za-z_]\w*/g)
+                      const matches = rawType.match(PYTHON_IDENT_PATTERN)
                       if (matches) {
                         for (const m of matches) {
-                          if (
-                            ![
-                              'int',
-                              'str',
-                              'float',
-                              'bool',
-                              'bytes',
-                              'None',
-                              'list',
-                              'dict',
-                              'set',
-                              'tuple',
-                              'Any',
-                              'Optional',
-                              'Union',
-                              'List',
-                              'Dict',
-                              'Set',
-                              'Tuple',
-                              'Callable',
-                              'Sequence',
-                              'Iterable',
-                              'Mapping',
-                              'TypeVar',
-                              'Generic',
-                              'Final',
-                              'ClassVar',
-                            ].includes(m)
-                          ) {
+                          if (!PYTHON_FIELD_EXCLUDED_TYPES.has(m)) {
                             addFieldType(sym.id, m)
                           }
                         }

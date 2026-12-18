@@ -399,6 +399,28 @@
 - **WHEN** the fixture is indexed once in-process and once through `ChildProcessPass1ChunkAnalyzer`
 - **THEN** persisted files, documents, symbols, relations, specs, reference facts, coverage, and search results are identical
 
+#### Scenario: Qualifying Pass 1 chunks execute concurrently and ingest deterministically
+
+- **GIVEN** a multi-chunk repository indexed with `pass1Concurrency > 1` (or the default CPU+RAM-aware concurrency)
+- **WHEN** Pass 1 executes via `ChildProcessPass1ChunkAnalyzer`
+- **THEN** multiple qualifying chunks run concurrently up to the configured concurrency limit
+- **AND** completed JSONL chunks are ingested in deterministic `chunkIndex` order
+- **AND** persisted graph contents are identical to serial (`pass1Concurrency: 1`) and in-process execution
+
+#### Scenario: Default Pass 1 concurrency respects CPU and RAM bounds
+
+- **GIVEN** host CPU parallelism and total RAM values
+- **WHEN** `resolveDefaultPass1Concurrency(cpus, totalMemBytes)` is evaluated
+- **THEN** it returns `min(max(1, min(4, cpus - 1)), max(1, floor(totalMemBytes / 2 GiB)))`
+- **AND** never returns less than `1` or more than `4`
+
+#### Scenario: Recyclable worker triggers GC adaptively by accumulated bytes while closing parser scope every file
+
+- **GIVEN** a Pass 1 worker child processing small and large code files within a 1 MiB chunk
+- **WHEN** each file finishes analysis
+- **THEN** `parserResources.close()` releases references after every file
+- **AND** `global.gc()` + `setImmediate` runs once accumulated source bytes reach 128 KiB or for any single file >= 32 KiB
+
 ### Requirement: Parser resource lifecycle
 
 #### Scenario: Epoch is closed after every analysed file

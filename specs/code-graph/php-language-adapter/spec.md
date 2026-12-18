@@ -129,6 +129,14 @@ The PHP language adapter SHALL implement the language-agnostic file-description,
 - **Throws contracts and facts**: collect error types from own-body `throw new X(...)`, `throw $factory()`, and PHPDoc `@throws`, canonicalized (`own-body > PHPDoc`) and deduplicated by namespace/import-qualified type name (so `\App\Foo` and imported `Foo` do not duplicate); populate `throwsText` and `throwsSupplement`. Mark `throw new X(...)` as a direct throw operand so `THROWS` replaces `CONSTRUCTS`, and `throw factory()` as a direct throw call. Do NOT emit throw facts for rethrown `catch` variables.
 - **Call-initialized bindings**: emit call-initialized binding facts only for `$var` local bindings with a single call initializer that are never reassigned within their scope, excluding array destructuring (`[$a, $b] = ...` / `list(...)`).
 
+### Requirement: Single-pass AST traversal and cached namespace resolution
+
+`PhpLanguageAdapter` SHALL eliminate redundant full-AST passes in Pass 1 and quadratic workspace scans in Pass 2 while preserving identical extracted symbols, imports, bindings, calls, and relations:
+
+- **Consolidated Pass 1 AST traversal**: `analyzeFile` MUST collect per-file AST buckets in a single DFS pass rather than running separate full-AST walks across namespace, use, require, symbol, binding, call, and type extractors. `collectPhpScopeVariableWriteCounts` and require extraction MUST each execute at most once per file.
+- **O(1) symbol lookup and cached node reads**: `extractBindingFactsFromData` MUST look up class/promoted-property symbols via indexed maps rather than linear `symbols.find(...)` scans, and `addSymbol`/extractors MUST cache `node.range()` calls.
+- **Session-cached `sameNamespaceRelations` (Pass 2)**: Workspace namespace symbol groups used by `sameNamespaceRelations` MUST be computed once per indexing session and cached via `session.setAdapterState(...)` rather than scanning `session.getAllFilePaths()` for every PHP file.
+
 ## Constraints
 
 - The adapter MUST NOT execute PHP, instantiate framework containers, or invoke Composer autoloaders.

@@ -123,6 +123,14 @@ The Python language adapter SHALL implement the language-agnostic file-descripti
 - **Call-initialized bindings**: emit call-initialized binding facts only for single-assignment local variables never reassigned in their scope, excluding tuple unpacking.
 - **Stubs**: treat `.pyi` declarations as ordinary physical declarations with own-file contracts; `.py` and `.pyi` already share the extensionless module `surface` and contribute to the same `LogicalSymbol` automatically.
 
+### Requirement: Single-pass AST traversal and linear extraction
+
+`PythonLanguageAdapter.analyzeFile` SHALL eliminate repeated full-AST scans and quadratic symbol scans while preserving identical extracted symbols, imports, bindings, calls, and reference facts:
+
+- **Single-pass AST index**: Per-file AST nodes needed by import, dynamic import, parameter, assignment, type, function, type-alias, call, and class extractors MUST be bucketed in a single DFS pass over `root` rather than invoking `collectByKind(root, ...)` repeatedly.
+- **Shared `scopeWriteCache`**: `extractBindingFactsFromData` and `extractCallFactsFromData` MUST share a single per-file `scopeWriteCache` so enclosing function scopes are not re-walked twice per call node.
+- **Linear nested-function classification and hoisted constants**: `buildReferenceFacts` MUST classify nested functions without O(N²) `symbols.some(...)` rescans, cache `node.range()` and `node.parent()` reads, and hoist regex patterns and exclusion `Set`s to module scope.
+
 ## Constraints
 
 - The adapter MUST NOT execute Python, import analyzed modules, or inspect runtime objects.

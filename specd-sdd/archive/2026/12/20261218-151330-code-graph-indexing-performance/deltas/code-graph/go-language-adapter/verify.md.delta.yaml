@@ -1,0 +1,18 @@
+- op: added
+  description: 'Add verification scenario for range-based coordinates and consolidated AST extraction in GoLanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Go symbol contracts and file descriptions$'
+  content: |
+    ### Requirement: Linear AST extraction and range-based coordinates
+
+    #### Scenario: GoLanguageAdapter derives binding and call locations from node.range() without string splitting
+
+    - **GIVEN** a Go source file with structs, methods, interfaces, bindings, free calls, and qualified references
+    - **WHEN** `GoLanguageAdapter.analyzeFile` executes
+    - **THEN** binding and call locations are derived directly from `node.range()` with 1-based line and 0-based column coordinates
+    - **AND** all extracted symbols, bindings, calls, qualified references, and reference facts remain identical

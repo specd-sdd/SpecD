@@ -1,0 +1,18 @@
+- op: added
+  description: 'Add verification scenario for single-pass AST traversal and shared scopeWriteCache in PythonLanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Python symbol contracts and file descriptions$'
+  content: |
+    ### Requirement: Single-pass AST traversal and linear extraction
+
+    #### Scenario: PythonLanguageAdapter indexes AST in one pass and shares scopeWriteCache
+
+    - **GIVEN** a Python module with imports, classes, nested functions, decorators, typed parameters, and call-initialized bindings
+    - **WHEN** `PythonLanguageAdapter.analyzeFile` executes
+    - **THEN** AST nodes are bucketed in a single DFS pass and `scopeWriteCache` is shared across binding and call extraction
+    - **AND** all extracted symbols, imports, bindings, calls, and reference facts remain identical

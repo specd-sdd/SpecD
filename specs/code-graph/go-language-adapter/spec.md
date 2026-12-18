@@ -149,6 +149,14 @@ The Go language adapter SHALL implement the language-agnostic file-description, 
 - **Throws contracts**: Go represents errors as values rather than exceptions (`panic` is not a throw contract); `throwsText` and `throwsSupplement` SHALL remain `undefined` and no `THROWS` facts SHALL be emitted.
 - **Call-initialized bindings**: emit call-initialized binding facts for single-assignment `:=` / `var` local bindings never reassigned in their scope, including idiomatic multi-value `x, err := f()` where `x` receives the first non-error return principal.
 
+### Requirement: Linear AST extraction and range-based coordinates
+
+`GoLanguageAdapter.analyzeFile` SHALL eliminate quadratic source-string splitting and redundant AST rescans while preserving identical extracted symbols, imports, bindings, calls, qualified references, and reference facts:
+
+- **Direct tree-sitter coordinates**: Binding and call fact locations MUST be derived directly from `node.range()` rather than slicing and splitting the full file source (`content.slice(0, index).split('\n')`) per fact.
+- **Consolidated AST traversal and deduplicated binding analysis**: Full-AST walks for bindings, calls, and qualified references MUST use a shared single-pass AST index, and `resolveGoAssignedBindingName` / `isGoBindingReassigned` MUST be cached per call node rather than computed twice.
+- **Hoisted constants and deduplicated reference-fact maps**: `isExcludedFreeCall` MUST use a module-level `ReadonlySet<string>`, `addSymbol` MUST cache `node.range()`, and `withEnclosingTypeParents(symbols)` / owner lookup maps MUST be computed once per file.
+
 ## Constraints
 
 - The adapter MUST NOT execute `go list`, compile code, or infer runtime interface values.

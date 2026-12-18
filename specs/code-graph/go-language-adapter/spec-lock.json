@@ -46,6 +46,10 @@
     },
     {
       "file": "code-graph:test/infrastructure/tree-sitter/language-adapter-conformance.spec.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/ast-index.ts",
+      "symbols": ["buildAstKindIndex"]
     }
   ],
   "optimizations": {

@@ -1,0 +1,19 @@
+- op: added
+  description: 'Add verification scenario for single-pass AST traversal and cached same-namespace resolution in PhpLanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: PHP symbol contracts and file descriptions$'
+  content: |
+    ### Requirement: Single-pass AST traversal and cached namespace resolution
+
+    #### Scenario: PhpLanguageAdapter indexes AST in one pass and caches workspace namespace groups in Pass 2
+
+    - **GIVEN** a multi-file PHP workspace with namespaces, `use` imports, `require` calls, classes, and promoted properties
+    - **WHEN** Pass 1 `analyzeFile` and Pass 2 `buildRelations` execute
+    - **THEN** Pass 1 collects AST buckets without duplicate scope-write or require full-AST walks
+    - **AND** Pass 2 computes workspace namespace symbol groups once per session in adapter state
+    - **AND** all extracted symbols, bindings, calls, and relations remain identical

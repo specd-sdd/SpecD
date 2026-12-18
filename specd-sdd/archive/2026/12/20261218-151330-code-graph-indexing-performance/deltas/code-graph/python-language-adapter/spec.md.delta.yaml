@@ -1,0 +1,17 @@
+- op: added
+  description: 'Require single-pass AST bucketing, shared scopeWriteCache, and linear nested-function classification in PythonLanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Python symbol contracts and file descriptions$'
+  content: |
+    ### Requirement: Single-pass AST traversal and linear extraction
+
+    `PythonLanguageAdapter.analyzeFile` SHALL eliminate repeated full-AST scans and quadratic symbol scans while preserving identical extracted symbols, imports, bindings, calls, and reference facts:
+
+    - **Single-pass AST index**: Per-file AST nodes needed by import, dynamic import, parameter, assignment, type, function, type-alias, call, and class extractors MUST be bucketed in a single DFS pass over `root` rather than invoking `collectByKind(root, ...)` repeatedly.
+    - **Shared `scopeWriteCache`**: `extractBindingFactsFromData` and `extractCallFactsFromData` MUST share a single per-file `scopeWriteCache` so enclosing function scopes are not re-walked twice per call node.
+    - **Linear nested-function classification and hoisted constants**: `buildReferenceFacts` MUST classify nested functions without O(N²) `symbols.some(...)` rescans, cache `node.range()` and `node.parent()` reads, and hoist regex patterns and exclusion `Set`s to module scope.

@@ -210,6 +210,12 @@ export interface IndexOptions {
    * Materialized spec metadata source used for semantic fingerprinting during spec indexing.
    */
   readonly getSpecMetadata?: GetSpecMetadata
+
+  /**
+   * Optional override for maximum concurrent Pass 1 chunk worker processes (clamped to `>= 1`).
+   * When omitted, defaults to a CPU- and RAM-aware value in `[1, 4]`.
+   */
+  readonly pass1Concurrency?: number | undefined
 }
 
 /**

@@ -1,0 +1,17 @@
+- op: added
+  description: 'Require direct node.range() coordinates, consolidated AST traversal, deduplicated binding/scope analysis, and constant exclusion sets in GoLanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Go symbol contracts and file descriptions$'
+  content: |
+    ### Requirement: Linear AST extraction and range-based coordinates
+
+    `GoLanguageAdapter.analyzeFile` SHALL eliminate quadratic source-string splitting and redundant AST rescans while preserving identical extracted symbols, imports, bindings, calls, qualified references, and reference facts:
+
+    - **Direct tree-sitter coordinates**: Binding and call fact locations MUST be derived directly from `node.range()` rather than slicing and splitting the full file source (`content.slice(0, index).split('\n')`) per fact.
+    - **Consolidated AST traversal and deduplicated binding analysis**: Full-AST walks for bindings, calls, and qualified references MUST use a shared single-pass AST index, and `resolveGoAssignedBindingName` / `isGoBindingReassigned` MUST be cached per call node rather than computed twice.
+    - **Hoisted constants and deduplicated reference-fact maps**: `isExcludedFreeCall` MUST use a module-level `ReadonlySet<string>`, `addSymbol` MUST cache `node.range()`, and `withEnclosingTypeParents(symbols)` / owner lookup maps MUST be computed once per file.

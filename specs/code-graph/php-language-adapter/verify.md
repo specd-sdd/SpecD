@@ -583,3 +583,13 @@
 - **WHEN** the PHP language adapter emits return-position binding facts
 - **THEN** each `BindingSourceKind.ReturnType` fact targets the terminal identifier `Change`
 - **AND** neither fact uses the whole annotation (`?Change` or `Change|null`) as its sole unresolved target
+
+### Requirement: Single-pass AST traversal and cached namespace resolution
+
+#### Scenario: PhpLanguageAdapter indexes AST in one pass and caches workspace namespace groups in Pass 2
+
+- **GIVEN** a multi-file PHP workspace with namespaces, `use` imports, `require` calls, classes, and promoted properties
+- **WHEN** Pass 1 `analyzeFile` and Pass 2 `buildRelations` execute
+- **THEN** Pass 1 collects AST buckets without duplicate scope-write or require full-AST walks
+- **AND** Pass 2 computes workspace namespace symbol groups once per session in adapter state
+- **AND** all extracted symbols, bindings, calls, and relations remain identical

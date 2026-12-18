@@ -89,8 +89,93 @@ import {
   withEnclosingTypeParents,
   WHOLE_FILE_START,
 } from './reference-fact-helpers.js'
+import { buildAstKindIndex, type AstKindIndex } from './ast-index.js'
 
 const PHP_CALLABLE_KINDS = new Set<SymbolKind>([SymbolKind.Function, SymbolKind.Method])
+
+/** Syntax node kinds representing a simple or namespace-qualified PHP name. */
+const PHP_NAME_OR_QUALIFIED_KINDS: ReadonlySet<string> = new Set(['name', 'qualified_name'])
+
+/** Syntax node kinds representing a PHP string literal. */
+const PHP_STRING_LITERAL_KINDS: ReadonlySet<string> = new Set(['string', 'encapsed_string'])
+
+/** Static receiver keywords bound inside every PHP type declaration. */
+const PHP_STATIC_RECEIVERS: readonly string[] = ['self', 'static']
+
+/** Syntax node kinds representing PHP require/include expressions. */
+const PHP_REQUIRE_KINDS: ReadonlySet<string> = new Set([
+  'require_expression',
+  'require_once_expression',
+  'include_expression',
+  'include_once_expression',
+])
+
+/** Syntax node kinds representing PHP class-like type declarations. */
+const PHP_TYPE_DECLARATION_KINDS: ReadonlySet<string> = new Set([
+  'class_declaration',
+  'interface_declaration',
+  'enum_declaration',
+  'trait_declaration',
+])
+
+/** Syntax node kinds representing PHP call and object-creation expressions. */
+const PHP_CALL_EXPRESSION_KINDS: ReadonlySet<string> = new Set([
+  'object_creation_expression',
+  'function_call_expression',
+  'scoped_call_expression',
+  'member_call_expression',
+])
+
+/** Syntax node kinds inspected when extracting PHP binding facts. */
+const PHP_BINDING_NODE_KINDS: ReadonlySet<string> = new Set([
+  'class_declaration',
+  'trait_declaration',
+  'interface_declaration',
+  'enum_declaration',
+  'simple_parameter',
+  'property_promotion_parameter',
+  'function_definition',
+  'method_declaration',
+  'property_declaration',
+  'assignment_expression',
+  'member_call_expression',
+])
+
+/** Syntax node kinds inspected when collecting PHP dynamic loader facts. */
+const PHP_DYNAMIC_LOADER_KINDS: ReadonlySet<string> = new Set([
+  'property_declaration',
+  'member_call_expression',
+  'scoped_call_expression',
+  'function_call_expression',
+])
+
+/** Complete set of PHP syntax node kinds indexed in a single pass per file. */
+const PHP_INDEXED_KINDS: ReadonlySet<string> = new Set([
+  'namespace_definition',
+  'namespace_use_declaration',
+  ...PHP_REQUIRE_KINDS,
+  ...PHP_TYPE_DECLARATION_KINDS,
+  ...PHP_BINDING_NODE_KINDS,
+  ...PHP_CALL_EXPRESSION_KINDS,
+  ...PHP_DYNAMIC_LOADER_KINDS,
+])
+
+/** Session state key caching workspace-scoped namespace-to-symbols groups for Pass 2. */
+const PHP_NAMESPACE_SYMBOL_GROUPS_KEY = 'php-namespace-symbol-groups'
+
+/**
+ * Returns whether a symbol kind represents a PHP class-like type declaration.
+ * @param kind - Symbol kind to check.
+ * @returns True for class, interface, enum, or trait (type) symbols.
+ */
+function isPhpClassLikeKind(kind: SymbolKind): boolean {
+  return (
+    kind === SymbolKind.Class ||
+    kind === SymbolKind.Interface ||
+    kind === SymbolKind.Enum ||
+    kind === SymbolKind.Type
+  )
+}
 
 /** PHP types that never become a promoted-property receiver binding. */
 const PHP_PRIMITIVE_PROMOTION_TYPES = new Set([
@@ -1075,16 +1160,36 @@ function collectPhpScopeVariableWriteCounts(
 }
 
 /**
+ * Resolves the enclosing lexical scope key for a PHP AST node by walking ancestors
+ * to the nearest nested scope boundary, falling back to `filePath`.
+ * @param node - AST node whose enclosing scope key is needed.
+ * @param filePath - File path used as the root scope key.
+ * @returns Scope key matching keys produced by {@link collectPhpScopeVariableWriteCounts}.
+ */
+function findEnclosingPhpScopeKey(node: SgNode, filePath: string): string {
+  let current: SgNode | null = node.parent()
+  while (current !== null) {
+    const kind = nodeKind(current)
+    if (PHP_NESTED_SCOPE_KINDS.has(kind)) {
+      const r = current.range()
+      return `${kind}:${r.start.line + 1}:${r.start.column}`
+    }
+    current = current.parent()
+  }
+  return filePath
+}
+
+/**
  * Returns the assigned local binding name (without `$`) when `callNode` is the single
  * call initializer of a simple `$var = <call>` assignment that is never reassigned in its scope.
  * @param callNode - Call or object-creation AST node.
- * @param scopeKey - Enclosing lexical scope key.
+ * @param filePath - File path used as root scope key.
  * @param writeCounts - Precomputed per-scope variable write counts.
  * @returns Binding name without `$`, or undefined.
  */
 function getAssignedBindingNameForCall(
   callNode: SgNode,
-  scopeKey: string,
+  filePath: string,
   writeCounts: ReadonlyMap<string, ReadonlyMap<string, number>>,
 ): string | undefined {
   let expr: SgNode = callNode
@@ -1119,6 +1224,7 @@ function getAssignedBindingNameForCall(
   const varName = left.text().replace(/^\$/, '')
   if (varName.length === 0 || varName === 'this') return undefined
 
+  const scopeKey = findEnclosingPhpScopeKey(parent, filePath)
   const writes = writeCounts.get(scopeKey)?.get(varName)
   return writes === 1 ? varName : undefined
 }
@@ -1258,8 +1364,9 @@ export function collectPhpDirectMemberEvidence(
       const nameNode = member.field('name')
       const name = nameNode?.text()
       if (!name) continue
-      const line = member.range().start.line + 1
-      const col = member.range().start.column
+      const memberRange = member.range()
+      const line = memberRange.start.line + 1
+      const col = memberRange.start.column
       const symbol = symbols.find(SymbolKind.Method, name, line, col)
       if (!symbol) continue
       const semantics = phpMemberSemantics(symbol, member)
@@ -1270,14 +1377,15 @@ export function collectPhpDirectMemberEvidence(
         semantics,
       })
     } else if (mk === 'property_declaration') {
+      const memberRange = member.range()
+      const line = memberRange.start.line + 1
+      const col = memberRange.start.column
       for (const propChild of member.children()) {
         if (nodeKind(propChild) !== 'property_element') continue
         const varName = propChild.field('name')
         if (!varName) continue
         const name = varName.text().replace(/^\$/, '')
         if (!name) continue
-        const line = member.range().start.line + 1
-        const col = member.range().start.column
         const symbol = symbols.find(SymbolKind.Property, name, line, col)
         if (!symbol) continue
         results.push({
@@ -1296,8 +1404,9 @@ export function collectPhpDirectMemberEvidence(
         const nameNode = constChild.child(0)
         if (nameNode && nodeKind(nameNode) === 'name') {
           const name = nameNode.text()
-          const line = constChild.range().start.line + 1
-          const col = constChild.range().start.column
+          const constRange = constChild.range()
+          const line = constRange.start.line + 1
+          const col = constRange.start.column
           const symbol = symbols.find(SymbolKind.Property, name, line, col)
           if (!symbol) continue
           results.push({
@@ -1315,8 +1424,9 @@ export function collectPhpDirectMemberEvidence(
       const nameNode = member.field('name') ?? member.children().find((c) => nodeKind(c) === 'name')
       const name = nameNode?.text()
       if (name) {
-        const line = member.range().start.line + 1
-        const col = member.range().start.column
+        const memberRange = member.range()
+        const line = memberRange.start.line + 1
+        const col = memberRange.start.column
         const symbol = symbols.find(SymbolKind.Property, name, line, col)
         if (symbol) {
           results.push({
@@ -1617,14 +1727,15 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     // Register the parsed root in the session's parser resource scope for epoch lifecycle management.
     context.session.parserResources.register(sgRoot)
     const root = sgRoot.root()
+    const astIndex = buildAstKindIndex(root, PHP_INDEXED_KINDS)
     const symbols: SymbolNode[] = []
     const seenSymbol = new Set<string>()
     const returnPrincipalFacts: ReturnPrincipalReferenceFact[] = []
     const throwFacts: ThrowTypeFact[] = []
 
-    const namespace = this.findNamespace(root)
+    const namespace = this.findNamespace(astIndex)
     const imports: ImportDeclaration[] = []
-    this.extractNamespaceUse(root, imports)
+    this.extractNamespaceUse(astIndex, imports)
 
     const addSymbol = (
       name: string,
@@ -1641,24 +1752,26 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       },
     ): SymbolNode | undefined => {
       if (!selectionNode) return undefined
-      const line = node.range().start.line + 1
-      const col = node.range().start.column
+      const nodeRange = node.range()
+      const line = nodeRange.start.line + 1
+      const col = nodeRange.start.column
       const key = `${kind}:${name}:${line}:${col}`
       if (seenSymbol.has(key)) return undefined
+      const selRange = selectionNode.range()
       try {
         const symbol = createSymbolNode({
           name,
           kind,
           filePath,
           line,
-          column: node.range().start.column,
-          endLine: node.range().end.line + 1,
-          endColumn: node.range().end.column,
+          column: col,
+          endLine: nodeRange.end.line + 1,
+          endColumn: nodeRange.end.column,
           selectionRange: {
-            startLine: selectionNode.range().start.line + 1,
-            startColumn: selectionNode.range().start.column,
-            endLine: selectionNode.range().end.line + 1,
-            endColumn: selectionNode.range().end.column,
+            startLine: selRange.start.line + 1,
+            startColumn: selRange.start.column,
+            endLine: selRange.end.line + 1,
+            endColumn: selRange.end.column,
           },
           comment: cleanCommentText(comment),
           ...(contracts?.declarationText !== undefined
@@ -1695,35 +1808,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       throwFacts,
     )
     const fileDescription = extractPhpFileDescription(root, symbols)
-    const walkRequires = (node: SgNode): void => {
-      const k = nodeKind(node)
-      if (
-        k === 'require_expression' ||
-        k === 'require_once_expression' ||
-        k === 'include_expression' ||
-        k === 'include_once_expression'
-      ) {
-        for (const child of node.children()) {
-          const ck = nodeKind(child)
-          if (ck === 'encapsed_string' || ck === 'string') {
-            const specifier = child.text().replace(/^['"]|['"]$/g, '')
-            if (specifier && !specifier.includes('$')) {
-              imports.push({
-                originalName: '',
-                localName: '',
-                specifier,
-                isRelative: specifier.startsWith('.'),
-                kind: ImportDeclarationKind.Require,
-              })
-            }
-          }
-        }
-      }
-      for (const child of node.children()) {
-        walkRequires(child)
-      }
-    }
-    walkRequires(root)
+    const requireRelations = this.extractRequireImportsAndRelations(astIndex, filePath, imports)
 
     const observer = getStructuralWorkObserver(this)
     const declarationIndex = createDeclarationSymbolIndex(symbols, observer)
@@ -1732,17 +1817,32 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       { callableKinds: PHP_CALLABLE_KINDS },
       observer,
     )
+    const writeCounts = collectPhpScopeVariableWriteCounts(root, filePath)
     const bindingFacts = this.extractBindingFactsFromData(
-      root,
+      astIndex,
       filePath,
       content,
       symbols,
       imports,
+      writeCounts,
       callableIndex,
     )
-    const callFacts = this.extractCallFactsFromData(root, filePath, content, symbols, callableIndex)
+    const callFacts = this.extractCallFactsFromData(
+      astIndex,
+      filePath,
+      content,
+      symbols,
+      writeCounts,
+      callableIndex,
+    )
 
-    const typeInfos = this.collectPhpTypeInfo(root, filePath, symbols, declarationIndex, observer)
+    const typeInfos = this.collectPhpTypeInfo(
+      astIndex,
+      filePath,
+      symbols,
+      declarationIndex,
+      observer,
+    )
     const serializedInfos = typeInfos.map((info) => {
       const methodsByName: Record<string, string> = {}
       const memberFormsById: Record<string, MemberSemantics> = {}
@@ -1757,8 +1857,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       }
     })
 
-    const requireRelations = this.extractRequireRelations(root, filePath)
-    const rawDynamicLoaders = this.collectRawDynamicLoaders(root, filePath)
+    const rawDynamicLoaders = this.collectRawDynamicLoaders(astIndex, filePath)
 
     const referenceFacts = this.buildReferenceFacts(
       context.workspaceName,
@@ -2144,6 +2243,53 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
+   * Returns the session-cached map of workspace name to namespace/name/kind symbol groups,
+   * building it once across all indexed files in Pass 2.
+   * @param session - Current indexing session.
+   * @returns Workspace-keyed map of namespace symbol groups.
+   */
+  private getOrBuildNamespaceSymbolGroups(
+    session: IndexSession,
+  ): ReadonlyMap<string | undefined, ReadonlyMap<string, readonly SymbolNode[]>> {
+    const cached = session.getAdapterState<
+      ReadonlyMap<string | undefined, ReadonlyMap<string, readonly SymbolNode[]>>
+    >(PHP_NAMESPACE_SYMBOL_GROUPS_KEY)
+    if (cached !== undefined) return cached
+
+    const groupsByWorkspace = new Map<string | undefined, Map<string, SymbolNode[]>>()
+    for (const filePath of session.getAllFilePaths()) {
+      const other = session.getAnalysis(filePath)
+      if (other?.namespace === undefined || other.namespace.length === 0) continue
+      if (session.getFileCategory(filePath) === 'test') continue
+      const workspace = splitWorkspaceIdentity(filePath)?.workspace
+      let wsGroups = groupsByWorkspace.get(workspace)
+      if (wsGroups === undefined) {
+        wsGroups = new Map<string, SymbolNode[]>()
+        groupsByWorkspace.set(workspace, wsGroups)
+      }
+      for (const symbol of other.symbols) {
+        if (symbol.parentId !== undefined) continue
+        const kindGroup =
+          symbol.kind === SymbolKind.Function
+            ? 'function'
+            : isPhpClassLikeKind(symbol.kind)
+              ? 'type'
+              : undefined
+        if (kindGroup === undefined) continue
+        const key = `${other.namespace}\\${symbol.name}\\${kindGroup}`
+        let list = wsGroups.get(key)
+        if (list === undefined) {
+          list = []
+          wsGroups.set(key, list)
+        }
+        list.push(symbol)
+      }
+    }
+    session.setAdapterState(PHP_NAMESPACE_SYMBOL_GROUPS_KEY, groupsByWorkspace)
+    return groupsByWorkspace
+  }
+
+  /**
    * Appends CALLS or CONSTRUCTS for unqualified names that exist once in the file namespace.
    * Skips names already bound by a same-file declaration or a use import.
    * @param analysis - Analysis of the calling file.
@@ -2157,37 +2303,12 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     const namespace = analysis.namespace
     if (namespace === undefined || namespace.length === 0) return []
 
-    const isClassLike = (kind: SymbolKind): boolean =>
-      kind === SymbolKind.Class ||
-      kind === SymbolKind.Interface ||
-      kind === SymbolKind.Enum ||
-      kind === SymbolKind.Type
-
     const groupKey = (ns: string, name: string, kindGroup: 'type' | 'function'): string =>
       `${ns}\\${name}\\${kindGroup}`
 
     const callerWorkspace = splitWorkspaceIdentity(analysis.filePath)?.workspace
-    const groups = new Map<string, SymbolNode[]>()
-    for (const filePath of context.session.getAllFilePaths()) {
-      const other = context.session.getAnalysis(filePath)
-      if (other?.namespace === undefined || other.namespace.length === 0) continue
-      if (splitWorkspaceIdentity(filePath)?.workspace !== callerWorkspace) continue
-      if (context.session.getFileCategory(filePath) === 'test') continue
-      for (const symbol of other.symbols) {
-        if (symbol.parentId !== undefined) continue
-        const kindGroup =
-          symbol.kind === SymbolKind.Function
-            ? 'function'
-            : isClassLike(symbol.kind)
-              ? 'type'
-              : undefined
-        if (kindGroup === undefined) continue
-        const key = groupKey(other.namespace, symbol.name, kindGroup)
-        const list = groups.get(key) ?? []
-        list.push(symbol)
-        groups.set(key, list)
-      }
-    }
+    const groups = this.getOrBuildNamespaceSymbolGroups(context.session).get(callerWorkspace)
+    if (groups === undefined) return []
 
     const localTopLevel = new Set(
       analysis.symbols
@@ -2229,8 +2350,8 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       if (call.receiverName !== undefined && call.receiverName.includes('\\')) continue
       if (boundNames.has(simpleName) || localTopLevel.has(simpleName)) continue
 
-      const candidates = groups.get(groupKey(namespace, simpleName, kindGroup)) ?? []
-      if (candidates.length !== 1) continue
+      const candidates = groups.get(groupKey(namespace, simpleName, kindGroup))
+      if (candidates === undefined || candidates.length !== 1) continue
       const target = candidates[0]!
 
       let targetSymbolId: string | undefined
@@ -2243,7 +2364,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         targetSymbolId = target.id
         relationType = RelationType.Calls
       } else if (call.form === CallForm.Static) {
-        if (!isClassLike(target.kind)) continue
+        if (!isPhpClassLikeKind(target.kind)) continue
         const members = context.session
           .findSymbolsByFile(target.filePath)
           .filter((symbol) => symbol.parentId === target.id && symbol.name === call.name)
@@ -2478,39 +2599,33 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Finds the namespace declared in the given AST node.
-   * @param node - The AST node to search.
+   * Finds the namespace declared in the pre-indexed PHP AST.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @returns The namespace string if found, otherwise undefined.
    */
-  private findNamespace(node: SgNode): string | undefined {
-    for (const child of node.children()) {
-      const kind = nodeKind(child)
-      if (kind === 'namespace_definition') {
-        for (const part of child.children()) {
-          if (nodeKind(part) === 'namespace_name') {
-            return part.text()
-          }
+  private findNamespace(astIndex: AstKindIndex): string | undefined {
+    for (const child of astIndex.get('namespace_definition')) {
+      for (const part of child.children()) {
+        if (nodeKind(part) === 'namespace_name') {
+          return part.text()
         }
-      } else if (kind === 'program') {
-        const result = this.findNamespace(child)
-        if (result) return result
       }
     }
     return undefined
   }
 
   /**
-   * Collects PHP type information including class, interface, and trait structures via AST traversal.
-   * @param root - The root AST node.
-   * @param filePath - The path of the file being analyzed.
+   * Collects PHP type information including class, interface, and trait structures from the AST index.
+   * @param astIndex - Pre-built single-pass AST kind index.
+   * @param _filePath - The path of the file being analyzed.
    * @param symbols - Existing symbol nodes to reference.
    * @param declarationIndex - Optional exact declaration index for symbol lookup.
    * @param observer - Optional observer recording structural work.
    * @returns An array of PHP type information structures.
    */
   private collectPhpTypeInfo(
-    root: SgNode,
-    filePath: string,
+    astIndex: AstKindIndex,
+    _filePath: string,
     symbols: SymbolNode[],
     declarationIndex?: DeclarationSymbolIndex,
     observer?: StructuralWorkObserver,
@@ -2518,161 +2633,143 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     const declIndex = declarationIndex ?? createDeclarationSymbolIndex(symbols, observer)
     const infos: PhpTypeInfo[] = []
 
-    const walk = (node: SgNode): void => {
+    for (const node of astIndex.getMany(PHP_TYPE_DECLARATION_KINDS)) {
       const k = nodeKind(node)
-      if (
-        k === 'class_declaration' ||
-        k === 'interface_declaration' ||
-        k === 'enum_declaration' ||
-        k === 'trait_declaration'
-      ) {
-        const nameNode = node.field('name')
-        const name = nameNode?.text()
-        if (name) {
-          const kind =
-            k === 'class_declaration'
-              ? SymbolKind.Class
-              : k === 'interface_declaration'
-                ? SymbolKind.Interface
-                : k === 'enum_declaration'
-                  ? SymbolKind.Enum
-                  : SymbolKind.Type
-          const line = node.range().start.line + 1
-          const col = node.range().start.column
-          const ownerSymbol = declIndex.find(kind, name, line, col)
+      const nameNode = node.field('name')
+      const name = nameNode?.text()
+      if (!name) continue
 
-          if (ownerSymbol) {
-            const extendsNames: string[] = []
-            const implementsNames: string[] = []
-            const traitNames: string[] = []
-            const extendsRanges: SourceRange[] = []
-            const implementsRanges: SourceRange[] = []
-            const traitRanges: SourceRange[] = []
+      const kind =
+        k === 'class_declaration'
+          ? SymbolKind.Class
+          : k === 'interface_declaration'
+            ? SymbolKind.Interface
+            : k === 'enum_declaration'
+              ? SymbolKind.Enum
+              : SymbolKind.Type
+      const nodeRange = node.range()
+      const line = nodeRange.start.line + 1
+      const col = nodeRange.start.column
+      const ownerSymbol = declIndex.find(kind, name, line, col)
+      if (!ownerSymbol) continue
 
-            for (const child of node.children()) {
-              const ck = nodeKind(child)
-              if (ck === 'base_clause') {
-                const walkBase = (bn: SgNode): void => {
-                  const bk = nodeKind(bn)
-                  if (bk === 'name' || bk === 'qualified_name') {
-                    const written = bn.text().trim()
-                    if (written.length > 0) {
-                      extendsNames.push(written)
-                      extendsRanges.push(phpNodeRange(bn))
-                    }
-                    return
+      const extendsNames: string[] = []
+      const implementsNames: string[] = []
+      const traitNames: string[] = []
+      const extendsRanges: SourceRange[] = []
+      const implementsRanges: SourceRange[] = []
+      const traitRanges: SourceRange[] = []
+
+      for (const child of node.children()) {
+        const ck = nodeKind(child)
+        if (ck === 'base_clause') {
+          const walkBase = (bn: SgNode): void => {
+            if (PHP_NAME_OR_QUALIFIED_KINDS.has(nodeKind(bn))) {
+              const written = bn.text().trim()
+              if (written.length > 0) {
+                extendsNames.push(written)
+                extendsRanges.push(phpNodeRange(bn))
+              }
+              return
+            }
+            for (const bc of bn.children()) walkBase(bc)
+          }
+          walkBase(child)
+        } else if (ck === 'class_interface_clause') {
+          const walkInterface = (inNode: SgNode): void => {
+            if (PHP_NAME_OR_QUALIFIED_KINDS.has(nodeKind(inNode))) {
+              const written = inNode.text().trim()
+              if (written.length > 0) {
+                implementsNames.push(written)
+                implementsRanges.push(phpNodeRange(inNode))
+              }
+              return
+            }
+            for (const ic of inNode.children()) walkInterface(ic)
+          }
+          walkInterface(child)
+        } else if (ck === 'declaration_list') {
+          for (const member of child.children()) {
+            if (nodeKind(member) === 'use_declaration') {
+              if (member.text().includes('{')) continue
+
+              for (const useChild of member.children()) {
+                const uk = nodeKind(useChild)
+                if (PHP_NAME_OR_QUALIFIED_KINDS.has(uk)) {
+                  const written = useChild.text().trim()
+                  if (written.length > 0) {
+                    traitNames.push(written)
+                    traitRanges.push(phpNodeRange(useChild))
                   }
-                  for (const bc of bn.children()) walkBase(bc)
-                }
-                walkBase(child)
-              } else if (ck === 'class_interface_clause') {
-                const walkInterface = (inNode: SgNode): void => {
-                  const ik = nodeKind(inNode)
-                  if (ik === 'name' || ik === 'qualified_name') {
-                    const written = inNode.text().trim()
-                    if (written.length > 0) {
-                      implementsNames.push(written)
-                      implementsRanges.push(phpNodeRange(inNode))
-                    }
-                    return
-                  }
-                  for (const ic of inNode.children()) walkInterface(ic)
-                }
-                walkInterface(child)
-              } else if (ck === 'declaration_list') {
-                for (const member of child.children()) {
-                  if (nodeKind(member) === 'use_declaration') {
-                    if (member.text().includes('{')) continue
-
-                    for (const useChild of member.children()) {
-                      const uk = nodeKind(useChild)
-                      if (uk === 'name' || uk === 'qualified_name') {
-                        const written = useChild.text().trim()
-                        if (written.length > 0) {
-                          traitNames.push(written)
-                          traitRanges.push(phpNodeRange(useChild))
-                        }
-                      } else if (uk === 'use_list' || uk === 'use_clause') {
-                        const walkUse = (un: SgNode): void => {
-                          const ukind = nodeKind(un)
-                          if (ukind === 'name' || ukind === 'qualified_name') {
-                            const written = un.text().trim()
-                            if (written.length > 0) {
-                              traitNames.push(written)
-                              traitRanges.push(phpNodeRange(un))
-                            }
-                            return
-                          }
-                          for (const uc of un.children()) walkUse(uc)
-                        }
-                        walkUse(useChild)
+                } else if (uk === 'use_list' || uk === 'use_clause') {
+                  const walkUse = (un: SgNode): void => {
+                    if (PHP_NAME_OR_QUALIFIED_KINDS.has(nodeKind(un))) {
+                      const written = un.text().trim()
+                      if (written.length > 0) {
+                        traitNames.push(written)
+                        traitRanges.push(phpNodeRange(un))
                       }
+                      return
                     }
+                    for (const uc of un.children()) walkUse(uc)
                   }
+                  walkUse(useChild)
                 }
               }
             }
-
-            const methodsByName = new Map<string, string>()
-            const memberSymbolIds: string[] = []
-            const memberFormsById = new Map<string, MemberSemantics>()
-            const directMembers = collectPhpDirectMemberEvidence(
-              node,
-              ownerSymbol,
-              declIndex,
-              observer,
-            )
-            for (const dm of directMembers) {
-              memberSymbolIds.push(dm.symbol.id)
-              if (dm.symbol.kind === SymbolKind.Method) {
-                methodsByName.set(dm.symbol.name, dm.symbol.id)
-              }
-              memberFormsById.set(dm.symbol.id, dm.semantics)
-            }
-
-            infos.push({
-              name,
-              symbolId: ownerSymbol.id,
-              kind,
-              extendsNames,
-              implementsNames,
-              traitNames,
-              extendsRanges,
-              implementsRanges,
-              traitRanges,
-              methodsByName,
-              memberSymbolIds,
-              memberFormsById,
-            })
           }
         }
       }
 
-      for (const child of node.children()) {
-        walk(child)
+      const methodsByName = new Map<string, string>()
+      const memberSymbolIds: string[] = []
+      const memberFormsById = new Map<string, MemberSemantics>()
+      const directMembers = collectPhpDirectMemberEvidence(node, ownerSymbol, declIndex, observer)
+      for (const dm of directMembers) {
+        memberSymbolIds.push(dm.symbol.id)
+        if (dm.symbol.kind === SymbolKind.Method) {
+          methodsByName.set(dm.symbol.name, dm.symbol.id)
+        }
+        memberFormsById.set(dm.symbol.id, dm.semantics)
       }
+
+      infos.push({
+        name,
+        symbolId: ownerSymbol.id,
+        kind,
+        extendsNames,
+        implementsNames,
+        traitNames,
+        extendsRanges,
+        implementsRanges,
+        traitRanges,
+        methodsByName,
+        memberSymbolIds,
+        memberFormsById,
+      })
     }
 
-    walk(root)
     return infos
   }
 
   /**
-   * Extracts binding facts from source code content and imports via AST traversal.
-   * @param root - The root AST node.
+   * Extracts binding facts from pre-indexed AST nodes and imports.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param filePath - The file path.
    * @param _content - The file content.
    * @param symbols - The extracted symbols.
    * @param imports - The resolved imports.
+   * @param writeCounts - Precomputed per-scope variable write counts.
    * @param callableIndex - Optional prebuilt callable containment index for the file.
    * @returns An array of extracted binding facts.
    */
   private extractBindingFactsFromData(
-    root: SgNode,
+    astIndex: AstKindIndex,
     filePath: string,
     _content: string,
     symbols: SymbolNode[],
     imports: ImportDeclaration[],
+    writeCounts: ReadonlyMap<string, ReadonlyMap<string, number>>,
     callableIndex?: CallableContainmentIndex,
   ): BindingFact[] {
     const facts: BindingFact[] = []
@@ -2682,6 +2779,15 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       createCallableContainmentIndex(symbols, {
         callableKinds: PHP_CALLABLE_KINDS,
       })
+
+    const symbolByNameAndLine = new Map<string, SymbolNode>()
+    for (const symbol of symbols) {
+      if (symbol.filePath !== filePath) continue
+      const key = `${symbol.name}:${symbol.line}`
+      if (!symbolByNameAndLine.has(key)) {
+        symbolByNameAndLine.set(key, symbol)
+      }
+    }
 
     const addFact = (
       name: string,
@@ -2716,20 +2822,15 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       addFact(declaration.localName, BindingSourceKind.ImportedType, declaration.originalName, 1, 0)
     }
 
-    const walk = (node: SgNode): void => {
+    for (const node of astIndex.getMany(PHP_BINDING_NODE_KINDS)) {
       const k = nodeKind(node)
-      if (
-        k === 'class_declaration' ||
-        k === 'trait_declaration' ||
-        k === 'interface_declaration' ||
-        k === 'enum_declaration'
-      ) {
+      if (PHP_TYPE_DECLARATION_KINDS.has(k)) {
         const typeName = node.field('name')?.text()
-        const line = node.range().start.line + 1
-        const typeSymbol = symbols.find(
-          (symbol) =>
-            symbol.filePath === filePath && symbol.name === typeName && symbol.line === line,
-        )
+        const nodeRange = node.range()
+        const line = nodeRange.start.line + 1
+        const col = nodeRange.start.column
+        const typeSymbol =
+          typeName !== undefined ? symbolByNameAndLine.get(`${typeName}:${line}`) : undefined
         if (typeName !== undefined && typeSymbol !== undefined) {
           // The class name is visible file-wide; `self`/`static` name the class inside its body.
           addFact(
@@ -2737,21 +2838,21 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             BindingSourceKind.FileGlobal,
             typeName,
             line,
-            node.range().start.column,
+            col,
             line,
-            node.range().start.column,
+            col,
             filePath,
             typeSymbol.id,
           )
-          for (const receiver of ['self', 'static']) {
+          for (const receiver of PHP_STATIC_RECEIVERS) {
             addFact(
               receiver,
               BindingSourceKind.Receiver,
               typeName,
               line,
-              node.range().start.column,
+              col,
               line,
-              node.range().start.column,
+              col,
               typeSymbol.id,
               typeSymbol.id,
             )
@@ -2763,9 +2864,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               BindingSourceKind.Receiver,
               typeName,
               line,
-              node.range().start.column,
+              col,
               line,
-              node.range().start.column,
+              col,
               typeSymbol.id,
               typeSymbol.id,
             )
@@ -2773,7 +2874,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           const baseClause = node.children().find((child) => nodeKind(child) === 'base_clause')
           const baseName = baseClause
             ?.children()
-            .find((child) => ['name', 'qualified_name'].includes(nodeKind(child)))
+            .find((child) => PHP_NAME_OR_QUALIFIED_KINDS.has(nodeKind(child)))
             ?.text()
             .trim()
           if (baseName !== undefined && baseName.length > 0) {
@@ -2782,9 +2883,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               BindingSourceKind.Receiver,
               getPhpClassTail(baseName),
               line,
-              node.range().start.column,
+              col,
               line,
-              node.range().start.column,
+              col,
               typeSymbol.id,
             )
           }
@@ -2797,22 +2898,20 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           node.children().find((c) => {
             const ck = nodeKind(c)
             return (
-              ck === 'named_type' ||
-              ck === 'name' ||
-              ck === 'qualified_name' ||
-              ck === 'primitive_type'
+              ck === 'named_type' || PHP_NAME_OR_QUALIFIED_KINDS.has(ck) || ck === 'primitive_type'
             )
           })
         if (varNode && typeNode) {
           const varName = varNode.text().replace(/^\$/, '')
           const targetName = getPhpClassTail(typeNode.text().trim())
           if (varName && targetName && /^[A-Z]/.test(targetName)) {
+            const nodeRange = node.range()
             addFact(
               varName,
               BindingSourceKind.Parameter,
               targetName,
-              node.range().start.line + 1,
-              node.range().start.column,
+              nodeRange.start.line + 1,
+              nodeRange.start.column,
             )
           }
         }
@@ -2823,7 +2922,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           node.field('type') ??
           node.children().find((c) => {
             const ck = nodeKind(c)
-            return ck === 'named_type' || ck === 'name' || ck === 'qualified_name'
+            return ck === 'named_type' || PHP_NAME_OR_QUALIFIED_KINDS.has(ck)
           })
         if (varNode && typeNode) {
           const typeText = typeNode.text().trim()
@@ -2838,23 +2937,22 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             if (owner !== undefined) {
               const ownerName = owner.field('name')?.text()
               const ownerLine = owner.range().start.line + 1
-              const ownerSymbol = symbols.find(
-                (symbol) =>
-                  symbol.filePath === filePath &&
-                  symbol.name === ownerName &&
-                  symbol.line === ownerLine,
-              )
+              const ownerSymbol =
+                ownerName !== undefined
+                  ? symbolByNameAndLine.get(`${ownerName}:${ownerLine}`)
+                  : undefined
               if (ownerSymbol !== undefined) {
                 const varName = varNode.text().replace(/^\$/, '')
                 if (varName.length > 0) {
+                  const nodeRange = node.range()
                   addFact(
                     varName,
                     BindingSourceKind.Property,
                     targetName,
-                    node.range().start.line + 1,
-                    node.range().start.column,
-                    node.range().end.line + 1,
-                    node.range().end.column,
+                    nodeRange.start.line + 1,
+                    nodeRange.start.column,
+                    nodeRange.end.line + 1,
+                    nodeRange.end.column,
                     ownerSymbol.id,
                     undefined,
                   )
@@ -2867,8 +2965,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         const retTypeNode =
           node.field('return_type') ?? node.children().find((c) => nodeKind(c) === 'return_type')
         if (retTypeNode) {
-          const line = retTypeNode.range().start.line + 1
-          const column = retTypeNode.range().start.column
+          const retRange = retTypeNode.range()
+          const line = retRange.start.line + 1
+          const column = retRange.start.column
           for (const targetName of collectPhpReturnTypeReferenceNames(retTypeNode.text())) {
             addFact(targetName, BindingSourceKind.ReturnType, targetName, line, column)
           }
@@ -2881,16 +2980,16 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             for (const peChild of child.children()) {
               if (nodeKind(peChild) === 'array_creation_expression') {
                 const walkArray = (an: SgNode): void => {
-                  const ak = nodeKind(an)
-                  if (ak === 'string' || ak === 'encapsed_string') {
+                  if (PHP_STRING_LITERAL_KINDS.has(nodeKind(an))) {
                     const targetName = an.text().replace(/^['"]|['"]$/g, '')
                     if (targetName) {
+                      const anRange = an.range()
                       addFact(
                         targetName,
                         BindingSourceKind.FrameworkManaged,
                         targetName,
-                        an.range().start.line + 1,
-                        an.range().start.column,
+                        anRange.start.line + 1,
+                        anRange.start.column,
                       )
                     }
                   }
@@ -2911,10 +3010,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             if (candidateKind === 'object_creation_expression') {
               const classNode =
                 candidate.field('class') ??
-                candidate.children().find((child) => {
-                  const childKind = nodeKind(child)
-                  return childKind === 'name' || childKind === 'qualified_name'
-                })
+                candidate
+                  .children()
+                  .find((child) => PHP_NAME_OR_QUALIFIED_KINDS.has(nodeKind(child)))
               return classNode ? getPhpClassTail(classNode.text().trim()) : undefined
             }
             if (candidateKind === 'member_access_expression') {
@@ -2934,12 +3032,13 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           }
           const targetName = findTargetName(right)
           if (targetName) {
+            const nodeRange = node.range()
             addFact(
               localName,
               BindingSourceKind.ConstructorCall,
               targetName,
-              node.range().start.line + 1,
-              node.range().start.column,
+              nodeRange.start.line + 1,
+              nodeRange.start.column,
             )
           }
         }
@@ -2956,80 +3055,58 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           const firstArg = args?.children().find((child) => nodeKind(child) === 'argument')
           const literal = firstArg
             ?.children()
-            .find((child) => nodeKind(child) === 'string' || nodeKind(child) === 'encapsed_string')
+            .find((child) => PHP_STRING_LITERAL_KINDS.has(nodeKind(child)))
           const targetName = literal?.text().replace(/^['"]|['"]$/g, '')
           if (targetName) {
+            const nodeRange = node.range()
+            const tail = getPhpClassTail(targetName)
             addFact(
-              getPhpClassTail(targetName),
+              tail,
               BindingSourceKind.FrameworkManaged,
-              getPhpClassTail(targetName),
-              node.range().start.line + 1,
-              node.range().start.column,
+              tail,
+              nodeRange.start.line + 1,
+              nodeRange.start.column,
             )
           }
         }
       }
-
-      for (const child of node.children()) {
-        walk(child)
-      }
     }
 
-    walk(root)
-
-    const writeCounts = collectPhpScopeVariableWriteCounts(root, filePath)
-    const emitCallInitialized = (node: SgNode, scopeKey: string): void => {
-      const k = nodeKind(node)
-      if (PHP_NESTED_SCOPE_KINDS.has(k)) {
-        const r = node.range()
-        const innerScopeKey = `${k}:${r.start.line + 1}:${r.start.column}`
-        for (const child of node.children()) {
-          emitCallInitialized(child, innerScopeKey)
-        }
-        return
-      }
-
-      if (
-        k === 'function_call_expression' ||
-        k === 'member_call_expression' ||
-        k === 'scoped_call_expression' ||
-        k === 'object_creation_expression'
-      ) {
-        const bindingName = getAssignedBindingNameForCall(node, scopeKey, writeCounts)
+    if (writeCounts.size > 0) {
+      for (const node of astIndex.getMany(PHP_CALL_EXPRESSION_KINDS)) {
+        const bindingName = getAssignedBindingNameForCall(node, filePath, writeCounts)
         if (bindingName !== undefined) {
+          const nodeRange = node.range()
           addFact(
             bindingName,
             BindingSourceKind.CallInitialized,
             undefined,
-            node.range().start.line + 1,
-            node.range().start.column,
+            nodeRange.start.line + 1,
+            nodeRange.start.column,
           )
         }
       }
-
-      for (const child of node.children()) {
-        emitCallInitialized(child, scopeKey)
-      }
     }
-    emitCallInitialized(root, filePath)
 
     return facts
   }
 
   /**
-   * Extracts call facts from AST nodes using symbols for caller containment.
-   * @param root - The root AST node.
+   * Extracts call facts from pre-indexed AST nodes using symbols for caller containment.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param filePath - The file path.
    * @param _content - The file content.
    * @param symbols - Existing symbol nodes to map callers.
+   * @param writeCounts - Precomputed per-scope variable write counts.
    * @param callableIndex - Optional prebuilt callable containment index for the file.
    * @returns An array of extracted call facts.
    */
   private extractCallFactsFromData(
-    root: SgNode,
+    astIndex: AstKindIndex,
     filePath: string,
     _content: string,
     symbols: SymbolNode[],
+    writeCounts: ReadonlyMap<string, ReadonlyMap<string, number>>,
     callableIndex?: CallableContainmentIndex,
   ): CallFact[] {
     const facts: CallFact[] = []
@@ -3039,7 +3116,6 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       createCallableContainmentIndex(symbols, {
         callableKinds: PHP_CALLABLE_KINDS,
       })
-    const writeCounts = collectPhpScopeVariableWriteCounts(root, filePath)
 
     const addFact = (
       form: CallForm,
@@ -3078,38 +3154,27 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       })
     }
 
-    const walk = (node: SgNode, scopeKey: string): void => {
+    for (const node of astIndex.getMany(PHP_CALL_EXPRESSION_KINDS)) {
       const k = nodeKind(node)
-      if (PHP_NESTED_SCOPE_KINDS.has(k)) {
-        const r = node.range()
-        const innerScopeKey = `${k}:${r.start.line + 1}:${r.start.column}`
-        for (const child of node.children()) {
-          walk(child, innerScopeKey)
-        }
-        return
-      }
-
       if (k === 'object_creation_expression') {
         const classChild =
           node.field('class') ??
-          node.children().find((c) => {
-            const ck = nodeKind(c)
-            return ck === 'name' || ck === 'qualified_name'
-          })
+          node.children().find((c) => PHP_NAME_OR_QUALIFIED_KINDS.has(nodeKind(c)))
         const rawClassName = classChild?.text().trim()
         const className = rawClassName ? getPhpClassTail(rawClassName) : undefined
         if (className && rawClassName !== undefined) {
+          const nodeRange = node.range()
           addFact(
             CallForm.Constructor,
             className,
             undefined,
-            node.range().start.line + 1,
-            node.range().start.column,
+            nodeRange.start.line + 1,
+            nodeRange.start.column,
             undefined,
             undefined,
             {
               isDirectThrowOperand: isDirectThrowOperandNode(node),
-              assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+              assignedBindingName: getAssignedBindingNameForCall(node, filePath, writeCounts),
               phpQualifiedName: rawClassName.includes('\\'),
             },
           )
@@ -3117,34 +3182,37 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       } else if (k === 'function_call_expression') {
         const callee = node.field('function')
         const isDirectThrowOperand = isDirectThrowOperandNode(node)
-        const assignedBindingName = getAssignedBindingNameForCall(node, scopeKey, writeCounts)
-        if (callee && ['name', 'qualified_name'].includes(nodeKind(callee))) {
+        const assignedBindingName = getAssignedBindingNameForCall(node, filePath, writeCounts)
+        const calleeKind = callee ? nodeKind(callee) : undefined
+        if (callee && calleeKind !== undefined && PHP_NAME_OR_QUALIFIED_KINDS.has(calleeKind)) {
           const rawCallee = callee.text().trim()
+          const nodeRange = node.range()
           addFact(
             CallForm.Free,
             getPhpClassTail(rawCallee),
             undefined,
-            node.range().start.line + 1,
-            node.range().start.column,
-            node.range().end.line + 1,
-            node.range().end.column,
+            nodeRange.start.line + 1,
+            nodeRange.start.column,
+            nodeRange.end.line + 1,
+            nodeRange.end.column,
             {
               isDirectThrowOperand,
               assignedBindingName,
               phpQualifiedName: rawCallee.includes('\\'),
             },
           )
-        } else if (callee && nodeKind(callee) === 'variable_name' && isDirectThrowOperand) {
+        } else if (callee && calleeKind === 'variable_name' && isDirectThrowOperand) {
           const varName = callee.text().replace(/^\$/, '')
           if (varName.length > 0) {
+            const nodeRange = node.range()
             addFact(
               CallForm.Free,
               varName,
               undefined,
-              node.range().start.line + 1,
-              node.range().start.column,
-              node.range().end.line + 1,
-              node.range().end.column,
+              nodeRange.start.line + 1,
+              nodeRange.start.column,
+              nodeRange.end.line + 1,
+              nodeRange.end.column,
               { isDirectThrowOperand: true, assignedBindingName },
             )
           }
@@ -3158,21 +3226,22 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           const receiverName =
             scopeKind === 'relative_scope'
               ? rawScope
-              : scopeKind === 'name' || scopeKind === 'qualified_name'
+              : PHP_NAME_OR_QUALIFIED_KINDS.has(scopeKind)
                 ? getPhpClassTail(rawScope)
                 : undefined
           if (receiverName) {
+            const nodeRange = node.range()
             addFact(
               CallForm.Static,
               nameNode.text(),
               receiverName,
-              node.range().start.line + 1,
-              node.range().start.column,
-              node.range().end.line + 1,
-              node.range().end.column,
+              nodeRange.start.line + 1,
+              nodeRange.start.column,
+              nodeRange.end.line + 1,
+              nodeRange.end.column,
               {
                 isDirectThrowOperand: isDirectThrowOperandNode(node),
-                assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+                assignedBindingName: getAssignedBindingNameForCall(node, filePath, writeCounts),
                 phpQualifiedName: rawScope.includes('\\'),
               },
             )
@@ -3183,92 +3252,78 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         const nameNode = node.field('name')
         if (objNode && nameNode) {
           const methodName = nameNode.text()
+          const objKind = nodeKind(objNode)
           let receiverName: string | undefined
-          if (nodeKind(objNode) === 'member_access_expression') {
+          if (objKind === 'member_access_expression') {
             const innerObj = objNode.field('object')?.text()
             const innerProp = objNode.field('name')?.text()
             if (innerObj === '$this' && innerProp) {
               receiverName = innerProp
             }
-          } else if (nodeKind(objNode) === 'variable_name') {
+          } else if (objKind === 'variable_name') {
             receiverName = objNode.text().replace(/^\$/, '')
           }
           if (receiverName) {
+            const nodeRange = node.range()
             addFact(
               CallForm.Member,
               methodName,
               receiverName,
-              node.range().start.line + 1,
-              node.range().start.column,
-              node.range().end.line + 1,
-              node.range().end.column,
+              nodeRange.start.line + 1,
+              nodeRange.start.column,
+              nodeRange.end.line + 1,
+              nodeRange.end.column,
               {
                 isDirectThrowOperand: isDirectThrowOperandNode(node),
-                assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+                assignedBindingName: getAssignedBindingNameForCall(node, filePath, writeCounts),
               },
             )
           }
         }
       }
-
-      for (const child of node.children()) {
-        walk(child, scopeKey)
-      }
     }
 
-    walk(root, filePath)
     return facts
   }
 
   /**
-   * Extracts namespace use clause.
-   * @param node - AST node.
-   * @param imports - Imports array.
+   * Extracts namespace `use` import declarations from the pre-built AST index.
+   * @param astIndex - Pre-built single-pass AST kind index.
+   * @param imports - Mutable imports array to populate.
    */
-  private extractNamespaceUse(node: SgNode, imports: ImportDeclaration[]): void {
-    for (const child of node.children()) {
-      const kind = nodeKind(child)
-      if (kind === 'namespace_use_declaration') {
-        for (const clauseChild of child.children()) {
-          if (nodeKind(clauseChild) !== 'namespace_use_clause') continue
+  private extractNamespaceUse(astIndex: AstKindIndex, imports: ImportDeclaration[]): void {
+    for (const child of astIndex.get('namespace_use_declaration')) {
+      for (const clauseChild of child.children()) {
+        if (nodeKind(clauseChild) !== 'namespace_use_clause') continue
 
-          let qualifiedName: string | undefined
-          let alias: string | undefined
-          let seenAs = false
-          for (const part of clauseChild.children()) {
-            const partKind = nodeKind(part)
-            if (partKind === 'qualified_name') {
-              qualifiedName = part.text()
-            } else if (!part.isNamed() && part.text() === 'as') {
-              seenAs = true
-            } else if (seenAs && partKind === 'name') {
-              alias = part.text()
-            } else if (partKind === 'namespace_aliasing_clause') {
-              for (const aliasChild of part.children()) {
-                if (nodeKind(aliasChild) === 'name') alias = aliasChild.text()
-              }
+        let qualifiedName: string | undefined
+        let alias: string | undefined
+        let seenAs = false
+        for (const part of clauseChild.children()) {
+          const partKind = nodeKind(part)
+          if (partKind === 'qualified_name') {
+            qualifiedName = part.text()
+          } else if (!part.isNamed() && part.text() === 'as') {
+            seenAs = true
+          } else if (seenAs && partKind === 'name') {
+            alias = part.text()
+          } else if (partKind === 'namespace_aliasing_clause') {
+            for (const aliasChild of part.children()) {
+              if (nodeKind(aliasChild) === 'name') alias = aliasChild.text()
             }
           }
+        }
 
-          if (!qualifiedName) continue
-          const segments = qualifiedName.split('\\')
-          const originalName = segments[segments.length - 1] ?? qualifiedName
-          imports.push({
-            originalName,
-            localName: alias ?? originalName,
-            specifier: qualifiedName,
-            isRelative: false,
-            kind: ImportDeclarationKind.Named,
-          })
-        }
-      } else if (kind === 'program') {
-        this.extractNamespaceUse(child, imports)
-      } else if (kind === 'namespace_definition') {
-        for (const nsChild of child.children()) {
-          if (nodeKind(nsChild) === 'compound_statement') {
-            this.extractNamespaceUse(nsChild, imports)
-          }
-        }
+        if (!qualifiedName) continue
+        const segments = qualifiedName.split('\\')
+        const originalName = segments[segments.length - 1] ?? qualifiedName
+        imports.push({
+          originalName,
+          localName: alias ?? originalName,
+          specifier: qualifiedName,
+          isRelative: false,
+          kind: ImportDeclarationKind.Named,
+        })
       }
     }
   }
@@ -4023,67 +4078,62 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts require relations from content.
+   * Extracts both `require`/`include` import declarations and import relations in a single pass
+   * over the pre-indexed require/include AST nodes.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param filePath - File path.
-   * @param content - PHP content.
-   * @returns Array of relations.
+   * @param imports - Mutable imports array to append require declarations to.
+   * @returns Deduplicated file-level import relations.
    */
-  /**
-   * Extracts require relations from AST nodes.
-   * @param root - The root AST node.
-   * @param filePath - File path.
-   * @returns Array of relations.
-   */
-  private extractRequireRelations(root: SgNode, filePath: string): Relation[] {
+  private extractRequireImportsAndRelations(
+    astIndex: AstKindIndex,
+    filePath: string,
+    imports: ImportDeclaration[],
+  ): Relation[] {
     const relations: Relation[] = []
     const seen = new Set<string>()
 
-    const walk = (node: SgNode): void => {
-      const k = nodeKind(node)
-      if (
-        k === 'require_expression' ||
-        k === 'require_once_expression' ||
-        k === 'include_expression' ||
-        k === 'include_once_expression'
-      ) {
-        for (const child of node.children()) {
-          const ck = nodeKind(child)
-          if (ck === 'string' || ck === 'encapsed_string') {
-            const value = child.text().replace(/^['"]|['"]$/g, '')
-            if (value && !value.includes('$') && !value.includes("' .") && !value.includes('" .')) {
-              const target = resolveGraphPath(filePath, value)
-              const key = `${filePath}->${target}`
-              if (!seen.has(key)) {
-                seen.add(key)
-                relations.push(
-                  createRelation({
-                    source: filePath,
-                    target,
-                    type: RelationType.Imports,
-                  }),
-                )
-              }
-            }
+    for (const node of astIndex.getMany(PHP_REQUIRE_KINDS)) {
+      for (const child of node.children()) {
+        if (!PHP_STRING_LITERAL_KINDS.has(nodeKind(child))) continue
+        const value = child.text().replace(/^['"]|['"]$/g, '')
+        if (!value || value.includes('$')) continue
+
+        imports.push({
+          originalName: '',
+          localName: '',
+          specifier: value,
+          isRelative: value.startsWith('.'),
+          kind: ImportDeclarationKind.Require,
+        })
+
+        if (!value.includes("' .") && !value.includes('" .')) {
+          const target = resolveGraphPath(filePath, value)
+          const key = `${filePath}->${target}`
+          if (!seen.has(key)) {
+            seen.add(key)
+            relations.push(
+              createRelation({
+                source: filePath,
+                target,
+                type: RelationType.Imports,
+              }),
+            )
           }
         }
       }
-
-      for (const child of node.children()) {
-        walk(child)
-      }
     }
 
-    walk(root)
     return relations
   }
 
   /**
-   * Collects raw dynamic loader facts from AST nodes.
-   * @param root - The root AST node.
+   * Collects raw dynamic loader facts from pre-indexed AST nodes.
+   * @param astIndex - Pre-built single-pass AST kind index.
    * @param filePath - File path.
    * @returns Array of dynamic loader facts.
    */
-  private collectRawDynamicLoaders(root: SgNode, filePath: string): DynamicLoaderFact[] {
+  private collectRawDynamicLoaders(astIndex: AstKindIndex, filePath: string): DynamicLoaderFact[] {
     const facts: DynamicLoaderFact[] = []
     const seen = new Set<string>()
 
@@ -4110,8 +4160,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     const extractStringLiteral = (argNode: SgNode | undefined): string | undefined => {
       if (!argNode) return undefined
       for (const child of argNode.children()) {
-        const k = nodeKind(child)
-        if (k === 'string' || k === 'encapsed_string') {
+        if (PHP_STRING_LITERAL_KINDS.has(nodeKind(child))) {
           return child.text().replace(/^['"]|['"]$/g, '')
         }
       }
@@ -4128,8 +4177,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     const extractClassLiteral = (argNode: SgNode | undefined): string | undefined => {
       if (!argNode) return undefined
       for (const child of argNode.children()) {
-        const k = nodeKind(child)
-        if (k === 'class_constant_access_expression') {
+        if (nodeKind(child) === 'class_constant_access_expression') {
           const text = child.text().trim()
           if (text.endsWith('::class')) {
             return text.slice(0, -7).trim()
@@ -4147,7 +4195,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       return extractStringLiteral(argNode) ?? extractClassLiteral(argNode)
     }
 
-    const walk = (node: SgNode): void => {
+    for (const node of astIndex.getMany(PHP_DYNAMIC_LOADER_KINDS)) {
       const k = nodeKind(node)
       if (k === 'property_declaration') {
         for (const child of node.children()) {
@@ -4157,8 +4205,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             for (const peChild of child.children()) {
               if (nodeKind(peChild) === 'array_creation_expression') {
                 const walkArray = (an: SgNode): void => {
-                  const ak = nodeKind(an)
-                  if (ak === 'string' || ak === 'encapsed_string') {
+                  if (PHP_STRING_LITERAL_KINDS.has(nodeKind(an))) {
                     const value = an.text().replace(/^['"]|['"]$/g, '')
                     if (value) {
                       addFact(
@@ -4433,13 +4480,8 @@ export class PhpLanguageAdapter implements LanguageAdapter {
           }
         }
       }
-
-      for (const child of node.children()) {
-        walk(child)
-      }
     }
 
-    walk(root)
     return facts
   }
 

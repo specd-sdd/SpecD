@@ -234,7 +234,8 @@
         "Pass1ChunkFileInput",
         "Pass1ChunkRequest",
         "Pass1DraftJsonlRecord",
-        "Pass1ChunkResult"
+        "Pass1ChunkResult",
+        "resolveDefaultPass1Concurrency"
       ]
     },
     {
@@ -250,6 +251,10 @@
     },
     {
       "file": "code-graph:package.json"
+    },
+    {
+      "file": "code-graph:src/infrastructure/pass1-worker/adaptive-gc-policy.ts",
+      "symbols": ["shouldTriggerAdaptiveGc"]
     }
   ],
   "optimizations": {

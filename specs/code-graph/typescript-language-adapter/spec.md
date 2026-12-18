@@ -132,6 +132,15 @@ The TypeScript language adapter SHALL implement the language-agnostic file-descr
 - **Call-initialized bindings**: emit call-initialized binding facts only for `const` bindings or `let`/`var` bindings proven never reassigned within their scope, excluding object/array destructuring.
 - **Stubs**: retain literal `surface: filePath` for `.d.ts` files (no `.d.ts`↔`.js`/`.ts` logical grouping); standalone `.d.ts` declarations participate as ordinary declarations with their own contracts.
 
+### Requirement: Single-pass AST traversal and linear extraction
+
+`TypeScriptLanguageAdapter.analyzeFile` SHALL minimize `@ast-grep/napi` N-API bridge crossings and avoid quadratic rescans while preserving identical extracted symbols, imports, binding facts, call facts, and reference facts:
+
+- **Single-pass AST index**: Per-file AST nodes needed across symbol, import, binding, call, and type extractors MUST be bucketed by syntax `kind` in a single DFS traversal over `root` rather than issuing repeated full-AST `collectByKind(root, ...)` passes.
+- **Short-circuit callback detection**: `containsCallExpression` MUST short-circuit on the first `call_expression` or `new_expression` rather than collecting all nested calls across the entire subtree.
+- **Deduplicated call-initialized binding and scope analysis**: `extractAssignedBindingName` and `isBindingReassignedInScope` MUST NOT be recomputed redundantly across `extractCallInitializedBindingFacts` and `extractCallFactsFromData` for the same call node.
+- **Linear reference-fact construction and cached node reads**: `buildReferenceFacts` MUST use pre-indexed symbol maps rather than nested `symbols.filter(...)` scans, compute `withEnclosingTypeParents(symbols)` at most once per file, cache `node.range()`/`parent()`/`text()` reads in hot helpers, and hoist constant kind `Set`s to module scope.
+
 ## Constraints
 
 - The adapter MUST NOT execute project code or invoke the TypeScript compiler as an implicit fallback.

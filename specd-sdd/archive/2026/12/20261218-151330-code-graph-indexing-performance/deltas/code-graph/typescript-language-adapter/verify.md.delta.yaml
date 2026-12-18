@@ -1,0 +1,18 @@
+- op: added
+  description: 'Add verification scenario for single-pass AST traversal and linear extraction in TypeScriptLanguageAdapter'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: TypeScript and JavaScript symbol contracts and file descriptions$'
+  content: |
+    ### Requirement: Single-pass AST traversal and linear extraction
+
+    #### Scenario: TypeScriptLanguageAdapter analyzes a file in a single AST bucketing pass with identical facts
+
+    - **GIVEN** a TypeScript source file with classes, methods, arrow callbacks, imports, call-initialized bindings, and contract annotations
+    - **WHEN** `TypeScriptLanguageAdapter.analyzeFile` executes
+    - **THEN** it indexes AST nodes by kind in a single DFS pass over `root` instead of repeated full-AST `collectByKind` passes
+    - **AND** all extracted symbols, imports, binding facts, call facts, and reference facts match existing adapter behavior

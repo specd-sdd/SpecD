@@ -585,3 +585,12 @@
 - **GIVEN** a Go function executing `ch, err := repo.Load(id)` where `ch` is never reassigned
 - **WHEN** the Go language adapter analyzes the file
 - **THEN** a call-initialized binding fact is emitted for `ch` targeting `repo.Load`
+
+### Requirement: Linear AST extraction and range-based coordinates
+
+#### Scenario: GoLanguageAdapter derives binding and call locations from node.range() without string splitting
+
+- **GIVEN** a Go source file with structs, methods, interfaces, bindings, free calls, and qualified references
+- **WHEN** `GoLanguageAdapter.analyzeFile` executes
+- **THEN** binding and call locations are derived directly from `node.range()` with 1-based line and 0-based column coordinates
+- **AND** all extracted symbols, bindings, calls, qualified references, and reference facts remain identical

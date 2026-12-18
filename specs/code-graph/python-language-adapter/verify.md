@@ -501,3 +501,12 @@
 - **WHEN** the Python language adapter emits return-position binding facts
 - **THEN** each `BindingSourceKind.ReturnType` fact targets the terminal identifier `Change`
 - **AND** neither fact uses the whole annotation string (`Optional[Change]` or `Change | None`) as its target name
+
+### Requirement: Single-pass AST traversal and linear extraction
+
+#### Scenario: PythonLanguageAdapter indexes AST in one pass and shares scopeWriteCache
+
+- **GIVEN** a Python module with imports, classes, nested functions, decorators, typed parameters, and call-initialized bindings
+- **WHEN** `PythonLanguageAdapter.analyzeFile` executes
+- **THEN** AST nodes are bucketed in a single DFS pass and `scopeWriteCache` is shared across binding and call extraction
+- **AND** all extracted symbols, imports, bindings, calls, and reference facts remain identical
