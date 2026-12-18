@@ -270,6 +270,228 @@
 - **THEN** the explicit instance can produce construction, type, and call evidence
 - **AND** the runtime service lookup produces no guessed relation
 
+### Requirement: PHP enclosing this, promoted properties, and same-namespace calls
+
+#### Scenario: Instance calls on the enclosing class resolve without a visibility modifier
+
+- **GIVEN** a synthetic class `Widget` with no namespace and no `use` imports
+- **AND** `Widget` declares `function _helper($x)` and `private function build($x)` with no other members of those names
+- **AND** `first` and `second` call `$this->_helper(...)` and `third` calls `$this->build(...)`
+- **AND** `fourth` calls `$this->missing(...)` and no `missing` member is declared
+- **WHEN** the file is analyzed
+- **THEN** `_helper` has `CALLS` dependents `first` and `second`
+- **AND** `build` has `CALLS` dependent `third`
+- **AND** no `CALLS` edge is emitted for `fourth`
+- **AND** no symbol `Widget::missing` is created
+
+#### Scenario: The same enclosing-class calls resolve inside a declared namespace
+
+- **GIVEN** the same `Widget` declarations and `$this` calls as the no-namespace fixture
+- **AND** the file declares `namespace App\Demo`
+- **WHEN** the file is analyzed
+- **THEN** `_helper` has `CALLS` dependents `first` and `second`
+- **AND** `build` has `CALLS` dependent `third`
+- **AND** no `CALLS` edge is emitted for `fourth`
+- **AND** no symbol `missing` is created on `Widget`
+
+#### Scenario: An inherited member is not required and is not invented
+
+- **GIVEN** `Widget extends BaseWidget`
+- **AND** `inherited` is declared only on `BaseWidget`
+- **AND** `fifth` calls `$this->inherited(...)`
+- **WHEN** the file is analyzed
+- **THEN** this requirement does not require a `CALLS` edge from `fifth` to `inherited`
+- **AND** no symbol for `inherited` is created on `Widget`
+
+#### Scenario: A promoted constructor property types the following member call
+
+- **GIVEN** an indexed class `Repo` with exactly one method `find`
+- **AND** `Widget` declares `__construct(private Repo $repo)` and a method that calls `$this->repo->find()`
+- **WHEN** the file is analyzed
+- **THEN** a `CALLS` edge is emitted from that method to `Repo::find`
+- **AND** the property binding named `repo` has no target symbol
+
+#### Scenario: Two indexed promoted types emit the binding and no edge
+
+- **GIVEN** two indexed classes named `Repo` in the same workspace, one of them declared in the same file as `Widget`
+- **AND** `Widget` declares `__construct(private Repo $repo)` and calls `$this->repo->find()`
+- **WHEN** the file is analyzed
+- **THEN** a property binding named `repo` is emitted
+- **AND** that binding has no target symbol
+- **AND** no `CALLS` edge is emitted for `find`
+
+#### Scenario: A unique promoted type in another file types the member call
+
+- **GIVEN** an indexed class `Repo` with exactly one method `find` in a different file of the same workspace
+- **AND** `Widget` does not declare `Repo`
+- **AND** `Widget` declares `__construct(private Repo $repo)` and calls `$this->repo->find()`
+- **WHEN** the file is analyzed
+- **THEN** a `CALLS` edge is emitted from that method to `Repo::find`
+- **AND** the property binding named `repo` has no target symbol
+
+#### Scenario: A trait and an enum bind this and an interface does not
+
+- **GIVEN** a trait `Widget` with method `_helper` and a method that calls `$this->_helper()`
+- **AND** an enum `Widget` with method `_helper` and a method that calls `$this->_helper()`
+- **AND** an interface `Widget` that declares no body
+- **WHEN** each file is analyzed
+- **THEN** the trait and the enum each emit `CALLS` from the caller to `_helper`
+- **AND** the interface has no receiver binding named `this`
+
+#### Scenario: A non-method or a homonym on this emits no call
+
+- **GIVEN** a class whose only member named `label` is a property and a method calls `$this->label()`
+- **AND** another class declares both a property and a method named `run` and a method calls `$this->run()`
+- **WHEN** each file is analyzed
+- **THEN** neither call emits a `CALLS` edge
+
+#### Scenario: A same-namespace method that shares its name emits nothing
+
+- **GIVEN** namespace `App\Demo` contains exactly one class `Helper` with both a class constant `run` and a method `run`
+- **AND** another file in that namespace and workspace calls `Helper::run()` with no `use`
+- **WHEN** the calling file is analyzed
+- **THEN** no `CALLS` edge is emitted for that call
+
+#### Scenario: A qualified reference records the qualifier flag
+
+- **GIVEN** a caller writes `\Other\Ns\Helper::run()`, `new \Other\Ns\Helper()`, and `\helper()`
+- **WHEN** the file is analyzed
+- **THEN** `\Other\Ns\Helper::run()` stores receiver `Helper` and name `run`
+- **AND** `new \Other\Ns\Helper()` stores name `Helper`
+- **AND** `\helper()` stores name `helper`
+- **AND** each of those three facts has metadata `phpQualifiedName`
+- **AND** an unqualified `Helper::run()` stores receiver `Helper` and name `run` and does not have that metadata
+
+#### Scenario: A test-category declaration is not a same-namespace target
+
+- **GIVEN** the only indexed `Helper` in namespace `App\Demo` is registered with file category `test`
+- **AND** a source file in that namespace and workspace calls `Helper::run()` with no `use`
+- **WHEN** the source file is analyzed
+- **THEN** no `CALLS` edge is emitted to that test declaration
+
+#### Scenario: A non-type symbol does not disturb a unique promoted type
+
+- **GIVEN** the caller's workspace contains exactly one class `Repo` with method `find`
+- **AND** the same workspace also contains a function named `Repo`
+- **AND** another workspace contains a class named `Repo`
+- **AND** `Widget` declares `__construct(private Repo $repo)` and calls `$this->repo->find()`
+- **WHEN** the file is analyzed
+- **THEN** a `CALLS` edge is emitted from that method to the caller-workspace `Repo::find`
+- **AND** the property binding named `repo` has no target symbol
+
+#### Scenario: A member with the type name does not count
+
+- **GIVEN** the caller's workspace contains exactly one class `Repo` with method `find`
+- **AND** the same workspace also contains a method, a property, and a class constant named `Repo`
+- **AND** `Widget` declares `__construct(private Repo $repo)` and calls `$this->repo->find()`
+- **WHEN** the file is analyzed
+- **THEN** a `CALLS` edge is emitted to that class `Repo::find`
+- **AND** the property binding named `repo` has no target symbol
+
+#### Scenario: A second interface, trait, or enum suppresses the promoted edge
+
+- **GIVEN** the caller's workspace contains class `Repo` with method `find` and also an interface named `Repo`
+- **AND** a second workspace pair contains class `Repo` and a trait named `Repo`
+- **AND** a third workspace pair contains class `Repo` and an enum named `Repo`
+- **AND** each `Widget` declares `__construct(private Repo $repo)` and calls `$this->repo->find()`
+- **WHEN** each calling file is analyzed
+- **THEN** each file emits a property binding named `repo` with no target
+- **AND** none of them emits a `CALLS` edge for `find`
+
+#### Scenario: A class and a function with the same simple name stay independent
+
+- **GIVEN** namespace `App\Demo` contains one class `Helper` with method `run` and one function `Helper`
+- **AND** another file in that namespace and workspace calls `Helper::run()` and `Helper()` with no `use`
+- **WHEN** the calling file is analyzed
+- **THEN** `Helper::run()` emits `CALLS` to the method
+- **AND** `Helper()` emits `CALLS` to the function
+
+#### Scenario: A class constant or enum case is not a this call
+
+- **GIVEN** a class whose only member named `run` is a class constant and a method calls `$this->run()`
+- **AND** an enum whose only member named `A` is an enum case and a method calls `$this->A()`
+- **WHEN** each file is analyzed
+- **THEN** neither call emits a `CALLS` edge
+
+#### Scenario: A same-namespace property homonym emits nothing
+
+- **GIVEN** namespace `App\Demo` contains exactly one class `Helper` with both a property `run` and a method `run`
+- **AND** another file in that namespace and workspace calls `Helper::run()` with no `use`
+- **WHEN** the calling file is analyzed
+- **THEN** no `CALLS` edge is emitted for that call
+
+#### Scenario: A namespaced same-file call keeps one file-global edge
+
+- **GIVEN** one file declares `namespace App\Demo`, class `Helper` with method `run`, and a method that calls `Helper::run()`
+- **WHEN** the file is analyzed
+- **THEN** exactly one `CALLS` edge is emitted from that method to `run`
+- **AND** that edge is not a same-namespace relation
+
+#### Scenario: A promoted parameter without one class-like type emits nothing
+
+- **GIVEN** a constructor parameter promoted as `$repo` with no type
+- **AND** a method calls `$this->repo->find()`
+- **WHEN** the file is analyzed
+- **THEN** no typed binding is emitted for `repo`
+- **AND** no `CALLS` edge is emitted for `find`
+- **AND** the same absence holds when the promoted type is a primitive, a union, an intersection, or a nullable spelling
+
+#### Scenario: An unqualified name resolves once inside the same namespace
+
+- **GIVEN** two indexed files that both declare `namespace App\Demo`
+- **AND** one file declares class `Helper` with method `run` and function `helper`
+- **AND** the other file has no `use` import and contains `Helper::run()`, `new Helper()`, and `helper()`
+- **AND** no other indexed declaration in `App\Demo` has those simple names
+- **WHEN** the calling file is analyzed
+- **THEN** each of those three references emits a `CALLS` or `CONSTRUCTS` edge to the single matching declaration
+
+#### Scenario: Ambiguous or foreign short names stay unresolved
+
+- **GIVEN** two indexed classes named `Helper` in namespace `App\Demo`
+- **AND** a third file in `App\Demo` calls `Helper::run()` with no `use`
+- **WHEN** the calling file is analyzed
+- **THEN** no `CALLS` edge is emitted for that call
+- **AND** a short name `Helper` in namespace `App\Other` does not resolve to either `App\Demo` class
+- **AND** a file that already imports a different `Helper` through `use` keeps that import target
+
+#### Scenario: A unique same-namespace class loses to an existing use import
+
+- **GIVEN** exactly one indexed class `Helper` in namespace `App\Demo`
+- **AND** a second indexed class `Helper` in namespace `Other\Ns`
+- **AND** a file in `App\Demo` imports `Other\Ns\Helper` with `use` and calls `Helper::run()`
+- **WHEN** the calling file is analyzed
+- **THEN** the call emits `CALLS` to `Other\Ns\Helper::run`
+- **AND** no same-namespace edge is emitted to `App\Demo\Helper`
+
+#### Scenario: A qualified name is not reduced to the caller namespace
+
+- **GIVEN** exactly one indexed class `Helper` with method `run` and one function `helper` in namespace `App\Demo`
+- **AND** a caller in `App\Demo` writes `\Other\Ns\Helper::run()`, `Other\Helper::run()`, `new \Other\Ns\Helper()`, and `\helper()`
+- **WHEN** the calling file is analyzed
+- **THEN** none of those four references emits a same-namespace `CALLS` or `CONSTRUCTS` edge to the `App\Demo` declarations
+
+#### Scenario: The same namespace in another workspace stays unresolved
+
+- **GIVEN** workspace `ws-a` indexes class `Helper` in namespace `App\Demo`
+- **AND** workspace `ws-b` has no `Helper` declaration and a file in namespace `App\Demo` calls `Helper::run()` with no `use`
+- **WHEN** the `ws-b` file is analyzed
+- **THEN** no `CALLS` edge is emitted to the `ws-a` class
+
+#### Scenario: A same-namespace static call does not target a non-method
+
+- **GIVEN** namespace `App\Demo` contains exactly one class `Helper` whose only member named `run` is a class constant
+- **AND** another file in that namespace and workspace calls `Helper::run()` with no `use`
+- **WHEN** the calling file is analyzed
+- **THEN** no `CALLS` edge is emitted for that call
+
+#### Scenario: A framework loader fact is left in place
+
+- **GIVEN** a method calls `$this->loadModel('User')` and the existing loader rule proves an indexed target
+- **AND** the enclosing class does not declare `loadModel`
+- **WHEN** the file is analyzed
+- **THEN** the existing loader `IMPORTS` fact is still emitted
+- **AND** that fact is not replaced by an enclosing-class member edge
+
 ### Requirement: PHP caller containment and declaration classification
 
 #### Scenario: Method-local binding is not the caller

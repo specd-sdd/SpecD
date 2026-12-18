@@ -668,10 +668,21 @@ function resolveBindingTarget(
   if (fact.targetName === undefined) return undefined
 
   const candidates = findTargetCandidates(fact, symbolLookup)
+  const typedCandidates =
+    fact.sourceKind === BindingSourceKind.Property
+      ? candidates.filter(
+          (candidate) =>
+            candidate.parentId === undefined &&
+            (candidate.kind === SymbolKind.Class ||
+              candidate.kind === SymbolKind.Interface ||
+              candidate.kind === SymbolKind.Enum ||
+              candidate.kind === SymbolKind.Type),
+        )
+      : candidates
   const matchingId =
     fact.targetSymbolId === undefined
-      ? candidates
-      : candidates.filter((candidate) => candidate.id === fact.targetSymbolId)
+      ? typedCandidates
+      : typedCandidates.filter((candidate) => candidate.id === fact.targetSymbolId)
   if (matchingId.length === 1) return matchingId[0]
   return undefined
 }
@@ -858,7 +869,14 @@ function resolveCallTarget(
         .findByFile(receiver.filePath)
         .filter((symbol) => symbol.name === call.name && symbol.parentId === receiver.id),
     )
-    return selectSingleSymbol(symbols)
+    const selected = selectSingleSymbol(symbols)
+    if (
+      selected === undefined ||
+      (selected.kind !== SymbolKind.Method && selected.kind !== SymbolKind.Function)
+    ) {
+      return undefined
+    }
+    return selected
   }
 
   const bindingTargets = environment

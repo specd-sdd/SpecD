@@ -92,6 +92,45 @@ import {
 
 const PHP_CALLABLE_KINDS = new Set<SymbolKind>([SymbolKind.Function, SymbolKind.Method])
 
+/** PHP types that never become a promoted-property receiver binding. */
+const PHP_PRIMITIVE_PROMOTION_TYPES = new Set([
+  'string',
+  'int',
+  'float',
+  'bool',
+  'array',
+  'iterable',
+  'object',
+  'mixed',
+  'void',
+  'never',
+  'null',
+  'false',
+  'true',
+  'callable',
+])
+
+/**
+ * Walks parents to the nearest class, trait, or enum declaration.
+ * @param node - AST node inside a type body.
+ * @returns The enclosing type declaration, or undefined.
+ */
+function findEnclosingPhpTypeDeclaration(node: SgNode): SgNode | undefined {
+  let current: SgNode | null = node.parent()
+  while (current !== null) {
+    const kind = nodeKind(current)
+    if (
+      kind === 'class_declaration' ||
+      kind === 'trait_declaration' ||
+      kind === 'enum_declaration'
+    ) {
+      return current
+    }
+    current = current.parent()
+  }
+  return undefined
+}
+
 /**
  * Represents a dynamic loader fact extracted from a PHP file.
  */
@@ -2090,6 +2129,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
 
     relations.push(...this.extractDynamicLoaderRelations(analysis.filePath, dynamicBindings))
     relations.push(...this.extractHierarchyRelationsFromState(analysis, context))
+    relations.push(...this.sameNamespaceRelations(analysis, context))
 
     context.session.addRelations(
       relations.filter(
@@ -2100,6 +2140,135 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             relation.metadata?.['hierarchyKind'] === 'trait'),
       ),
     )
+    return relations
+  }
+
+  /**
+   * Appends CALLS or CONSTRUCTS for unqualified names that exist once in the file namespace.
+   * Skips names already bound by a same-file declaration or a use import.
+   * @param analysis - Analysis of the calling file.
+   * @param context - Relation build context whose session contains every indexed file.
+   * @returns Relations to append. Empty when the file has no namespace or every name is ambiguous.
+   */
+  private sameNamespaceRelations(
+    analysis: FileAnalysis,
+    context: RelationBuildContext,
+  ): Relation[] {
+    const namespace = analysis.namespace
+    if (namespace === undefined || namespace.length === 0) return []
+
+    const isClassLike = (kind: SymbolKind): boolean =>
+      kind === SymbolKind.Class ||
+      kind === SymbolKind.Interface ||
+      kind === SymbolKind.Enum ||
+      kind === SymbolKind.Type
+
+    const groupKey = (ns: string, name: string, kindGroup: 'type' | 'function'): string =>
+      `${ns}\\${name}\\${kindGroup}`
+
+    const callerWorkspace = splitWorkspaceIdentity(analysis.filePath)?.workspace
+    const groups = new Map<string, SymbolNode[]>()
+    for (const filePath of context.session.getAllFilePaths()) {
+      const other = context.session.getAnalysis(filePath)
+      if (other?.namespace === undefined || other.namespace.length === 0) continue
+      if (splitWorkspaceIdentity(filePath)?.workspace !== callerWorkspace) continue
+      if (context.session.getFileCategory(filePath) === 'test') continue
+      for (const symbol of other.symbols) {
+        if (symbol.parentId !== undefined) continue
+        const kindGroup =
+          symbol.kind === SymbolKind.Function
+            ? 'function'
+            : isClassLike(symbol.kind)
+              ? 'type'
+              : undefined
+        if (kindGroup === undefined) continue
+        const key = groupKey(other.namespace, symbol.name, kindGroup)
+        const list = groups.get(key) ?? []
+        list.push(symbol)
+        groups.set(key, list)
+      }
+    }
+
+    const localTopLevel = new Set(
+      analysis.symbols
+        .filter((symbol) => symbol.parentId === undefined)
+        .map((symbol) => symbol.name),
+    )
+    const boundNames = new Set(
+      analysis.bindingFacts
+        .filter(
+          (fact) =>
+            fact.sourceKind === BindingSourceKind.ImportedType ||
+            fact.sourceKind === BindingSourceKind.FileGlobal ||
+            fact.sourceKind === BindingSourceKind.Receiver,
+        )
+        .map((fact) => fact.name),
+    )
+
+    const relations: Relation[] = []
+    const seen = new Set<string>()
+    for (const call of analysis.callFacts) {
+      if (call.callerSymbolId === undefined) continue
+      if (call.form === CallForm.Member) continue
+      if (call.metadata?.['phpQualifiedName'] === true) continue
+
+      let simpleName: string | undefined
+      let kindGroup: 'type' | 'function' | undefined
+      if (call.form === CallForm.Static) {
+        simpleName = call.receiverName
+        kindGroup = 'type'
+      } else if (call.form === CallForm.Constructor) {
+        simpleName = call.name
+        kindGroup = 'type'
+      } else if (call.form === CallForm.Free) {
+        simpleName = call.name
+        kindGroup = 'function'
+      }
+      if (simpleName === undefined || kindGroup === undefined) continue
+      if (simpleName.includes('\\')) continue
+      if (call.receiverName !== undefined && call.receiverName.includes('\\')) continue
+      if (boundNames.has(simpleName) || localTopLevel.has(simpleName)) continue
+
+      const candidates = groups.get(groupKey(namespace, simpleName, kindGroup)) ?? []
+      if (candidates.length !== 1) continue
+      const target = candidates[0]!
+
+      let targetSymbolId: string | undefined
+      let relationType: RelationType | undefined
+      if (call.form === CallForm.Constructor) {
+        targetSymbolId = target.id
+        relationType = RelationType.Constructs
+      } else if (call.form === CallForm.Free) {
+        if (target.kind !== SymbolKind.Function) continue
+        targetSymbolId = target.id
+        relationType = RelationType.Calls
+      } else if (call.form === CallForm.Static) {
+        if (!isClassLike(target.kind)) continue
+        const members = context.session
+          .findSymbolsByFile(target.filePath)
+          .filter((symbol) => symbol.parentId === target.id && symbol.name === call.name)
+        if (members.length !== 1 || members[0]!.kind !== SymbolKind.Method) continue
+        targetSymbolId = members[0]!.id
+        relationType = RelationType.Calls
+      }
+      if (targetSymbolId === undefined || relationType === undefined) continue
+
+      const key = `${call.callerSymbolId}:${targetSymbolId}:${relationType}:${call.location.line}:${call.location.column}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      relations.push(
+        createRelation({
+          source: call.callerSymbolId,
+          target: targetSymbolId,
+          type: relationType,
+          metadata: {
+            reason: 'php-same-namespace',
+            line: call.location.line,
+            column: call.location.column,
+          },
+        }),
+      )
+    }
     return relations
   }
 
@@ -2587,6 +2756,20 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               typeSymbol.id,
             )
           }
+          // `$this` names the enclosing class/trait/enum; interfaces have no instance receiver.
+          if (k !== 'interface_declaration') {
+            addFact(
+              'this',
+              BindingSourceKind.Receiver,
+              typeName,
+              line,
+              node.range().start.column,
+              line,
+              node.range().start.column,
+              typeSymbol.id,
+              typeSymbol.id,
+            )
+          }
           const baseClause = node.children().find((child) => nodeKind(child) === 'base_clause')
           const baseName = baseClause
             ?.children()
@@ -2631,6 +2814,53 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               node.range().start.line + 1,
               node.range().start.column,
             )
+          }
+        }
+      } else if (k === 'property_promotion_parameter') {
+        const varNode =
+          node.field('name') ?? node.children().find((c) => nodeKind(c) === 'variable_name')
+        const typeNode =
+          node.field('type') ??
+          node.children().find((c) => {
+            const ck = nodeKind(c)
+            return ck === 'named_type' || ck === 'name' || ck === 'qualified_name'
+          })
+        if (varNode && typeNode) {
+          const typeText = typeNode.text().trim()
+          const targetName = getPhpClassTail(typeText)
+          const isSingleClassLike =
+            targetName.length > 0 &&
+            !/[|&?]/.test(typeText) &&
+            !PHP_PRIMITIVE_PROMOTION_TYPES.has(targetName.toLowerCase()) &&
+            (/^[A-Z]/.test(targetName) || typeText.startsWith('\\'))
+          if (isSingleClassLike) {
+            const owner = findEnclosingPhpTypeDeclaration(node)
+            if (owner !== undefined) {
+              const ownerName = owner.field('name')?.text()
+              const ownerLine = owner.range().start.line + 1
+              const ownerSymbol = symbols.find(
+                (symbol) =>
+                  symbol.filePath === filePath &&
+                  symbol.name === ownerName &&
+                  symbol.line === ownerLine,
+              )
+              if (ownerSymbol !== undefined) {
+                const varName = varNode.text().replace(/^\$/, '')
+                if (varName.length > 0) {
+                  addFact(
+                    varName,
+                    BindingSourceKind.Property,
+                    targetName,
+                    node.range().start.line + 1,
+                    node.range().start.column,
+                    node.range().end.line + 1,
+                    node.range().end.column,
+                    ownerSymbol.id,
+                    undefined,
+                  )
+                }
+              }
+            }
           }
         }
       } else if (k === 'function_definition' || k === 'method_declaration') {
@@ -2822,6 +3052,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       options?: {
         readonly isDirectThrowOperand?: boolean
         readonly assignedBindingName?: string | undefined
+        readonly phpQualifiedName?: boolean
       },
     ): void => {
       const location = { filePath, line, column, endLine, endColumn }
@@ -2843,7 +3074,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         ...(options?.assignedBindingName !== undefined
           ? { assignedBindingName: options.assignedBindingName }
           : {}),
-        metadata: undefined,
+        metadata: options?.phpQualifiedName === true ? { phpQualifiedName: true } : undefined,
       })
     }
 
@@ -2865,8 +3096,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             const ck = nodeKind(c)
             return ck === 'name' || ck === 'qualified_name'
           })
-        const className = classChild ? getPhpClassTail(classChild.text().trim()) : undefined
-        if (className) {
+        const rawClassName = classChild?.text().trim()
+        const className = rawClassName ? getPhpClassTail(rawClassName) : undefined
+        if (className && rawClassName !== undefined) {
           addFact(
             CallForm.Constructor,
             className,
@@ -2878,6 +3110,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             {
               isDirectThrowOperand: isDirectThrowOperandNode(node),
               assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+              phpQualifiedName: rawClassName.includes('\\'),
             },
           )
         }
@@ -2886,15 +3119,20 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         const isDirectThrowOperand = isDirectThrowOperandNode(node)
         const assignedBindingName = getAssignedBindingNameForCall(node, scopeKey, writeCounts)
         if (callee && ['name', 'qualified_name'].includes(nodeKind(callee))) {
+          const rawCallee = callee.text().trim()
           addFact(
             CallForm.Free,
-            getPhpClassTail(callee.text().trim()),
+            getPhpClassTail(rawCallee),
             undefined,
             node.range().start.line + 1,
             node.range().start.column,
             node.range().end.line + 1,
             node.range().end.column,
-            { isDirectThrowOperand, assignedBindingName },
+            {
+              isDirectThrowOperand,
+              assignedBindingName,
+              phpQualifiedName: rawCallee.includes('\\'),
+            },
           )
         } else if (callee && nodeKind(callee) === 'variable_name' && isDirectThrowOperand) {
           const varName = callee.text().replace(/^\$/, '')
@@ -2916,11 +3154,12 @@ export class PhpLanguageAdapter implements LanguageAdapter {
         const nameNode = node.field('name')
         if (scope && nameNode && nodeKind(nameNode) === 'name') {
           const scopeKind = nodeKind(scope)
+          const rawScope = scope.text().trim()
           const receiverName =
             scopeKind === 'relative_scope'
-              ? scope.text().trim()
+              ? rawScope
               : scopeKind === 'name' || scopeKind === 'qualified_name'
-                ? getPhpClassTail(scope.text().trim())
+                ? getPhpClassTail(rawScope)
                 : undefined
           if (receiverName) {
             addFact(
@@ -2934,6 +3173,7 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               {
                 isDirectThrowOperand: isDirectThrowOperandNode(node),
                 assignedBindingName: getAssignedBindingNameForCall(node, scopeKey, writeCounts),
+                phpQualifiedName: rawScope.includes('\\'),
               },
             )
           }

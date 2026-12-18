@@ -594,6 +594,1035 @@ class ArticlesController {
     })
   })
 
+  describe('enclosing this, promoted properties, and same-namespace calls', () => {
+    const widgetBody = `class Widget extends BaseWidget {
+    function _helper($x) { }
+    private function build($x) { }
+
+    function first()  { return $this->_helper(1); }
+    function second() { return $this->_helper(2); }
+    function third()  { return $this->build(3); }
+    function fourth() { return $this->missing(4); }
+    function fifth()  { return $this->inherited(5); }
+}`
+
+    const registerAnalyzed = (
+      session: InMemoryIndexSession,
+      filePath: string,
+      content: string,
+      category?: 'source' | 'test',
+    ): FileAnalysis => {
+      const workspace = filePath.includes(':') ? filePath.slice(0, filePath.indexOf(':')) : 'ws'
+      session.registerFile({
+        filePath,
+        projectRelativePath: filePath.includes(':')
+          ? filePath.slice(filePath.indexOf(':') + 1)
+          : filePath,
+        language: 'php',
+        contentHash: 'abc',
+        workspace,
+        ...(category === undefined ? {} : { category }),
+      })
+      return session.registerAnalysis({
+        filePath,
+        analysis: baseAdapter.analyzeFile(filePath, content, {
+          session,
+          workspaceName: workspace,
+        }),
+      })
+    }
+
+    const emptyResolvedImports = (): {
+      importMap: Map<string, string>
+      fileImports: string[]
+      steps: []
+      diagnostics: []
+    } => ({
+      importMap: new Map<string, string>(),
+      fileImports: [],
+      steps: [],
+      diagnostics: [],
+    })
+
+    const resolveCalls = (analysis: FileAnalysis, session: InMemoryIndexSession): Relation[] => {
+      const symbolLookup = {
+        findByName: (name: string, prefix?: string) => session.findSymbolsByName(name, prefix),
+        findByFile: (path: string) => session.findSymbolsByFile(path),
+        findById: (id: string) => session.findSymbolById(id),
+      }
+      const environment = buildScopedBindingEnvironment({
+        analysis,
+        importMap: new Map(),
+        symbolLookup,
+      })
+      return resolveDependencyFacts({ environment, analysis, symbolLookup }).map((dependency) =>
+        createRelation({
+          source: dependency.sourceSymbolId,
+          target: dependency.targetSymbolId,
+          type: dependency.relationType,
+        }),
+      )
+    }
+
+    const assertWidgetThisCalls = (filePath: string, content: string): void => {
+      const session = new InMemoryIndexSession()
+      const analysis = registerAnalyzed(session, filePath, content)
+      const relations = resolveCalls(analysis, session)
+      const byName = (name: string): SymbolNode =>
+        analysis.symbols.find((symbol) => symbol.name === name)!
+      const calls = relations.filter((relation) => relation.type === RelationType.Calls)
+      expect(
+        calls.filter(
+          (relation) =>
+            relation.source === byName('first').id && relation.target === byName('_helper').id,
+        ),
+      ).toHaveLength(1)
+      expect(
+        calls.filter(
+          (relation) =>
+            relation.source === byName('second').id && relation.target === byName('_helper').id,
+        ),
+      ).toHaveLength(1)
+      expect(
+        calls.filter(
+          (relation) =>
+            relation.source === byName('third').id && relation.target === byName('build').id,
+        ),
+      ).toHaveLength(1)
+      expect(calls.some((relation) => relation.source === byName('fourth').id)).toBe(false)
+      expect(analysis.symbols.some((symbol) => symbol.name === 'missing')).toBe(false)
+    }
+
+    it('resolves enclosing $this calls without a namespace', () => {
+      assertWidgetThisCalls('ws:src/Widget.php', `<?php\n${widgetBody}\n`)
+    })
+
+    it('resolves enclosing $this calls inside a declared namespace', () => {
+      assertWidgetThisCalls('ws:src/Widget.php', `<?php\nnamespace App\\Demo;\n${widgetBody}\n`)
+    })
+
+    it('does not invent an inherited $this member on the enclosing class', () => {
+      const content = `<?php
+class BaseWidget {
+  function inherited($x) { }
+}
+${widgetBody}
+`
+      const session = new InMemoryIndexSession()
+      const analysis = registerAnalyzed(session, 'ws:src/Widget.php', content)
+      const relations = resolveCalls(analysis, session)
+      const widget = analysis.symbols.find(
+        (symbol) => symbol.name === 'Widget' && symbol.kind === SymbolKind.Class,
+      )!
+      const fifth = analysis.symbols.find((symbol) => symbol.name === 'fifth')!
+      expect(
+        relations.some(
+          (relation) => relation.type === RelationType.Calls && relation.source === fifth.id,
+        ),
+      ).toBe(false)
+      expect(
+        analysis.symbols.some(
+          (symbol) => symbol.name === 'inherited' && symbol.parentId === widget.id,
+        ),
+      ).toBe(false)
+    })
+
+    it('types $this->repo->find() from a promoted constructor property', () => {
+      const content = `<?php
+class Repo {
+  function find() { }
+}
+class Widget {
+  function __construct(private Repo $repo) { }
+  function useRepo() { return $this->repo->find(); }
+}
+`
+      const session = new InMemoryIndexSession()
+      const analysis = registerAnalyzed(session, 'ws:src/Widget.php', content)
+      const relations = resolveCalls(analysis, session)
+      const useRepo = analysis.symbols.find((symbol) => symbol.name === 'useRepo')!
+      const find = analysis.symbols.find((symbol) => symbol.name === 'find')!
+      const repoBinding = analysis.bindingFacts.find(
+        (fact) => fact.sourceKind === BindingSourceKind.Property && fact.name === 'repo',
+      )
+      expect(repoBinding).toBeDefined()
+      expect(repoBinding?.targetSymbolId).toBeUndefined()
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === useRepo.id &&
+            relation.target === find.id,
+        ),
+      ).toBe(true)
+    })
+
+    it('emits no promoted binding when the type is missing, primitive, or a union', () => {
+      const cases = [
+        `function __construct(private $repo) { }`,
+        `function __construct(private int $repo) { }`,
+        `function __construct(private Repo|Other $repo) { }`,
+        `function __construct(private Repo&Other $repo) { }`,
+        `function __construct(private ?Repo $repo) { }`,
+        `function __construct(private Repo|null $repo) { }`,
+      ]
+      for (const ctor of cases) {
+        const content = `<?php
+class Widget {
+  ${ctor}
+  function useRepo() { return $this->repo->find(); }
+}
+`
+        const session = new InMemoryIndexSession()
+        const analysis = registerAnalyzed(session, 'ws:src/Widget.php', content)
+        expect(
+          analysis.bindingFacts.some(
+            (fact) => fact.sourceKind === BindingSourceKind.Property && fact.name === 'repo',
+          ),
+        ).toBe(false)
+        const relations = resolveCalls(analysis, session)
+        const useRepo = analysis.symbols.find((symbol) => symbol.name === 'useRepo')!
+        expect(
+          relations.some(
+            (relation) => relation.type === RelationType.Calls && relation.source === useRepo.id,
+          ),
+        ).toBe(false)
+      }
+    })
+
+    it('resolves unqualified same-namespace calls without use', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php
+namespace App\\Demo;
+class Helper {
+  function run() { }
+}
+function helper() { }
+`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php
+namespace App\\Demo;
+class Caller {
+  function go() {
+    Helper::run();
+    new Helper();
+    helper();
+  }
+}
+`,
+      )
+      const relations = baseAdapter.buildRelations(caller, {
+        session,
+        resolvedImports: {
+          importMap: new Map(),
+          fileImports: [],
+          steps: [],
+          diagnostics: [],
+        },
+      })
+      const go = caller.symbols.find((symbol) => symbol.name === 'go')!
+      const helperClass = session
+        .findSymbolsByFile('ws:src/Helper.php')
+        .find((symbol) => symbol.name === 'Helper' && symbol.kind === SymbolKind.Class)!
+      const run = session
+        .findSymbolsByFile('ws:src/Helper.php')
+        .find((symbol) => symbol.name === 'run')!
+      const helperFn = session
+        .findSymbolsByFile('ws:src/Helper.php')
+        .find((symbol) => symbol.name === 'helper' && symbol.kind === SymbolKind.Function)!
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === go.id &&
+            relation.target === run.id,
+        ),
+      ).toBe(true)
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Constructs &&
+            relation.source === go.id &&
+            relation.target === helperClass.id,
+        ),
+      ).toBe(true)
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === go.id &&
+            relation.target === helperFn.id,
+        ),
+      ).toBe(true)
+    })
+
+    it('leaves ambiguous, foreign, and imported short names unresolved by namespace index', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/HelperA.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { function run() {} }\n`,
+      )
+      registerAnalyzed(
+        session,
+        'ws:src/HelperB.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { function run() {} }\n`,
+      )
+      const ambiguous = registerAnalyzed(
+        session,
+        'ws:src/Ambiguous.php',
+        `<?php\nnamespace App\\Demo;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      const foreign = registerAnalyzed(
+        session,
+        'ws:src/Other.php',
+        `<?php\nnamespace App\\Other;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      const importedTarget = registerAnalyzed(
+        session,
+        'ws:src/ImportedHelper.php',
+        `<?php\nnamespace Other\\Ns;\nclass Helper { function run() {} }\n`,
+      )
+      const withUse = registerAnalyzed(
+        session,
+        'ws:src/WithUse.php',
+        `<?php\nnamespace App\\Demo;\nuse Other\\Ns\\Helper;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+
+      const emptyImports = {
+        importMap: new Map<string, string>(),
+        fileImports: [] as string[],
+        steps: [],
+        diagnostics: [],
+      }
+      expect(
+        baseAdapter
+          .buildRelations(ambiguous, { session, resolvedImports: emptyImports })
+          .some((relation) => relation.type === RelationType.Calls),
+      ).toBe(false)
+      expect(
+        baseAdapter
+          .buildRelations(foreign, { session, resolvedImports: emptyImports })
+          .some((relation) => relation.type === RelationType.Calls),
+      ).toBe(false)
+
+      const importedHelper = importedTarget.symbols.find(
+        (symbol) => symbol.name === 'Helper' && symbol.kind === SymbolKind.Class,
+      )!
+      const importedRun = importedTarget.symbols.find((symbol) => symbol.name === 'run')!
+      const useRelations = baseAdapter.buildRelations(withUse, {
+        session,
+        resolvedImports: {
+          importMap: new Map([['Helper', importedHelper.id]]),
+          fileImports: [importedTarget.filePath],
+          steps: [],
+          diagnostics: [],
+        },
+      })
+      const go = withUse.symbols.find((symbol) => symbol.name === 'go')!
+      const symbolLookup = {
+        findByName: (name: string, prefix?: string) => session.findSymbolsByName(name, prefix),
+        findByFile: (path: string) => session.findSymbolsByFile(path),
+        findById: (id: string) => session.findSymbolById(id),
+      }
+      const dependencyRelations = resolveDependencyFacts({
+        environment: buildScopedBindingEnvironment({
+          analysis: withUse,
+          importMap: new Map([['Helper', importedHelper.id]]),
+          symbolLookup,
+        }),
+        analysis: withUse,
+        symbolLookup,
+      }).map((dependency) =>
+        createRelation({
+          source: dependency.sourceSymbolId,
+          target: dependency.targetSymbolId,
+          type: dependency.relationType,
+        }),
+      )
+      const all = [...useRelations, ...dependencyRelations]
+      expect(
+        all.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === go.id &&
+            relation.target === importedRun.id,
+        ),
+      ).toBe(true)
+      expect(
+        useRelations.filter(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.metadata?.['reason'] === 'php-same-namespace',
+        ),
+      ).toHaveLength(0)
+    })
+
+    it('keeps a use import when the same short name is unique in the caller namespace', () => {
+      const session = new InMemoryIndexSession()
+      const local = registerAnalyzed(
+        session,
+        'ws:src/LocalHelper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { function run() {} }\n`,
+      )
+      const imported = registerAnalyzed(
+        session,
+        'ws:src/ImportedHelper.php',
+        `<?php\nnamespace Other\\Ns;\nclass Helper { function run() {} }\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nuse Other\\Ns\\Helper;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      const importedHelper = imported.symbols.find(
+        (symbol) => symbol.name === 'Helper' && symbol.kind === SymbolKind.Class,
+      )!
+      const importedRun = imported.symbols.find((symbol) => symbol.name === 'run')!
+      const localRun = local.symbols.find((symbol) => symbol.name === 'run')!
+      const relations = baseAdapter.buildRelations(caller, {
+        session,
+        resolvedImports: {
+          importMap: new Map([['Helper', importedHelper.id]]),
+          fileImports: [imported.filePath],
+          steps: [],
+          diagnostics: [],
+        },
+      })
+      const go = caller.symbols.find((symbol) => symbol.name === 'go')!
+      const symbolLookup = {
+        findByName: (name: string, prefix?: string) => session.findSymbolsByName(name, prefix),
+        findByFile: (path: string) => session.findSymbolsByFile(path),
+        findById: (id: string) => session.findSymbolById(id),
+      }
+      const dependencyRelations = resolveDependencyFacts({
+        environment: buildScopedBindingEnvironment({
+          analysis: caller,
+          importMap: new Map([['Helper', importedHelper.id]]),
+          symbolLookup,
+        }),
+        analysis: caller,
+        symbolLookup,
+      }).map((dependency) =>
+        createRelation({
+          source: dependency.sourceSymbolId,
+          target: dependency.targetSymbolId,
+          type: dependency.relationType,
+        }),
+      )
+      const all = [...relations, ...dependencyRelations]
+      expect(
+        all.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === go.id &&
+            relation.target === importedRun.id,
+        ),
+      ).toBe(true)
+      expect(all.some((relation) => relation.target === localRun.id)).toBe(false)
+      expect(
+        relations.some((relation) => relation.metadata?.['reason'] === 'php-same-namespace'),
+      ).toBe(false)
+    })
+
+    it('does not resolve qualified names through the caller namespace tail', () => {
+      const session = new InMemoryIndexSession()
+      const helper = registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { function run() {} }\nfunction helper() {}\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php
+namespace App\\Demo;
+class Caller {
+  function go() {
+    \\Other\\Ns\\Helper::run();
+    Other\\Helper::run();
+    new \\Other\\Ns\\Helper();
+    \\helper();
+  }
+}
+`,
+      )
+      const relations = baseAdapter.buildRelations(caller, {
+        session,
+        resolvedImports: emptyResolvedImports(),
+      })
+      const helperIds = new Set(helper.symbols.map((symbol) => symbol.id))
+      expect(
+        relations.some(
+          (relation) =>
+            relation.metadata?.['reason'] === 'php-same-namespace' &&
+            helperIds.has(relation.target),
+        ),
+      ).toBe(false)
+    })
+
+    it('does not match the same namespace in another workspace', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws-a:src/Helper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { function run() {} }\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws-b:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      expect(
+        baseAdapter
+          .buildRelations(caller, { session, resolvedImports: emptyResolvedImports() })
+          .some((relation) => relation.type === RelationType.Calls),
+      ).toBe(false)
+    })
+
+    it('does not emit CALLS when the only same-named member is a class constant', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { const run = 1; }\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      expect(
+        baseAdapter
+          .buildRelations(caller, { session, resolvedImports: emptyResolvedImports() })
+          .some((relation) => relation.type === RelationType.Calls),
+      ).toBe(false)
+    })
+
+    it('emits a promoted property binding and no edge when the type is not unique', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(session, 'ws:src/RepoB.php', `<?php\nclass Repo { function find() {} }\n`)
+      const analysis = registerAnalyzed(
+        session,
+        'ws:src/Widget.php',
+        `<?php
+class Repo { function find() {} }
+class Widget {
+  function __construct(private Repo $repo) {}
+  function useRepo() { return $this->repo->find(); }
+}
+`,
+      )
+      const repoBinding = analysis.bindingFacts.find(
+        (fact) => fact.sourceKind === BindingSourceKind.Property && fact.name === 'repo',
+      )
+      expect(repoBinding).toBeDefined()
+      expect(repoBinding?.targetSymbolId).toBeUndefined()
+      const useRepo = analysis.symbols.find((symbol) => symbol.name === 'useRepo')!
+      expect(
+        resolveCalls(analysis, session).some(
+          (relation) => relation.type === RelationType.Calls && relation.source === useRepo.id,
+        ),
+      ).toBe(false)
+    })
+
+    it('types a promoted property from a unique class in another file', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(session, 'ws:src/Repo.php', `<?php\nclass Repo { function find() {} }\n`)
+      const analysis = registerAnalyzed(
+        session,
+        'ws:src/Widget.php',
+        `<?php
+class Widget {
+  function __construct(private Repo $repo) {}
+  function useRepo() { return $this->repo->find(); }
+}
+`,
+      )
+      const useRepo = analysis.symbols.find((symbol) => symbol.name === 'useRepo')!
+      const find = session
+        .findSymbolsByFile('ws:src/Repo.php')
+        .find((symbol) => symbol.name === 'find')!
+      const repoBinding = analysis.bindingFacts.find(
+        (fact) => fact.sourceKind === BindingSourceKind.Property && fact.name === 'repo',
+      )
+      expect(repoBinding).toBeDefined()
+      expect(repoBinding?.targetSymbolId).toBeUndefined()
+      expect(
+        resolveCalls(analysis, session).some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === useRepo.id &&
+            relation.target === find.id,
+        ),
+      ).toBe(true)
+    })
+
+    it('binds this on a trait and an enum and not on an interface', () => {
+      const traitSession = new InMemoryIndexSession()
+      const traitAnalysis = registerAnalyzed(
+        traitSession,
+        'ws:src/Widget.php',
+        `<?php
+trait Widget {
+  function _helper() {}
+  function first() { return $this->_helper(); }
+}
+`,
+      )
+      const enumSession = new InMemoryIndexSession()
+      const enumAnalysis = registerAnalyzed(
+        enumSession,
+        'ws:src/Widget.php',
+        `<?php
+enum Widget {
+  case A;
+  function _helper() {}
+  function first() { return $this->_helper(); }
+}
+`,
+      )
+      for (const [analysis, session] of [
+        [traitAnalysis, traitSession],
+        [enumAnalysis, enumSession],
+      ] as const) {
+        const first = analysis.symbols.find((symbol) => symbol.name === 'first')!
+        const helper = analysis.symbols.find((symbol) => symbol.name === '_helper')!
+        expect(
+          resolveCalls(analysis, session).some(
+            (relation) =>
+              relation.type === RelationType.Calls &&
+              relation.source === first.id &&
+              relation.target === helper.id,
+          ),
+        ).toBe(true)
+      }
+      const interfaceAnalysis = registerAnalyzed(
+        new InMemoryIndexSession(),
+        'ws:src/Widget.php',
+        `<?php\ninterface Widget { function first(); }\n`,
+      )
+      expect(
+        interfaceAnalysis.bindingFacts.some(
+          (fact) => fact.sourceKind === BindingSourceKind.Receiver && fact.name === 'this',
+        ),
+      ).toBe(false)
+    })
+
+    it('does not call a property or a same-name method and property through this', () => {
+      const propertySession = new InMemoryIndexSession()
+      const propertyOnly = registerAnalyzed(
+        propertySession,
+        'ws:src/Widget.php',
+        `<?php
+class Widget {
+  public $label;
+  function read() { return $this->label(); }
+}
+`,
+      )
+      const read = propertyOnly.symbols.find((symbol) => symbol.name === 'read')!
+      expect(
+        resolveCalls(propertyOnly, propertySession).some(
+          (relation) => relation.type === RelationType.Calls && relation.source === read.id,
+        ),
+      ).toBe(false)
+
+      const homonymSession = new InMemoryIndexSession()
+      const homonym = registerAnalyzed(
+        homonymSession,
+        'ws:src/Widget.php',
+        `<?php
+class Widget {
+  public $run;
+  function run() {}
+  function go() { return $this->run(); }
+}
+`,
+      )
+      const go = homonym.symbols.find((symbol) => symbol.name === 'go')!
+      expect(
+        resolveCalls(homonym, homonymSession).some(
+          (relation) => relation.type === RelationType.Calls && relation.source === go.id,
+        ),
+      ).toBe(false)
+    })
+
+    it('does not call a same-namespace method that shares its name with a constant', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { const run = 1; function run() {} }\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      expect(
+        baseAdapter
+          .buildRelations(caller, { session, resolvedImports: emptyResolvedImports() })
+          .some((relation) => relation.type === RelationType.Calls),
+      ).toBe(false)
+    })
+
+    it('records phpQualifiedName on qualified call facts only', () => {
+      const session = new InMemoryIndexSession()
+      const analysis = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php
+namespace App\\Demo;
+class Caller {
+  function go() {
+    \\Other\\Ns\\Helper::run();
+    new \\Other\\Ns\\Helper();
+    \\helper();
+    Helper::run();
+  }
+}
+`,
+      )
+      const qualified = analysis.callFacts.filter(
+        (fact) => fact.metadata?.['phpQualifiedName'] === true,
+      )
+      expect(qualified).toHaveLength(3)
+      expect(
+        qualified.some(
+          (fact) =>
+            fact.form === CallForm.Static && fact.receiverName === 'Helper' && fact.name === 'run',
+        ),
+      ).toBe(true)
+      expect(
+        qualified.some((fact) => fact.form === CallForm.Constructor && fact.name === 'Helper'),
+      ).toBe(true)
+      expect(qualified.some((fact) => fact.form === CallForm.Free && fact.name === 'helper')).toBe(
+        true,
+      )
+      expect(
+        analysis.callFacts.some(
+          (fact) =>
+            fact.form === CallForm.Static &&
+            fact.receiverName === 'Helper' &&
+            fact.name === 'run' &&
+            fact.metadata?.['phpQualifiedName'] !== true,
+        ),
+      ).toBe(true)
+    })
+
+    it('does not resolve a same-namespace name declared only in a test file', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:tests/Helper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { function run() {} }\n`,
+        'test',
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      expect(
+        baseAdapter
+          .buildRelations(caller, { session, resolvedImports: emptyResolvedImports() })
+          .some((relation) => relation.type === RelationType.Calls),
+      ).toBe(false)
+    })
+
+    it('keeps a promoted call when a function and another workspace share the type name', () => {
+      const session = new InMemoryIndexSession()
+      const repo = registerAnalyzed(
+        session,
+        'ws:src/Repo.php',
+        `<?php\nclass Repo { function find() {} }\n`,
+      )
+      registerAnalyzed(session, 'ws:src/repo-fn.php', `<?php\nfunction Repo() {}\n`)
+      registerAnalyzed(session, 'ws-b:src/Repo.php', `<?php\nclass Repo { function find() {} }\n`)
+      const analysis = registerAnalyzed(
+        session,
+        'ws:src/Widget.php',
+        `<?php
+class Widget {
+  function __construct(private Repo $repo) {}
+  function useRepo() { return $this->repo->find(); }
+}
+`,
+      )
+      const useRepo = analysis.symbols.find((symbol) => symbol.name === 'useRepo')!
+      const find = repo.symbols.find((symbol) => symbol.name === 'find')!
+      const repoBinding = analysis.bindingFacts.find(
+        (fact) => fact.sourceKind === BindingSourceKind.Property && fact.name === 'repo',
+      )
+      expect(repoBinding).toBeDefined()
+      expect(repoBinding?.targetSymbolId).toBeUndefined()
+      expect(
+        resolveCalls(analysis, session).some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === useRepo.id &&
+            relation.target === find.id,
+        ),
+      ).toBe(true)
+    })
+
+    it('does not call this when the only member is a class constant or an enum case', () => {
+      const constantSession = new InMemoryIndexSession()
+      const constantClass = registerAnalyzed(
+        constantSession,
+        'ws:src/Widget.php',
+        `<?php
+class Widget {
+  const run = 1;
+  function go() { return $this->run(); }
+}
+`,
+      )
+      const enumSession = new InMemoryIndexSession()
+      const enumType = registerAnalyzed(
+        enumSession,
+        'ws:src/Widget.php',
+        `<?php
+enum Widget {
+  case A;
+  function go() { return $this->A(); }
+}
+`,
+      )
+      for (const [analysis, session] of [
+        [constantClass, constantSession],
+        [enumType, enumSession],
+      ] as const) {
+        const go = analysis.symbols.find((symbol) => symbol.name === 'go')!
+        expect(
+          resolveCalls(analysis, session).some(
+            (relation) => relation.type === RelationType.Calls && relation.source === go.id,
+          ),
+        ).toBe(false)
+      }
+    })
+
+    it('does not emit a same-namespace call when a property shares the method name', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper { public $run; function run() {} }\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nclass C { function go() { Helper::run(); } }\n`,
+      )
+      expect(
+        baseAdapter
+          .buildRelations(caller, { session, resolvedImports: emptyResolvedImports() })
+          .some((relation) => relation.type === RelationType.Calls),
+      ).toBe(false)
+    })
+
+    it('keeps one file-global edge for a namespaced same-file call', () => {
+      const session = new InMemoryIndexSession()
+      const analysis = registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php
+namespace App\\Demo;
+class Helper {
+  function run() {}
+  function go() { Helper::run(); }
+}
+`,
+      )
+      const go = analysis.symbols.find((symbol) => symbol.name === 'go')!
+      const run = analysis.symbols.find((symbol) => symbol.name === 'run')!
+      const calls = resolveCalls(analysis, session).filter(
+        (relation) =>
+          relation.type === RelationType.Calls &&
+          relation.source === go.id &&
+          relation.target === run.id,
+      )
+      expect(calls).toHaveLength(1)
+      const relations = baseAdapter.buildRelations(analysis, {
+        session,
+        resolvedImports: emptyResolvedImports(),
+      })
+      expect(
+        relations.some((relation) => relation.metadata?.['reason'] === 'php-same-namespace'),
+      ).toBe(false)
+    })
+
+    it('keeps a promoted call when members share the type name', () => {
+      const session = new InMemoryIndexSession()
+      const repo = registerAnalyzed(
+        session,
+        'ws:src/Repo.php',
+        `<?php\nclass Repo { function find() {} }\n`,
+      )
+      registerAnalyzed(
+        session,
+        'ws:src/Other.php',
+        `<?php
+class Other {
+  public $Repo;
+  const Repo = 1;
+  function Repo() {}
+}
+`,
+      )
+      const analysis = registerAnalyzed(
+        session,
+        'ws:src/Widget.php',
+        `<?php
+class Widget {
+  function __construct(private Repo $repo) {}
+  function useRepo() { return $this->repo->find(); }
+}
+`,
+      )
+      const useRepo = analysis.symbols.find((symbol) => symbol.name === 'useRepo')!
+      const find = repo.symbols.find((symbol) => symbol.name === 'find')!
+      const repoBinding = analysis.bindingFacts.find(
+        (fact) => fact.sourceKind === BindingSourceKind.Property && fact.name === 'repo',
+      )
+      expect(repoBinding).toBeDefined()
+      expect(repoBinding?.targetSymbolId).toBeUndefined()
+      expect(
+        resolveCalls(analysis, session).some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === useRepo.id &&
+            relation.target === find.id,
+        ),
+      ).toBe(true)
+    })
+
+    it('suppresses a promoted call for a second interface, trait, or enum', () => {
+      const cases = [
+        `<?php\ninterface Repo { function find(); }\n`,
+        `<?php\ntrait Repo { function find() {} }\n`,
+        `<?php\nenum Repo { case A; function find() {} }\n`,
+      ]
+      for (const extra of cases) {
+        const session = new InMemoryIndexSession()
+        registerAnalyzed(session, 'ws:src/Repo.php', `<?php\nclass Repo { function find() {} }\n`)
+        registerAnalyzed(session, 'ws:src/Extra.php', extra)
+        const analysis = registerAnalyzed(
+          session,
+          'ws:src/Widget.php',
+          `<?php
+class Widget {
+  function __construct(private Repo $repo) {}
+  function useRepo() { return $this->repo->find(); }
+}
+`,
+        )
+        const binding = analysis.bindingFacts.find(
+          (fact) => fact.sourceKind === BindingSourceKind.Property && fact.name === 'repo',
+        )
+        expect(binding).toBeDefined()
+        expect(binding?.targetSymbolId).toBeUndefined()
+        const useRepo = analysis.symbols.find((symbol) => symbol.name === 'useRepo')!
+        expect(
+          resolveCalls(analysis, session).some(
+            (relation) => relation.type === RelationType.Calls && relation.source === useRepo.id,
+          ),
+        ).toBe(false)
+      }
+    })
+
+    it('resolves a class and a function that share a simple name', () => {
+      const session = new InMemoryIndexSession()
+      const helper = registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php
+namespace App\\Demo;
+class Helper { function run() {} }
+function Helper() {}
+`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php
+namespace App\\Demo;
+class C {
+  function go() {
+    Helper::run();
+    Helper();
+  }
+}
+`,
+      )
+      const relations = baseAdapter.buildRelations(caller, {
+        session,
+        resolvedImports: emptyResolvedImports(),
+      })
+      const go = caller.symbols.find((symbol) => symbol.name === 'go')!
+      const run = helper.symbols.find((symbol) => symbol.name === 'run')!
+      const helperFn = helper.symbols.find(
+        (symbol) => symbol.name === 'Helper' && symbol.kind === SymbolKind.Function,
+      )!
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === go.id &&
+            relation.target === run.id,
+        ),
+      ).toBe(true)
+      expect(
+        relations.some(
+          (relation) =>
+            relation.type === RelationType.Calls &&
+            relation.source === go.id &&
+            relation.target === helperFn.id,
+        ),
+      ).toBe(true)
+    })
+
+    it('keeps the loadModel import when the enclosing class has no loadModel method', () => {
+      const session = new InMemoryIndexSession()
+      const modelPath = 'php-app:app/models/user.php'
+      registerAnalyzed(
+        session,
+        modelPath,
+        `<?php\nclass User { public function save(): void {} }\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'php-app:app/controllers/posts_controller.php',
+        `<?php\nclass PostsController {\n  public function index() {\n    $this->loadModel('User');\n  }\n}\n`,
+      )
+      const relations = baseAdapter.buildRelations(caller, {
+        session,
+        resolvedImports: emptyResolvedImports(),
+      })
+      expect(relations).toContainEqual(
+        expect.objectContaining({
+          source: 'php-app:app/controllers/posts_controller.php',
+          target: modelPath,
+          type: RelationType.Imports,
+        }),
+      )
+      expect(relations.some((relation) => relation.type === RelationType.Calls)).toBe(false)
+      const index = caller.symbols.find((symbol) => symbol.name === 'index')!
+      expect(
+        resolveCalls(caller, session).some(
+          (relation) => relation.type === RelationType.Calls && relation.source === index.id,
+        ),
+      ).toBe(false)
+    })
+  })
+
   describe('extractImportedNames', () => {
     it('parses use statement', () => {
       const code = '<?php\nuse App\\Models\\User;'

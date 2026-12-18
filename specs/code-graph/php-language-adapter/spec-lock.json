@@ -13,18 +13,21 @@
     {
       "file": "code-graph:src/infrastructure/tree-sitter/php-language-adapter.ts",
       "symbols": [
+        "PhpLanguageAdapter.extractBindingFactsFromData",
+        "findEnclosingPhpTypeDeclaration",
+        "PhpLanguageAdapter.sameNamespaceRelations",
+        "PhpLanguageAdapter.buildRelations",
         "PhpLanguageAdapter",
-        "getAssignedBindingNameForCall",
-        "extractBindingFactsFromData",
-        "collectPhpReturnTypeReferenceNames"
+        "extractCallFactsFromData",
+        "sameNamespaceRelations"
       ]
     },
     {
       "file": "code-graph:test/infrastructure/tree-sitter/php-language-adapter.spec.ts"
     },
     {
-      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
-      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+      "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
+      "symbols": ["resolveCallTarget", "resolveBindingTarget"]
     }
   ],
   "optimizations": {
