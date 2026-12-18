@@ -371,6 +371,34 @@
 - **THEN** persisted files, documents, symbols, relations, specs, reference facts, coverage, and search results are identical between clean full rebuild and incremental rebuild
 - **AND** peak host and worker memory usage is substantially reduced
 
+### Requirement: Out-of-process Pass 1 chunk analysis
+
+#### Scenario: Chunking splits large file sets by both byte budget and file count
+
+- **GIVEN** a workspace containing more code files than the per-chunk file cap (default 250) even when total source size is under 1 MiB
+- **WHEN** Pass 1 groups files into chunks
+- **THEN** the files are partitioned into multiple chunks respecting both the byte budget and the per-chunk file cap
+
+#### Scenario: Qualifying chunks execute in recyclable child processes via JSONL staging
+
+- **GIVEN** `IndexCodeGraph` configured with `ChildProcessPass1ChunkAnalyzer` and a qualifying chunk of built-in-language source files
+- **WHEN** Pass 1 executes
+- **THEN** the chunk is analyzed in a short-lived child process spawned with `--expose-gc`
+- **AND** per-file drafts are streamed via a temporary JSONL file inside `stageDir` and deleted once ingested
+- **AND** the child process exits upon chunk completion so native parser RSS is returned to the OS
+
+#### Scenario: Small chunks and custom adapters fall back transparently to in-process Pass 1
+
+- **GIVEN** a chunk below the worker minimum file threshold or containing a language handled by a custom adapter not built into the worker
+- **WHEN** Pass 1 executes
+- **THEN** `IndexCodeGraph` analyzes the chunk in-process using per-file epoch disposal and `setImmediate` yields without spawning a worker child process
+
+#### Scenario: Out-of-process and in-process Pass 1 produce identical persisted graph content
+
+- **GIVEN** a multi-workspace repository fixture with code files, documents, and cross-file references
+- **WHEN** the fixture is indexed once in-process and once through `ChildProcessPass1ChunkAnalyzer`
+- **THEN** persisted files, documents, symbols, relations, specs, reference facts, coverage, and search results are identical
+
 ### Requirement: Parser resource lifecycle
 
 #### Scenario: Epoch is closed after every analysed file
@@ -450,6 +478,13 @@
 - **WHEN** the session state is inspected
 - **THEN** the `napi-keepalive` adapter-state key does not exist
 - **AND** no collection of parser-owned resources is reachable from the session
+
+#### Scenario: Non-empty epoch close yields the event loop after GC on every file
+
+- **GIVEN** an adapter that registers a parser resource for every analysed file
+- **WHEN** Pass 1 analyses multiple files
+- **THEN** after closing each non-empty epoch and requesting GC, the indexer yields via `setImmediate` before beginning the next file
+- **AND** closing an empty epoch (0 registered resources) does not trigger a GC request or parser-drain yield
 
 ### Requirement: Per-file size limit
 

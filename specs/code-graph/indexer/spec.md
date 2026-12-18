@@ -184,6 +184,17 @@ In addition, the indexer SHALL enforce the following memory bounds across the in
 - **Chunked bulk writes and intermediate cleanup**: Pass 2 intermediate maps (`resolvedImportsByFile`, `importedSymbolByLocalName`) SHALL be cleared as soon as their consuming phase finishes, and `referenceFacts`, `observations`, `specs`, and final cross-file/spec relations SHALL be written to `writeSession` in bounded batches rather than single monolithic payloads.
 - **No duplicate incremental hydration**: Unchanged files already hydrated via `hydratePersistedFile` MUST NOT be re-fetched or re-registered into `IndexSession`, avoiding duplicate entries in `symbolsByName` and redundant `FileAnalysis` objects.
 
+### Requirement: Out-of-process Pass 1 chunk analysis
+
+To reclaim native parser RSS deterministically between chunks on medium-to-large repositories, `IndexCodeGraph` SHALL support delegating Pass 1 code-file analysis through an optional `Pass1ChunkAnalyzer` application port (`abstract class` in `application/ports/`):
+
+- **Bounded chunk sizing**: Pass 1 chunking SHALL enforce both a byte budget (default 1 MiB) and a per-chunk file cap (default 250 files) so multi-hundred-file repositories split into multiple recyclable chunks.
+- **Qualifying chunk delegation**: When a `Pass1ChunkAnalyzer` is injected and a chunk meets the analyzer's eligibility criteria (minimum code-file threshold and all chunk languages supported by the analyzer), `IndexCodeGraph` SHALL delegate analysis of the chunk's code files to the analyzer.
+- **Streaming JSONL handoff and process recycling**: A child-process implementation of `Pass1ChunkAnalyzer` SHALL spawn a short-lived Node child process with `--expose-gc` in `execArgv` per chunk, execute per-file `analyzeFile` followed by parser epoch disposal and per-file `setImmediate` yield, stream each file's `FileAnalysisDraft` (or typed per-file error) as line-delimited JSON (JSONL) into the run-scoped `stageDir`, and exit cleanly when the chunk completes so the OS reclaims 100% of native parser RSS.
+- **Parent ingestion and cleanup**: `IndexCodeGraph` SHALL read the JSONL file line-by-line, register each analyzed file and analysis into `IndexSession`, emit the same per-file progress/diagnostic events, write `pass1-meta-*` and `pass1-analysis-*` staging chunks, and remove the temporary JSONL file in a `finally` block.
+- **Transparent in-process fallback**: When no `Pass1ChunkAnalyzer` is injected, when a chunk has fewer code files than the worker threshold, or when a chunk contains a language not supported by the analyzer (such as a custom test adapter), `IndexCodeGraph` SHALL execute Pass 1 in-process with the same per-file epoch disposal and event-loop yield semantics.
+- **Exact graph-content equivalence**: Out-of-process Pass 1 execution and in-process Pass 1 execution MUST produce identical persisted files, documents, symbols, relations, specs, reference facts, coverage, and search results.
+
 ### Requirement: Parser resource lifecycle
 
 The indexing session SHALL expose a parser-resource scope. A language adapter that parses with a library holding native, WASM, or otherwise explicitly managed memory SHALL register what it parsed in that scope, optionally together with a disposal function when its library requires explicit release. Adapters whose libraries need no retention or release SHALL register nothing. The indexer and the session MUST NOT depend on any specific parsing library, node type, or binding, and an adapter MUST NOT keep parser objects in adapter-private session state.
@@ -192,7 +203,8 @@ The indexer SHALL close the scope's current epoch after every file it begins to 
 
 1. run every registered disposal function, in reverse registration order, so that a failing disposal neither prevents the remaining disposals nor replaces the error that caused the exit;
 2. drop every reference held by the scope;
-3. request a garbage collection when the epoch held at least one registered resource and the host exposes one, as a best-effort action that has no effect when it is unavailable. Closing an epoch that held nothing performs no garbage-collection request.
+3. request a garbage collection when the epoch held at least one registered resource and the host exposes one, as a best-effort action that has no effect when it is unavailable. Closing an epoch that held nothing performs no garbage-collection request;
+4. yield the event loop (`setImmediate`) after requesting garbage collection when the epoch held at least one registered resource, so N-API / native finalizers queued by garbage collection execute before the next file begins rather than accumulating across batches.
 
 A disposal failure SHALL be reported as a typed diagnostic and MUST NOT fail the run on its own.
 

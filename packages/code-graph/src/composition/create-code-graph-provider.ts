@@ -19,6 +19,7 @@ import { readInstalledCodeGraphVersion } from '../application/use-cases/_shared/
 import { NodeResolutionManifestSource } from '../infrastructure/fs/node-resolution-manifest-source.js'
 import { VcsRepositoryRootSource } from '../infrastructure/vcs/vcs-repository-root-source.js'
 import { NodeWorkspaceAccessibilitySource } from '../infrastructure/fs/node-workspace-accessibility-source.js'
+import { ChildProcessPass1ChunkAnalyzer } from '../infrastructure/pass1-worker/child-process-pass1-chunk-analyzer.js'
 import { type WorkspaceIndexTarget } from '../domain/value-objects/index-options.js'
 
 const DEFAULT_GRAPH_STORE_ID = 'sqlite'
@@ -63,8 +64,12 @@ export function createCodeGraphProvider(
   registry.register(new GoLanguageAdapter())
   registry.register(new PhpLanguageAdapter())
 
+  const customAdapterLanguages = new Set<string>()
   for (const adapter of graphOptions?.adapters ?? []) {
     registry.register(adapter)
+    for (const language of adapter.languages()) {
+      customAdapterLanguages.add(language)
+    }
   }
 
   const manifestSource = new NodeResolutionManifestSource()
@@ -74,6 +79,7 @@ export function createCodeGraphProvider(
     manifestSource,
     new VcsRepositoryRootSource(createVcsAdapter),
     new NodeWorkspaceAccessibilitySource(),
+    new ChildProcessPass1ChunkAnalyzer({ excludedLanguages: customAdapterLanguages }),
   )
 
   const workspaceTargets = isSpecdConfig(options)

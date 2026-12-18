@@ -1,0 +1,16 @@
+- op: added
+  description: 'Require CodeGraphProvider to wire ChildProcessPass1ChunkAnalyzer into IndexCodeGraph by default while keeping worker adapters internal'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: CodeGraphProvider facade$'
+  content: |
+    ### Requirement: Pass 1 chunk analyzer wiring
+
+    `CodeGraphProvider` SHALL instantiate a built-in `ChildProcessPass1ChunkAnalyzer` and inject it into `IndexCodeGraph` by default so Pass 1 code parsing runs in recyclable `--expose-gc` child processes for qualifying chunks.
+
+    - The concrete `ChildProcessPass1ChunkAnalyzer` adapter, its worker protocol, and the `pass1-worker-child` entry point MUST live under `infrastructure/pass1-worker/` and MUST NOT be exported from the public package barrel (`src/public.ts`).
+    - All existing `CodeGraphProvider` public method signatures, lifecycle invariants, and persisted graph semantics SHALL remain unchanged.

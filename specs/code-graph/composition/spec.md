@@ -39,6 +39,13 @@ callers MUST NOT use recreation as ordinary indexing maintenance: the SDK forced
 reindex orchestration is the supported recovery path. Worker protocol operations and
 lock-helper methods remain internal.
 
+### Requirement: Pass 1 chunk analyzer wiring
+
+`CodeGraphProvider` SHALL instantiate a built-in `ChildProcessPass1ChunkAnalyzer` and inject it into `IndexCodeGraph` by default so Pass 1 code parsing runs in recyclable `--expose-gc` child processes for qualifying chunks.
+
+- The concrete `ChildProcessPass1ChunkAnalyzer` adapter, its worker protocol, and the `pass1-worker-child` entry point MUST live under `infrastructure/pass1-worker/` and MUST NOT be exported from the public package barrel (`src/public.ts`).
+- All existing `CodeGraphProvider` public method signatures, lifecycle invariants, and persisted graph semantics SHALL remain unchanged.
+
 ### Requirement: Filtered-impact provider surface
 
 `CodeGraphProvider` SHALL accept the shared typed impact filter on its symbol, file, multi-file, spec, and public-binding impact operations. Each operation SHALL delegate the complete request through the existing lifecycle and single availability-validation boundary and SHALL return an already-filtered deterministic impact result.

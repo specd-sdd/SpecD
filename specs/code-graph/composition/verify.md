@@ -27,6 +27,19 @@
 - **WHEN** `resolveFileSelector()` is called with a project-relative path
 - **THEN** it resolves correctly to the canonical graph identity
 
+### Requirement: Pass 1 chunk analyzer wiring
+
+#### Scenario: CodeGraphProvider wires ChildProcessPass1ChunkAnalyzer by default
+
+- **GIVEN** a `CodeGraphProvider` created through `createCodeGraphProvider`
+- **WHEN** `provider.index(...)` runs on a qualifying repository
+- **THEN** `IndexCodeGraph` receives a `ChildProcessPass1ChunkAnalyzer` instance without altering public `CodeGraphProvider` signatures or graph outputs
+
+#### Scenario: Pass 1 worker implementation stays internal to infrastructure
+
+- **WHEN** the public package entry point (`src/public.ts`) is inspected
+- **THEN** `ChildProcessPass1ChunkAnalyzer`, worker protocol types, and the worker child entry point are not exported
+
 ### Requirement: Filtered-impact provider surface
 
 #### Scenario: Facade delegates one complete filtered request

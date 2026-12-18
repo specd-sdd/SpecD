@@ -18,7 +18,7 @@
   "implementation": [
     {
       "file": "code-graph:src/application/use-cases/index-code-graph.ts",
-      "symbols": ["IndexCodeGraph"]
+      "symbols": ["IndexCodeGraph", "groupIntoChunks"]
     },
     {
       "file": "code-graph:test/application/use-cases/index-code-graph-incremental.spec.ts"
@@ -226,6 +226,30 @@
     {
       "file": "code-graph:src/application/services/decode-textual-content.ts",
       "symbols": ["decodeTextualContent"]
+    },
+    {
+      "file": "code-graph:src/application/ports/pass1-chunk-analyzer.ts",
+      "symbols": [
+        "Pass1ChunkAnalyzer",
+        "Pass1ChunkFileInput",
+        "Pass1ChunkRequest",
+        "Pass1DraftJsonlRecord",
+        "Pass1ChunkResult"
+      ]
+    },
+    {
+      "file": "code-graph:src/infrastructure/pass1-worker/pass1-worker-protocol.ts",
+      "symbols": ["resolvePass1WorkerPath", "Pass1WorkerRunMessage", "Pass1WorkerChildMessage"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/pass1-worker/pass1-worker-child.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/pass1-worker/child-process-pass1-chunk-analyzer.ts",
+      "symbols": ["ChildProcessPass1ChunkAnalyzer", "ChildProcessPass1ChunkAnalyzerOptions"]
+    },
+    {
+      "file": "code-graph:package.json"
     }
   ],
   "optimizations": {
