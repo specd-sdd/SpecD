@@ -10,7 +10,16 @@
     "core:change-list-entry",
     "core:change-repository-port"
   ],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/application/use-cases/list-drafts.ts",
+      "symbols": ["ListDrafts"]
+    },
+    {
+      "file": "core:src/composition/use-cases/list-drafts.ts",
+      "symbols": ["createListDrafts"]
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "ListDrafts returns drafted ChangeRepository list entries unchanged; default limit 100; no content.",

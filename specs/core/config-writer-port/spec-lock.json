@@ -11,7 +11,11 @@
     },
     {
       "file": "core:src/infrastructure/fs/config-writer.ts",
-      "symbols": ["FsConfigWriter"]
+      "symbols": ["FsConfigWriter", "FsConfigWriter.initProject"]
+    },
+    {
+      "file": "core:src/composition/config-writer.ts",
+      "symbols": ["createConfigWriter"]
     }
   ],
   "optimizations": {

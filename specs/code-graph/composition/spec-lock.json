@@ -18,22 +18,132 @@
   ],
   "implementation": [
     {
-      "file": "code-graph:test/composition/code-graph-provider.spec.ts"
+      "file": "code-graph:test/composition/code-graph-provider.spec.ts",
+      "symbols": ["CodeGraphProvider"]
     },
     {
-      "file": "code-graph:src/public.ts"
+      "file": "code-graph:src/public.ts",
+      "symbols": ["CODE_GRAPH_VERSION"]
     },
     {
-      "file": "code-graph:src/composition/code-graph-provider.ts"
+      "file": "code-graph:src/composition/code-graph-provider.ts",
+      "symbols": [
+        "CodeGraphProvider.getCoveredFiles",
+        "CodeGraphProvider.getCoveredSymbols",
+        "CodeGraphProvider.analyzeSpecImpact",
+        "CodeGraphProvider",
+        "CodeGraphProviderImpl",
+        "resolveSymbolReferences",
+        "getExactPublicBinding"
+      ]
     },
     {
-      "file": "code-graph:src/composition/create-code-graph-provider.ts"
+      "file": "code-graph:src/composition/create-code-graph-provider.ts",
+      "symbols": ["createCodeGraphProvider", "createGraphStoreRegistry"]
     },
     {
-      "file": "code-graph:src/composition/graph-store-factory.ts"
+      "file": "code-graph:src/composition/graph-store-factory.ts",
+      "symbols": ["GraphStoreFactory", "CodeGraphCompositionOptions", "CodeGraphOptions"]
     },
     {
       "file": "code-graph:test/barrel.spec.ts"
+    },
+    {
+      "file": "code-graph:src/application/services/resolve-graph-selector.ts",
+      "symbols": ["resolveFileSelector", "resolveSymbolSelector", "normalizeFileSelectorPath"]
+    },
+    {
+      "file": "code-graph:test/application/services/resolve-graph-selector.spec.ts"
+    },
+    {
+      "file": "code-graph:src/index.ts"
+    },
+    {
+      "file": "code-graph:src/application/services/bootstrap-graph-config.ts",
+      "symbols": ["createBootstrapGraphConfig"]
+    },
+    {
+      "file": "code-graph:src/application/services/build-project-graph-config.ts",
+      "symbols": ["buildProjectGraphConfig"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/index-lock.ts",
+      "symbols": ["acquireGraphIndexLock", "assertGraphIndexUnlocked", "getGraphIndexLockPath"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/index-options.ts",
+      "symbols": ["WorkspaceIndexTarget", "DiscoveredSpec"]
+    },
+    {
+      "file": "code-graph:src/domain/errors/spec-not-found-error.ts",
+      "symbols": ["SpecNotFoundError"]
+    },
+    {
+      "file": "code-graph:src/application/index.ts"
+    },
+    {
+      "file": "code-graph:src/composition/index.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/sqlite/sqlite-runtime-descriptor.ts",
+      "symbols": ["SqliteRuntimeDescriptor"]
+    },
+    {
+      "file": "code-graph:src/composition/create-sqlite-graph-store-factory.ts",
+      "symbols": ["createSqliteGraphStoreFactory", "SqliteGraphStoreFactoryOptions"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/sqlite/sqlite-graph-store.ts",
+      "symbols": ["SQLiteGraphStore", "beginBulkIndexSession", "bulkLoad"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/adapter-registry.ts",
+      "symbols": ["AdapterRegistry"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/typescript-language-adapter.ts",
+      "symbols": ["TypeScriptLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/python-language-adapter.ts",
+      "symbols": ["PythonLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/php-language-adapter.ts",
+      "symbols": ["PhpLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/go-language-adapter.ts",
+      "symbols": ["GoLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:test/composition/create-sqlite-graph-store-factory.spec.ts"
+    },
+    {
+      "file": "code-graph:test/composition/host-use-case-factories.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/errors/invalid-graph-selector-error.ts"
+    },
+    {
+      "file": "code-graph:test/domain/errors/specd-code-graph-error.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/errors/graph-storage-recovery-required-error.ts",
+      "symbols": ["GraphStorageRecoveryRequiredError"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/impact-result.ts",
+      "symbols": [
+        "IMPACT_RESULT_TYPES",
+        "ImpactResultType",
+        "ImpactResultFilter",
+        "ImpactResult",
+        "SpecImpactResult"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/index.ts"
     }
   ],
   "optimizations": {

@@ -23,7 +23,12 @@
         "GraphIndexWorkerProtocolError",
         "GraphIndexWorkerExitError",
         "GraphIndexWorkerSignalError",
-        "GraphIndexProgressHandlerError"
+        "GraphIndexProgressHandlerError",
+        "SDK_VERSION",
+        "createGetGraphHealth",
+        "GetGraphHealthInput",
+        "GraphSpecNotFoundError",
+        "openSpecdHost"
       ]
     },
     {
@@ -46,6 +51,9 @@
     },
     {
       "file": "sdk:test/orchestration/run-index-project-graph.spec.ts"
+    },
+    {
+      "file": "sdk:src/core-reexports.ts"
     }
   ],
   "optimizations": {

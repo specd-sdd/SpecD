@@ -12,6 +12,10 @@
   "implementation": [
     {
       "file": "core:src/composition/use-cases/draft-change.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/draft-change.ts",
+      "symbols": ["DraftChange"]
     }
   ]
 }

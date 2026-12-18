@@ -8,7 +8,17 @@
     "default:_global/conventions",
     "default:_global/cross-platform"
   ],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "default:.gitattributes"
+    },
+    {
+      "file": "default:package.json"
+    },
+    {
+      "file": "default:packages/sdk/test/fixtures/publish-shaped-worker-consumer.ts"
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "Vitest: unit mocks ports; integration uses os.tmpdir(); POSIX+Windows-safe; verify _global/cross-platform; no snapshots.",

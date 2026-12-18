@@ -21,11 +21,35 @@
         "shouldRenderImportDiagnostics",
         "formatImportDiagnosticsText",
         "formatTextIndexResult",
-        "registerGraphIndex"
+        "registerGraphIndex",
+        "toLargeFilePathsEntry",
+        "yamlScalar",
+        "escapeGitignorePattern"
       ]
     },
     {
-      "file": "cli:test/commands/graph-index.spec.ts"
+      "file": "cli:test/commands/graph-index.spec.ts",
+      "symbols": ["graph index"]
+    },
+    {
+      "file": "cli:src/commands/graph/resolve-graph-cli-context.ts"
+    },
+    {
+      "file": "cli:src/graph-index-task.ts",
+      "symbols": [
+        "CliGraphIndexContextDescriptor",
+        "CliGraphIndexTaskInput",
+        "CliGraphIndexProgress",
+        "runGraphIndexTask"
+      ]
+    },
+    {
+      "file": "cli:test/graph-index-task.spec.ts",
+      "symbols": ["runGraphIndexTask"]
+    },
+    {
+      "file": "cli:test/commands/graph-index-integration.spec.ts",
+      "symbols": ["graph index integration"]
     }
   ],
   "optimizations": {

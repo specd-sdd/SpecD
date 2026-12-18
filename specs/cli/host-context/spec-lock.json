@@ -7,10 +7,22 @@
   "implementation": [
     {
       "file": "cli:src/helpers/cli-context.ts",
-      "symbols": ["resolveCliContext"]
+      "symbols": ["resolveCliContext", "buildCliKernelOptions"]
     },
     {
       "file": "cli:test/helpers/cli-context.spec.ts"
+    },
+    {
+      "file": "cli:src/helpers/sdk-host.ts",
+      "symbols": ["resolveSdkHostContext"]
+    },
+    {
+      "file": "cli:src/helpers/cli-context-types.ts",
+      "symbols": ["CliContext"]
+    },
+    {
+      "file": "cli:src/load-config.ts",
+      "symbols": ["loadConfig"]
     }
   ],
   "optimizations": {

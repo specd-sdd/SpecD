@@ -15,13 +15,117 @@
       "file": "default:docs/guide/cli.md"
     },
     {
-      "file": "default:apps/public-web/sidebars.ts"
+      "file": "default:apps/public-web/sidebars.ts",
+      "symbols": ["sidebars"]
     },
     {
       "file": "default:docs/guide/index.md"
     },
     {
       "file": "default:packages/cli/test/documentation-coverage.spec.ts"
+    },
+    {
+      "file": "default:docs/adr/0022-split-archive-index-and-detail-models.md"
+    },
+    {
+      "file": "default:docs/sdk/index.md"
+    },
+    {
+      "file": "default:docs/adr/0015-use-case-level-composition.md"
+    },
+    {
+      "file": "default:docs/adr/0018-graduated-composition-levels.md"
+    },
+    {
+      "file": "default:docs/core/examples/implementing-a-port.md"
+    },
+    {
+      "file": "default:docs/core/overview.md"
+    },
+    {
+      "file": "default:docs/core/ports.md"
+    },
+    {
+      "file": "default:docs/core/services.md"
+    },
+    {
+      "file": "default:docs/guide/workspaces.md"
+    },
+    {
+      "file": "default:docs/core/use-cases.md"
+    },
+    {
+      "file": "default:docs/skills/skills-template-rendering.md"
+    },
+    {
+      "file": "default:docs/guide/custom-schemas.md"
+    },
+    {
+      "file": "default:docs/cli/specs.md"
+    },
+    {
+      "file": "default:docs/cli/project.md"
+    },
+    {
+      "file": "default:docs/cli/plugins.md"
+    },
+    {
+      "file": "default:docs/cli/guide.md"
+    },
+    {
+      "file": "default:docs/guide/configuration.md"
+    },
+    {
+      "file": "default:docs/guide/configuration-examples.md"
+    },
+    {
+      "file": "default:docs/guide/context-compilation.md"
+    },
+    {
+      "file": "default:docs/guide/schemas.md"
+    },
+    {
+      "file": "default:docs/guide/installation.md"
+    },
+    {
+      "file": "default:apps/public-web/src/lib/public-docs-config.ts",
+      "symbols": ["publicDocsHref"]
+    },
+    {
+      "file": "default:docs/guide/code-graph.md"
+    },
+    {
+      "file": "default:docs/guide/philosophy.md"
+    },
+    {
+      "file": "default:docs/guide/skills.md"
+    },
+    {
+      "file": "default:docs/guide/specs.md"
+    },
+    {
+      "file": "default:docs/guide/getting-started.md"
+    },
+    {
+      "file": "default:docs/guide/what-is-specd.md"
+    },
+    {
+      "file": "default:apps/public-web/test/lib/public-docs-config.spec.ts"
+    },
+    {
+      "file": "default:apps/public-web/test/components/landing-page.spec.tsx"
+    },
+    {
+      "file": "default:apps/public-web/test/lib/sidebar-config.spec.ts"
+    },
+    {
+      "file": "default:docs/guide/workflow.md"
+    },
+    {
+      "file": "default:docs/schemas/schema-format.md"
+    },
+    {
+      "file": "default:packages/cli/test/configuration-coverage.spec.ts"
     }
   ],
   "optimizations": {

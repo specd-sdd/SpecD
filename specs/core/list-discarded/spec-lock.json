@@ -11,7 +11,16 @@
     "core:composition-resolver",
     "core:change-list-entry"
   ],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/application/use-cases/list-discarded.ts",
+      "symbols": ["ListDiscarded"]
+    },
+    {
+      "file": "core:src/composition/use-cases/list-discarded.ts",
+      "symbols": ["createListDiscarded"]
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "ListDiscarded returns discarded ChangeRepository list entries unchanged; default limit 100; no content.",

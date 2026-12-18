@@ -4,5 +4,10 @@
     "version": 1
   },
   "dependsOn": [],
-  "implementation": []
+  "implementation": [
+    {
+      "file": "cli:src/helpers/read-stdin.ts",
+      "symbols": ["readStdin"]
+    }
+  ]
 }

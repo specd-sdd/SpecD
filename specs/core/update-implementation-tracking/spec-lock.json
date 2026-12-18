@@ -11,7 +11,11 @@
     },
     {
       "file": "core:src/application/use-cases/update-implementation-tracking.ts",
-      "symbols": ["UpdateImplementationTracking"]
+      "symbols": [
+        "UpdateImplementationTracking",
+        "UpdateImplementationTracking.execute",
+        "UpdateImplementationTracking._validateMutation"
+      ]
     },
     {
       "file": "core:src/domain/services/same-tracked-file.ts",
@@ -19,6 +23,10 @@
     },
     {
       "file": "core:test/application/use-cases/update-implementation-tracking.spec.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/update-implementation-tracking.ts",
+      "symbols": ["resolveUpdateImplementationTrackingDeps"]
     }
   ],
   "optimizations": {

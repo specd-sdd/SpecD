@@ -22,7 +22,10 @@
     },
     {
       "file": "core:src/application/use-cases/get-spec-context.ts",
-      "symbols": ["GetSpecContext"]
+      "symbols": ["GetSpecContext", "GetSpecContextInput", "SpecContextEntry", "_buildEntry"]
+    },
+    {
+      "file": "core:src/composition/use-cases/get-spec-context.ts"
     }
   ],
   "optimizations": {

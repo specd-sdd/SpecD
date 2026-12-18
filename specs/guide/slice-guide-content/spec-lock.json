@@ -7,7 +7,14 @@
   "implementation": [
     {
       "file": "guide:src/application/queries/get-guide-section-query.ts",
-      "symbols": ["GetGuideSectionQuery"]
+      "symbols": ["GetGuideSectionQuery", "GetGuideSectionInput"]
+    },
+    {
+      "file": "guide:src/application/queries/slice-guide-lines.ts",
+      "symbols": ["sliceGuideLines", "formatWithLineNumbers"]
+    },
+    {
+      "file": "guide:test/unit/application/slicing.test.ts"
     }
   ],
   "optimizations": {

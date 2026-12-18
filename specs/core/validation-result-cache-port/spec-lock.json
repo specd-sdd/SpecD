@@ -7,11 +7,19 @@
   "implementation": [
     {
       "file": "core:src/application/ports/validation-result-cache.ts",
-      "symbols": ["ValidationSourceStamps", "ValidationResultCache"]
+      "symbols": ["ValidationSourceStamps", "ValidationResultCache", "ValidationCacheLookupResult"]
     },
     {
       "file": "core:src/infrastructure/fs/fs-validation-result-cache.ts",
-      "symbols": ["FsValidationResultCache"]
+      "symbols": [
+        "FsValidationResultCache",
+        "ValidationIndexMeta",
+        "stampsFromSpec",
+        "ValidationStoredStamps"
+      ]
+    },
+    {
+      "file": "core:src/ports.ts"
     }
   ],
   "optimizations": {

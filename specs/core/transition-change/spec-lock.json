@@ -17,7 +17,20 @@
   "implementation": [
     {
       "file": "core:src/application/use-cases/transition-change.ts",
-      "symbols": ["TransitionChange.execute"]
+      "symbols": [
+        "TransitionChange.execute",
+        "TransitionChangeResult",
+        "TransitionChangeInput",
+        "ApprovalGates",
+        "TransitionChange"
+      ]
+    },
+    {
+      "file": "core:src/composition/use-cases/transition-change.ts",
+      "symbols": ["createTransitionChange", "TransitionChangeDeps", "resolveTransitionChangeDeps"]
+    },
+    {
+      "file": "core:test/application/use-cases/transition-change.spec.ts"
     }
   ],
   "optimizations": {

@@ -7,11 +7,19 @@
   "implementation": [
     {
       "file": "skills:src/domain/skill.ts",
-      "symbols": ["Skill"]
+      "symbols": ["Skill", "SkillTemplate"]
     },
     {
       "file": "skills:src/domain/skill-template-metadata.ts",
       "symbols": ["SkillTemplateMetadata"]
+    },
+    {
+      "file": "skills:src/domain/errors/specd-skills-error.ts",
+      "symbols": ["SpecdSkillsError"]
+    },
+    {
+      "file": "skills:src/domain/errors/skill-not-found-error.ts",
+      "symbols": ["SkillNotFoundError"]
     }
   ],
   "optimizations": {

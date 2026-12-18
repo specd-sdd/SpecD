@@ -4,5 +4,17 @@
     "version": 1
   },
   "dependsOn": ["core:project-metadata", "core:composition-resolver", "core:get-spec-metadata"],
-  "implementation": []
+  "implementation": [
+    {
+      "file": "core:src/application/use-cases/update-project-metadata.ts",
+      "symbols": [
+        "UpdateProjectMetadataInput",
+        "UpdateProjectMetadataResult",
+        "UpdateProjectMetadata"
+      ]
+    },
+    {
+      "file": "core:src/composition/use-cases/update-project-metadata.ts"
+    }
+  ]
 }

@@ -6,7 +6,12 @@
   "dependsOn": ["core:config", "default:_global/architecture", "core:composition-resolver"],
   "implementation": [
     {
-      "file": "core:src/composition/use-cases/get-config.ts"
+      "file": "core:src/composition/use-cases/get-config.ts",
+      "symbols": ["createGetConfig"]
+    },
+    {
+      "file": "core:src/application/use-cases/get-config.ts",
+      "symbols": ["GetConfig"]
     }
   ],
   "optimizations": {

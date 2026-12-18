@@ -21,6 +21,10 @@
     },
     {
       "file": "sdk:test/orchestration/run-graph-hotspots.spec.ts"
+    },
+    {
+      "file": "sdk:src/orchestration/project-relative-path.ts",
+      "symbols": ["toProjectRelativePath", "splitWorkspaceIdentity"]
     }
   ]
 }

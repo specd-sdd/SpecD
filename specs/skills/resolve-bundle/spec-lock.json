@@ -7,6 +7,14 @@
   "implementation": [
     {
       "file": "skills:test/template-workflow.spec.ts"
+    },
+    {
+      "file": "skills:test/resolve-bundle.spec.ts",
+      "symbols": ["ResolveBundle"]
+    },
+    {
+      "file": "skills:src/application/use-cases/resolve-bundle.ts",
+      "symbols": ["ResolveBundle", "ResolveBundleInput", "ResolveBundleOutput"]
     }
   ],
   "optimizations": {

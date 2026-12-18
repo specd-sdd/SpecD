@@ -16,7 +16,7 @@
   "implementation": [
     {
       "file": "guide:src/composition/guide-engine.ts",
-      "symbols": ["createGuideEngine"]
+      "symbols": ["createGuideEngine", "GuideEngine", "GuideEngineOptions"]
     },
     {
       "file": "guide:src/public.ts"
@@ -37,6 +37,9 @@
     },
     {
       "file": "guide:src/index.ts"
+    },
+    {
+      "file": "guide:test/integration/guide-engine.test.ts"
     }
   ],
   "optimizations": {

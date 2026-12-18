@@ -10,6 +10,15 @@
     },
     {
       "file": "default:pnpm-lock.yaml"
+    },
+    {
+      "file": "default:.github/workflows/ci.yml"
+    },
+    {
+      "file": "default:.gitignore"
+    },
+    {
+      "file": "default:pnpm-workspace.yaml"
     }
   ],
   "optimizations": {

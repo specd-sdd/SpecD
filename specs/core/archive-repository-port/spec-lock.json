@@ -17,6 +17,14 @@
     {
       "file": "core:src/infrastructure/fs/archive-repository.ts",
       "symbols": ["FsArchiveRepository"]
+    },
+    {
+      "file": "core:src/application/ports/archive-repository.ts",
+      "symbols": ["ArchivePathEntry", "ArchiveListOptions", "ArchiveRepository"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/manifest-change-loader.ts",
+      "symbols": ["loadChangeFromManifest"]
     }
   ],
   "optimizations": {

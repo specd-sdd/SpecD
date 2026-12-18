@@ -18,6 +18,9 @@
     },
     {
       "file": "core:test/application/use-cases/update-spec-deps.spec.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/update-spec-deps.ts"
     }
   ]
 }

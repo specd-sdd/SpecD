@@ -12,6 +12,9 @@
         "BuildProjectStatusSnapshotOptions",
         "BuildProjectStatusSnapshotResult"
       ]
+    },
+    {
+      "file": "sdk:test/orchestration/build-project-status-snapshot.spec.ts"
     }
   ],
   "optimizations": {

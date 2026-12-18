@@ -21,6 +21,25 @@
     },
     {
       "file": "code-graph:test/infrastructure/index-lock.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/services/is-graph-stale.ts",
+      "symbols": ["isGraphStale"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/_shared/compute-graph-fingerprint.ts",
+      "symbols": [
+        "detectFingerprintMismatch",
+        "computeGraphFingerprint",
+        "GRAPH_STATS_FINGERPRINT_WARNING"
+      ]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/get-graph-health.ts",
+      "symbols": ["GetGraphHealth"]
+    },
+    {
+      "file": "code-graph:test/application/use-cases/staleness-detection.verify.spec.ts"
     }
   ],
   "optimizations": {

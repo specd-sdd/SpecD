@@ -7,7 +7,7 @@
   "implementation": [
     {
       "file": "guide:src/application/queries/get-guide-outline-query.ts",
-      "symbols": ["GetGuideOutlineQuery"]
+      "symbols": ["GetGuideOutlineQuery", "GetGuideOutlineInput"]
     },
     {
       "file": "guide:test/unit/application/queries.spec.ts"

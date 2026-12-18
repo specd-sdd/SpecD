@@ -15,6 +15,40 @@
     {
       "file": "cli:src/commands/guide-sdk/index.ts",
       "symbols": ["registerGuideSdkCommand"]
+    },
+    {
+      "file": "cli:src/errors/specd-cli-error.ts",
+      "symbols": ["SpecdCliError"]
+    },
+    {
+      "file": "cli:src/errors/cli-validation-error.ts",
+      "symbols": ["CliValidationError"]
+    },
+    {
+      "file": "cli:src/formatter.ts",
+      "symbols": ["parseFormat", "output"]
+    },
+    {
+      "file": "cli:src/helpers/parse-comma-values.ts",
+      "symbols": ["parseCommaSeparatedValues"]
+    },
+    {
+      "file": "cli:src/helpers/list-pagination.ts"
+    },
+    {
+      "file": "cli:src/commands/change/validate.ts"
+    },
+    {
+      "file": "cli:src/helpers/table.ts"
+    },
+    {
+      "file": "cli:src/index.ts"
+    },
+    {
+      "file": "cli:test/helpers/table.spec.ts"
+    },
+    {
+      "file": "cli:test/configuration-coverage.spec.ts"
     }
   ],
   "optimizations": {

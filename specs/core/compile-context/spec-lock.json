@@ -36,7 +36,14 @@
     },
     {
       "file": "core:src/application/use-cases/compile-context.ts",
-      "symbols": ["CompileContext"]
+      "symbols": [
+        "CompileContext",
+        "CompileContextResult",
+        "CompileContext.execute",
+        "_renderFromMetadata",
+        "CompileContextConfig",
+        "CompileContextInput"
+      ]
     },
     {
       "file": "core:src/application/use-cases/resolve-context-specs.ts",
@@ -59,6 +66,54 @@
     },
     {
       "file": "core:test/application/use-cases/configured-context-parity.spec.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/compile-context.ts",
+      "symbols": ["createCompileContext", "CompileContextDeps", "resolveCompileContextDeps"]
+    },
+    {
+      "file": "core:src/composition/build-compile-context-config.ts",
+      "symbols": ["buildCompileContextConfig"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/merge-compile-context-config.ts",
+      "symbols": ["mergeCompileContextRuntimeOverrides"]
+    },
+    {
+      "file": "core:test/composition/build-compile-context-config.spec.ts"
+    },
+    {
+      "file": "core:test/application/use-cases/_shared/merge-compile-context-config.spec.ts"
+    },
+    {
+      "file": "core:test/application/use-cases/compile-context.spec.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/compile-context-fingerprint.ts",
+      "symbols": ["compileContextFingerprint", "FingerprintInput"]
+    },
+    {
+      "file": "core:test/composition/use-cases/compile-context.spec.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/materialize-context-spec-metadata.ts",
+      "symbols": ["appendMaterializationDiagnostics"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/context-warning.ts",
+      "symbols": ["ContextWarning"]
+    },
+    {
+      "file": "core:src/domain/services/parse-metadata.ts",
+      "symbols": ["SpecMetadata", "specMetadataSchema", "strictSpecMetadataSchema"]
+    },
+    {
+      "file": "core:src/application/use-cases/generate-spec-metadata.ts",
+      "symbols": ["buildFreshOptimizationProjections"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/depends-on-traversal.ts",
+      "symbols": ["traverseDependsOn", "TraverseDependsOnOptions"]
     }
   ],
   "optimizations": {

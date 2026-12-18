@@ -22,7 +22,8 @@
         "GetProjectSummary",
         "GetProjectSummaryInput",
         "GetProjectSummaryResult",
-        "execute"
+        "execute",
+        "ProjectChangeSummaryEntry"
       ]
     },
     {
@@ -35,6 +36,13 @@
     },
     {
       "file": "core:test/application/use-cases/get-project-summary.spec.ts"
+    },
+    {
+      "file": "core:src/composition/kernel.ts",
+      "symbols": ["createKernel"]
+    },
+    {
+      "file": "core:test/composition/kernel-get-config.spec.ts"
     }
   ],
   "optimizations": {

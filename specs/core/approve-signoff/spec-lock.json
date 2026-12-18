@@ -13,6 +13,10 @@
   "implementation": [
     {
       "file": "core:src/composition/use-cases/approve-signoff.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/approve-signoff.ts",
+      "symbols": ["ApproveSignoff"]
     }
   ]
 }

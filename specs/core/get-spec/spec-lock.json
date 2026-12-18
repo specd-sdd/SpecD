@@ -13,6 +13,9 @@
     {
       "file": "core:src/application/use-cases/get-spec.ts",
       "symbols": ["GetSpec"]
+    },
+    {
+      "file": "core:src/composition/use-cases/get-spec.ts"
     }
   ]
 }

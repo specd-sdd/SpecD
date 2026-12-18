@@ -10,7 +10,12 @@
       "symbols": ["computeHotspots"]
     },
     {
-      "file": "code-graph:test/domain/services/compute-hotspots.spec.ts"
+      "file": "code-graph:test/domain/services/compute-hotspots.spec.ts",
+      "symbols": ["computeHotspots"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/hotspot-result.ts",
+      "symbols": ["HotspotOptions", "HotspotResult", "DEFAULT_HOTSPOT_KINDS"]
     }
   ]
 }

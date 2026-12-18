@@ -13,5 +13,14 @@
     "core:get-spec-metadata",
     "core:composition-resolver"
   ],
-  "implementation": []
+  "implementation": [
+    {
+      "file": "core:src/application/use-cases/list-specs.ts",
+      "symbols": ["ListSpecs"]
+    },
+    {
+      "file": "core:src/composition/use-cases/list-specs.ts",
+      "symbols": ["resolveListSpecsDeps"]
+    }
+  ]
 }

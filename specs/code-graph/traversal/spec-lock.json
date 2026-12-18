@@ -11,18 +11,81 @@
   "implementation": [
     {
       "file": "code-graph:src/domain/services/get-upstream.ts",
-      "symbols": ["getUpstream"]
+      "symbols": ["getUpstream", "getIncomingRelationsBatch"]
     },
     {
       "file": "code-graph:src/domain/services/get-downstream.ts",
-      "symbols": ["getDownstream"]
+      "symbols": ["getDownstream", "getOutgoingRelationsBatch"]
     },
     {
       "file": "code-graph:src/domain/services/analyze-impact.ts",
-      "symbols": ["analyzeResolvedSymbolImpact", "analyzeImpact"]
+      "symbols": [
+        "analyzeResolvedSymbolImpact",
+        "analyzeImpact",
+        "analyzePublicBindingImpact",
+        "analyzeImpactDetails"
+      ]
     },
     {
-      "file": "code-graph:test/domain/services/traversal.spec.ts"
+      "file": "code-graph:test/domain/services/traversal.spec.ts",
+      "symbols": ["analyzeImpact"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/impact-result.ts",
+      "symbols": [
+        "SpecImpactResult",
+        "ImpactResult",
+        "FileImpactResult",
+        "IMPACT_RESULT_TYPES",
+        "ImpactResultType",
+        "ImpactResultFilter",
+        "OmittedCounts",
+        "PhysicalDependencyEvidence",
+        "LogicalAffectedTarget",
+        "PhysicalOnlyAffectedTarget",
+        "SemanticAffectedTarget",
+        "SemanticImpactCounts",
+        "ResolvedSymbolImpactResult"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/services/analyze-spec-impact.ts",
+      "symbols": ["analyzeSpecImpact", "analyzeFilteredSpecImpact", "loadCoveredSymbols"]
+    },
+    {
+      "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
+      "symbols": ["lookupBindingFacts"]
+    },
+    {
+      "file": "code-graph:src/domain/services/analyze-file-impact.ts",
+      "symbols": [
+        "analyzeFileImpact",
+        "ImpactExecutionContext",
+        "IMPACT_CONCURRENCY",
+        "createMemoizedReadStore",
+        "analyzeFileImpactDetails",
+        "collectFilteredCoveringSpecs",
+        "collectCoveringSpecs"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/services/map-with-concurrency.ts",
+      "symbols": ["mapWithConcurrency"]
+    },
+    {
+      "file": "code-graph:test/integration/sqlite-wide-traversal.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/services/analyze-files-impact.ts",
+      "symbols": ["analyzeFilesImpact", "materializesImpactType"]
+    },
+    {
+      "file": "code-graph:src/domain/services/collect-impact-specs.ts",
+      "symbols": ["collectImpactSpecIds", "collectLogicalCoveringSpecs"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/search-code-graph.ts",
+      "symbols": ["SearchCodeGraph"]
     }
   ],
   "optimizations": {

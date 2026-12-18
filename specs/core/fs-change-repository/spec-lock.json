@@ -21,10 +21,20 @@
     },
     {
       "file": "core:src/infrastructure/fs/change-repository.ts",
-      "symbols": ["FsChangeRepository"]
+      "symbols": [
+        "FsChangeRepository",
+        "_persistManifest",
+        "_reconcileChangeUnderLock",
+        "deriveManifestUpdatedAt",
+        "changeToManifest"
+      ]
     },
     {
       "file": "core:test/infrastructure/fs/move-dir.spec.ts"
+    },
+    {
+      "file": "core:src/infrastructure/fs/fs-index-cache-base.ts",
+      "symbols": ["FsIndexCache", "_ensureFresh"]
     }
   ],
   "optimizations": {

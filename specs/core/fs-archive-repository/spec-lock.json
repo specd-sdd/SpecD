@@ -21,7 +21,11 @@
     },
     {
       "file": "core:src/infrastructure/fs/archive-repository.ts",
-      "symbols": ["FsArchiveRepository"]
+      "symbols": ["FsArchiveRepository", "_expandPattern"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/fs-index-cache-base.ts",
+      "symbols": ["FsIndexCache", "_ensureFresh"]
     }
   ]
 }

@@ -17,7 +17,18 @@
         "resolvePythonAssignedBindingName",
         "extractBindingFactsFromData",
         "collectPythonTypeReferenceNames",
-        "normalizePythonTypeName"
+        "normalizePythonTypeName",
+        "readPythonProjectName",
+        "collectClassInfo",
+        "buildRelations",
+        "headerHasParseError",
+        "linkReExports",
+        "resolvePythonRoute",
+        "extractReExports",
+        "classifyPythonAll",
+        "pythonTopLevelPackageDir",
+        "resolveRelativeImportPath",
+        "normalizePythonDistName"
       ]
     },
     {
@@ -26,6 +37,12 @@
     {
       "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
       "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
+    },
+    {
+      "file": "code-graph:test/integration/go-selectors-python-reexports.spec.ts"
+    },
+    {
+      "file": "code-graph:test/application/use-cases/index-code-graph.package-imports.languages.spec.ts"
     }
   ],
   "optimizations": {

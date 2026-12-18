@@ -7,7 +7,11 @@
   "implementation": [
     {
       "file": "core:src/application/ports/implementation-detector.ts",
-      "symbols": ["ImplementationDetectorOptions", "ImplementationDetector"]
+      "symbols": [
+        "ImplementationDetectorOptions",
+        "ImplementationDetector",
+        "ImplementationDetector.detectModifiedFiles"
+      ]
     },
     {
       "file": "core:src/infrastructure/vcs/vcs-implementation-detector.ts",

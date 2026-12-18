@@ -19,6 +19,14 @@
     },
     {
       "file": "guide:test/unit/application/queries.spec.ts"
+    },
+    {
+      "file": "guide:src/domain/errors/specd-guide-error.ts",
+      "symbols": ["SpecdGuideError"]
+    },
+    {
+      "file": "guide:src/domain/errors/guide-section-not-found-error.ts",
+      "symbols": ["GuideSectionNotFoundError"]
     }
   ],
   "optimizations": {

@@ -12,7 +12,31 @@
   "implementation": [
     {
       "file": "code-graph:src/application/use-cases/get-graph-health.ts",
-      "symbols": ["CoverageCompleteness", "CoverageWarning", "GetGraphHealthResult"]
+      "symbols": [
+        "CoverageCompleteness",
+        "CoverageWarning",
+        "GetGraphHealthResult",
+        "GetGraphHealthInput",
+        "GetGraphHealth"
+      ]
+    },
+    {
+      "file": "code-graph:src/composition/use-cases/get-graph-health.ts",
+      "symbols": ["createGetGraphHealth"]
+    },
+    {
+      "file": "code-graph:src/application/ports/code-graph-host-port.ts",
+      "symbols": ["CodeGraphHostPort"]
+    },
+    {
+      "file": "code-graph:test/application/use-cases/index-project-graph-integration.spec.ts"
+    },
+    {
+      "file": "code-graph:src/application/use-cases/discover-files.ts",
+      "symbols": ["discoverFiles"]
+    },
+    {
+      "file": "code-graph:test/application/use-cases/get-graph-health.spec.ts"
     }
   ],
   "optimizations": {

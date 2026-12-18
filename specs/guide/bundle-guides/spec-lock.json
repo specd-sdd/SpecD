@@ -13,7 +13,8 @@
         "compareStrings",
         "compileGuide",
         "collectMarkdownFiles",
-        "compileCollections"
+        "compileCollections",
+        "parseFrontmatter"
       ]
     },
     {
@@ -22,7 +23,8 @@
         "resolveSourcePath",
         "isDeclaredInWorkspace",
         "generateSdkApiTopics",
-        "buildTopicNameIndex"
+        "buildTopicNameIndex",
+        "loadApiEntryPoints"
       ]
     },
     {
@@ -33,6 +35,21 @@
     },
     {
       "file": "guide:test/unit/scripts/typedoc-entrypoints.spec.ts"
+    },
+    {
+      "file": "guide:scripts/bundle-guides.ts",
+      "symbols": ["parseFrontmatter", "extractSections", "compileGuide", "bundleAllCollections"]
+    },
+    {
+      "file": "guide:test/unit/infrastructure/bundle.test.ts"
+    },
+    {
+      "file": "guide:scripts/markdown-formatter.ts",
+      "symbols": ["formatGeneratedBody"]
+    },
+    {
+      "file": "guide:src/infrastructure/adapters/prebundled-guide-catalog-adapter.ts",
+      "symbols": ["loadCatalog"]
     }
   ]
 }

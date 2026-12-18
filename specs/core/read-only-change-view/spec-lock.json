@@ -4,7 +4,12 @@
     "version": 1
   },
   "dependsOn": ["core:change"],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/domain/read-only-change-view.ts",
+      "symbols": ["toDraftedChangeView", "toDiscardedChangeView"]
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "ReadOnlyChangeView: shared read accessors for drafted/discarded; no mutate or Change unwrap.",

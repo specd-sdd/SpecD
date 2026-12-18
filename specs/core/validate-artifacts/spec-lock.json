@@ -24,6 +24,13 @@
     {
       "file": "core:src/application/use-cases/_shared/compute-artifact-hash.ts",
       "symbols": ["computeArtifactHash"]
+    },
+    {
+      "file": "core:src/application/use-cases/validate-artifacts.ts",
+      "symbols": ["ValidateArtifacts"]
+    },
+    {
+      "file": "core:src/composition/use-cases/validate-artifacts.ts"
     }
   ],
   "optimizations": {

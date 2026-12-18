@@ -13,10 +13,14 @@
   "implementation": [
     {
       "file": "cli:src/commands/plugins/install.ts",
-      "symbols": ["installPluginsWithKernel"]
+      "symbols": ["installPluginsWithKernel", "registerPluginsInstall"]
     },
     {
       "file": "cli:test/commands/plugins.spec.ts"
+    },
+    {
+      "file": "cli:src/commands/plugins/get-declared-plugins.ts",
+      "symbols": ["getDeclaredPlugins"]
     }
   ],
   "optimizations": {

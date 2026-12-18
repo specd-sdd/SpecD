@@ -11,13 +11,18 @@
   ],
   "implementation": [
     {
-      "file": "cli:src/commands/change/status.ts"
+      "file": "cli:src/commands/change/status.ts",
+      "symbols": ["registerChangeStatus", "resolveStatusSchemaDag", "renderDag"]
     },
     {
       "file": "cli:test/commands/change-status.spec.ts"
     },
     {
       "file": "cli:test/commands/change-implementation-review-integration.spec.ts"
+    },
+    {
+      "file": "cli:src/commands/change/_implementation-tracking.ts",
+      "symbols": ["GraphHint", "EnrichedImplementationTracking", "enrichImplementationTracking"]
     }
   ],
   "optimizations": {

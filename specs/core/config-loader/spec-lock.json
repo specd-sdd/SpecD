@@ -15,7 +15,53 @@
   "implementation": [
     {
       "file": "core:src/infrastructure/fs/config-loader.ts",
-      "symbols": ["FsConfigLoader"]
+      "symbols": [
+        "FsConfigLoader",
+        "FsConfigLoaderOptions",
+        "constructor",
+        "load",
+        "resolvePath",
+        "_resolveCascade",
+        "_buildConfig",
+        "parseRawAdapter",
+        "resolveAdapterBinding"
+      ]
+    },
+    {
+      "file": "core:src/composition/config-loader.ts",
+      "symbols": ["createDefaultConfigLoader"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/config-cascade.ts",
+      "symbols": [
+        "LayerExtendsZodSchema",
+        "RemovalMatcherZodSchema",
+        "LayerRemovalZodSchema",
+        "LayerRawZodSchema",
+        "candidateSortKey",
+        "discoverCandidateFiles",
+        "findCandidateDirectory",
+        "determineExtendsMode",
+        "parseCascadeLayer",
+        "resolveActiveChain",
+        "resolveForcedCascade",
+        "matchesContextEntry",
+        "findContextEntryIndex",
+        "applyRemovals",
+        "mergeActiveLayers",
+        "tryLoadEnvFiles",
+        "applyEnvOverrides"
+      ]
+    },
+    {
+      "file": "core:src/infrastructure/fs/path-platform.ts",
+      "symbols": ["isPathInside"]
+    },
+    {
+      "file": "core:test/infrastructure/fs/config-loader-root-containment.spec.ts"
+    },
+    {
+      "file": "core:test/infrastructure/fs/config-loader.spec.ts"
     }
   ],
   "optimizations": {

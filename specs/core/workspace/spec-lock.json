@@ -4,7 +4,20 @@
     "version": 1
   },
   "dependsOn": ["core:config", "core:spec-id-format"],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/domain/services/windows-device-name.ts",
+      "symbols": ["isWindowsDeviceName"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/config-loader.ts",
+      "symbols": ["FsConfigLoader"]
+    },
+    {
+      "file": "core:src/application/ports/config-schema.ts",
+      "symbols": ["WorkspaceRawZodSchema"]
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "Named unit grouping specs, codeRoot, schemas, ownership; every spec belongs to one workspace; lookups are workspace-qualified.",

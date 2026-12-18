@@ -11,7 +11,8 @@
   ],
   "implementation": [
     {
-      "file": "cli:src/commands/discarded/list.ts"
+      "file": "cli:src/commands/discarded/list.ts",
+      "symbols": ["registerDiscardedList"]
     }
   ]
 }

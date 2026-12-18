@@ -12,6 +12,25 @@
     {
       "file": "guide:src/domain/models/guide-topic.ts",
       "symbols": ["GuideTopic"]
+    },
+    {
+      "file": "guide:src/domain/models/guide-summary.ts",
+      "symbols": ["GuideSummary"]
+    },
+    {
+      "file": "guide:src/domain/models/guide-outline.ts",
+      "symbols": ["GuideOutline"]
+    },
+    {
+      "file": "guide:src/domain/models/guide-search-hit.ts",
+      "symbols": ["GuideSearchHit"]
+    },
+    {
+      "file": "guide:test/unit/domain/models.test.ts"
+    },
+    {
+      "file": "guide:src/domain/models/guide-section.ts",
+      "symbols": ["GuideSection"]
     }
   ],
   "optimizations": {

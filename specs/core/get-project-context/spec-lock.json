@@ -18,7 +18,7 @@
   "implementation": [
     {
       "file": "core:src/application/use-cases/get-project-context.ts",
-      "symbols": ["GetProjectContext"]
+      "symbols": ["GetProjectContext", "GetProjectContextInput"]
     },
     {
       "file": "core:test/application/use-cases/get-project-context.spec.ts"
@@ -26,6 +26,17 @@
     {
       "file": "core:src/application/use-cases/_shared/resolve-configured-context-specs.ts",
       "symbols": ["resolveConfiguredContextSpecs"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/project-metadata-freshness.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/get-project-context.ts",
+      "symbols": ["createGetProjectContext"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/materialize-context-spec-metadata.ts",
+      "symbols": ["appendMaterializationDiagnostics"]
     }
   ],
   "optimizations": {

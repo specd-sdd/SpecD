@@ -18,18 +18,41 @@
     },
     {
       "file": "core:src/application/use-cases/refresh-implementation-tracking.ts",
-      "symbols": ["RefreshImplementationTracking", "ProjectPathHelpers"]
+      "symbols": [
+        "RefreshImplementationTracking",
+        "ProjectPathHelpers",
+        "RefreshImplementationTracking.execute",
+        "RefreshImplementationTrackingInput",
+        "RefreshImplementationTrackingResult",
+        "RefreshImplementationTracking._specSweep"
+      ]
     },
     {
       "file": "core:test/application/use-cases/refresh-implementation-tracking.spec.ts"
     },
     {
       "file": "core:src/composition/use-cases/refresh-implementation-tracking.ts",
-      "symbols": ["createRefreshImplementationTracking"]
+      "symbols": ["createRefreshImplementationTracking", "resolveRefreshImplementationTrackingDeps"]
     },
     {
       "file": "core:src/composition/composition-resolver.ts",
       "symbols": ["createCompositionResolver"]
+    },
+    {
+      "file": "core:src/composition/kernel.ts",
+      "symbols": ["createKernel"]
+    },
+    {
+      "file": "core:src/application/ports/implementation-detector.ts",
+      "symbols": ["ImplementationDetectorOptions", "ImplementationDetector"]
+    },
+    {
+      "file": "core:src/infrastructure/vcs/vcs-implementation-detector.ts",
+      "symbols": ["VcsImplementationDetector"]
+    },
+    {
+      "file": "core:src/application/use-cases/update-implementation-tracking.ts",
+      "symbols": ["UpdateImplementationTracking", "UpdateImplementationTrackingAction"]
     }
   ],
   "optimizations": {

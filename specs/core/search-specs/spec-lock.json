@@ -11,7 +11,15 @@
     "core:composition-resolver",
     "core:get-spec-metadata"
   ],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/application/use-cases/search-specs.ts",
+      "symbols": ["SearchSpecs"]
+    },
+    {
+      "file": "core:src/composition/use-cases/search-specs.ts"
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "Search spec content across workspaces via repositories, with filters, ranking, resilient errors, and optional materialized summaries.",

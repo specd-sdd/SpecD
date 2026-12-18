@@ -15,7 +15,10 @@
   "implementation": [
     {
       "file": "core:src/application/use-cases/generate-spec-metadata.ts",
-      "symbols": ["GenerateSpecMetadata"]
+      "symbols": ["GenerateSpecMetadata", "projectImplementationMetadata"]
+    },
+    {
+      "file": "core:src/composition/use-cases/generate-spec-metadata.ts"
     }
   ],
   "optimizations": {

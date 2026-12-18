@@ -7,6 +7,10 @@
   "implementation": [
     {
       "file": "core:src/composition/use-cases/discard-change.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/discard-change.ts",
+      "symbols": ["DiscardChange"]
     }
   ]
 }

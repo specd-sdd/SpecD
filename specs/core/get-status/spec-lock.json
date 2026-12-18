@@ -17,10 +17,25 @@
   "implementation": [
     {
       "file": "core:src/application/use-cases/get-status.ts",
-      "symbols": ["GetStatus", "GetStatusInput", "GetStatusResult"]
+      "symbols": [
+        "GetStatus",
+        "GetStatusInput",
+        "GetStatusResult",
+        "ArtifactStatusEntry",
+        "TaskCompletionStatus",
+        "GetStatus.execute"
+      ]
     },
     {
       "file": "core:test/application/use-cases/get-status.spec.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/get-status.ts",
+      "symbols": ["createGetStatus", "GetStatusDeps", "resolveGetStatusDeps"]
+    },
+    {
+      "file": "core:src/composition/shared-repository-wiring.ts",
+      "symbols": ["createSharedChangeRepository"]
     }
   ],
   "optimizations": {

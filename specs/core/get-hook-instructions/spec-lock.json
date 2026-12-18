@@ -16,6 +16,9 @@
     {
       "file": "core:src/application/use-cases/get-hook-instructions.ts",
       "symbols": ["GetHookInstructions"]
+    },
+    {
+      "file": "core:src/composition/use-cases/get-hook-instructions.ts"
     }
   ],
   "optimizations": {

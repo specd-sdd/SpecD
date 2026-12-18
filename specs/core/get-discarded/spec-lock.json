@@ -12,6 +12,10 @@
   "implementation": [
     {
       "file": "core:src/composition/use-cases/get-discarded.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/get-discarded.ts",
+      "symbols": ["GetDiscarded"]
     }
   ]
 }

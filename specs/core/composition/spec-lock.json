@@ -11,7 +11,111 @@
     "core:composition-resolver",
     "core:materialize-spec-metadata"
   ],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/composition/config-writer.ts",
+      "symbols": ["createConfigWriter"]
+    },
+    {
+      "file": "core:src/composition/index.ts",
+      "symbols": ["createConfigWriter"]
+    },
+    {
+      "file": "core:test/composition/config-writer.spec.ts",
+      "symbols": ["createConfigWriter"]
+    },
+    {
+      "file": "core:test/composition/config-mutation-exports.spec.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/transition-change.ts",
+      "symbols": ["createTransitionChange"]
+    },
+    {
+      "file": "core:src/composition/use-cases/approve-spec.ts",
+      "symbols": ["createApproveSpec"]
+    },
+    {
+      "file": "core:src/composition/use-cases/approve-signoff.ts",
+      "symbols": ["createApproveSignoff"]
+    },
+    {
+      "file": "core:src/public.ts",
+      "symbols": ["createKernel", "createGetStatus", "createSpecRepository"]
+    },
+    {
+      "file": "core:src/ports.ts"
+    },
+    {
+      "file": "core:src/extensions.ts",
+      "symbols": ["createKernelBuilder"]
+    },
+    {
+      "file": "core:src/composition/normalize-factory-args.ts",
+      "symbols": ["FactoryInput", "normalizeCompositionFactoryArgs"]
+    },
+    {
+      "file": "core:src/composition/shared-repository-wiring.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/index.ts"
+    },
+    {
+      "file": "core:src/composition/spec-repository.ts",
+      "symbols": ["createSpecRepository"]
+    },
+    {
+      "file": "core:src/composition/schema-repository.ts",
+      "symbols": ["createSchemaRepository"]
+    },
+    {
+      "file": "core:src/composition/change-repository.ts",
+      "symbols": ["createChangeRepository"]
+    },
+    {
+      "file": "core:src/composition/archive-repository.ts",
+      "symbols": ["createArchiveRepository"]
+    },
+    {
+      "file": "core:src/composition/composition-registries.ts",
+      "symbols": ["createBuiltinCompositionRegistry"]
+    },
+    {
+      "file": "core:test/composition/repository-factories.spec.ts"
+    },
+    {
+      "file": "core:test/barrel.spec.ts"
+    },
+    {
+      "file": "core:src/domain/errors/storage-directory-not-found-error.ts",
+      "symbols": ["StorageDirectoryNotFoundError"]
+    },
+    {
+      "file": "core:src/domain/errors/unknown-adapter-error.ts",
+      "symbols": ["UnknownAdapterError"]
+    },
+    {
+      "file": "core:src/composition/composition-resolver.ts",
+      "symbols": ["resolveMetadataPathForWorkspace"]
+    },
+    {
+      "file": "core:src/composition/use-cases/get-project-summary.ts"
+    },
+    {
+      "file": "core:src/composition/use-cases/list-specs.ts"
+    },
+    {
+      "file": "core:src/composition/config-loader.ts",
+      "symbols": ["createDefaultConfigLoader"]
+    },
+    {
+      "file": "core:src/application/ports/config-loader.ts",
+      "symbols": ["ConfigLoader"]
+    },
+    {
+      "file": "core:test/composition/composition-resolver.spec.ts"
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "Only @specd/core layer importing infrastructure/; wires factories, CompositionResolver, kernel, ConfigLoader/Writer.",

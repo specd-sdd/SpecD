@@ -13,11 +13,27 @@
   "implementation": [
     {
       "file": "core:src/application/use-cases/edit-change.ts",
-      "symbols": ["EditChange"]
+      "symbols": ["EditChange", "EditChange.execute"]
     },
     {
       "file": "core:src/application/use-cases/_shared/assert-invalidation-policy.ts",
       "symbols": ["assertInvalidationPolicy"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/load-persisted-spec-depends-on.ts",
+      "symbols": ["loadPersistedSpecDependsOn"]
+    },
+    {
+      "file": "core:src/composition/use-cases/edit-change.ts",
+      "symbols": ["resolveEditChangeDeps"]
+    },
+    {
+      "file": "core:src/domain/errors/incompatible-schema-error.ts",
+      "symbols": ["IncompatibleSchemaError"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/load-persisted-spec-schema.ts",
+      "symbols": ["loadPersistedSpecSchema"]
     }
   ]
 }

@@ -16,6 +16,43 @@
     {
       "file": "code-graph:src/application/use-cases/_shared/resolve-effective-graph-config.ts",
       "symbols": ["EffectiveWorkspaceGraphConfig", "resolveEffectiveGraphConfig"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/index-code-graph.ts",
+      "symbols": ["IndexCodeGraph"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/sqlite/sqlite-graph-database.ts",
+      "symbols": ["SQLiteGraphDatabase"]
+    },
+    {
+      "file": "code-graph:src/domain/services/split-workspace-identity.ts",
+      "symbols": ["isDriveLetterPath", "splitWorkspaceIdentity"]
+    },
+    {
+      "file": "code-graph:test/infrastructure/sqlite/split-workspace-identity.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/services/matches-exclude.ts",
+      "symbols": ["matchesExclude"]
+    },
+    {
+      "file": "code-graph:src/application/services/package-import-resolver.ts",
+      "symbols": ["PackageImportResolver"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/discover-files.ts",
+      "symbols": ["discoverFiles"]
+    },
+    {
+      "file": "code-graph:src/domain/services/project-path-rules.ts",
+      "symbols": [
+        "isOutsideProject",
+        "computePathBase",
+        "isRootAnchoredPattern",
+        "buildPathSubject",
+        "createPathRuleSet"
+      ]
     }
   ],
   "optimizations": {

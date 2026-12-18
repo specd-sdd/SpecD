@@ -21,6 +21,10 @@
     {
       "file": "sdk:src/orchestration/_shared/graph-symbol-summary.ts",
       "symbols": ["GraphSymbolSummary", "projectGraphSymbolSummary"]
+    },
+    {
+      "file": "sdk:src/orchestration/project-relative-path.ts",
+      "symbols": ["toProjectRelativePath", "splitWorkspaceIdentity"]
     }
   ]
 }

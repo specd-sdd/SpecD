@@ -18,7 +18,15 @@
         "extractAssignedBindingName",
         "isBindingReassignedInScope",
         "extractCallInitializedBindingFacts",
-        "extractReturnTypeFacts"
+        "extractReturnTypeFacts",
+        "isArrayDataRecordProperty",
+        "TypeScriptLanguageAdapter.processPairNode",
+        "TypeScriptLanguageAdapter.buildReferenceFacts",
+        "TypeScriptLanguageAdapter.extractCallFactsFromData",
+        "TypeScriptLanguageAdapter.extractBindingFactsFromData",
+        "buildRelations",
+        "heritageExpressionRanges",
+        "resolveRelativeImportPath"
       ]
     },
     {

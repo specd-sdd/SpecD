@@ -73,7 +73,27 @@
   "implementation": [
     {
       "file": "core:src/composition/kernel.ts",
-      "symbols": ["getProjectSummary"]
+      "symbols": ["getProjectSummary", "Kernel", "createKernel", "KernelOptions"]
+    },
+    {
+      "file": "core:test/composition/kernel-get-config.spec.ts"
+    },
+    {
+      "file": "core:test/composition/config-mutation-exports.spec.ts"
+    },
+    {
+      "file": "core:test/application/use-cases/kernel-input-boundary.spec.ts"
+    },
+    {
+      "file": "core:src/composition/composition-registries.ts",
+      "symbols": ["CompositionRegistryView", "createCompositionRegistryView"]
+    },
+    {
+      "file": "core:src/composition/use-cases/get-specs-health.ts",
+      "symbols": ["createGetSpecsHealth", "resolveGetSpecsHealthDeps", "GetSpecsHealthDeps"]
+    },
+    {
+      "file": "core:test/composition/kernel.spec.ts"
     }
   ],
   "optimizations": {

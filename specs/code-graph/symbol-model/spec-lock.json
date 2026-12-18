@@ -11,10 +11,118 @@
   "implementation": [
     {
       "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
-      "symbols": ["resolveCallTarget"]
+      "symbols": ["resolveCallTarget", "lookupBindingFacts", "buildScopedBindingEnvironment"]
     },
     {
       "file": "code-graph:test/domain/services/scoped-binding-environment.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/relation-type.ts",
+      "symbols": [
+        "RelationType",
+        "isRelationType",
+        "SYMBOL_DEPENDENCY_RELATION_TYPES",
+        "SYMBOL_TRAVERSAL_RELATION_TYPES"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/errors/specd-code-graph-error.ts",
+      "symbols": ["SpecdCodeGraphError"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/spec-node.ts",
+      "symbols": ["createSpecNode"]
+    },
+    {
+      "file": "code-graph:test/domain/value-objects/symbol-node.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/file-node.ts",
+      "symbols": ["FileNode", "createFileNode"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/symbol-reference.ts",
+      "symbols": [
+        "SymbolSpace",
+        "DeclarationOccurrence",
+        "LogicalSymbol",
+        "PublicBinding",
+        "LocalBinding",
+        "ResolutionStep",
+        "createPublicBinding",
+        "createLocalBinding",
+        "AdapterCapabilities",
+        "HierarchyFact",
+        "ReferenceFacts",
+        "createLogicalSymbol",
+        "parseLogicalSymbol",
+        "deriveQualifiedName",
+        "assignQualifiedNames",
+        "SourcePosition",
+        "LogicalResolutionTarget",
+        "DeclarationResolutionTarget",
+        "PublicBindingResolutionTarget",
+        "ResolvedSymbolTarget",
+        "ResolveSymbolReferenceInput",
+        "SymbolResolutionResult"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/index-session.ts",
+      "symbols": ["IndexCoverageStatus", "IndexCoverage"]
+    },
+    {
+      "file": "code-graph:test/domain/value-objects/symbol-reference.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/symbol-node.ts",
+      "symbols": ["SymbolNode", "createSymbolNode"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/reference-fact-helpers.ts",
+      "symbols": [
+        "buildLogicalDeclarationFacts",
+        "buildHierarchyReferenceFacts",
+        "AdapterDeclarationDecision"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/services/exact-lane-query.ts",
+      "symbols": ["isExactLaneQuery", "qualifiedLookupText"]
+    },
+    {
+      "file": "code-graph:src/domain/services/parse-member-reference.ts",
+      "symbols": ["parseDottedMemberReference", "renderDottedMemberReference"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/source-location.ts",
+      "symbols": ["SourceLocation"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/symbol-kind.ts",
+      "symbols": ["SymbolKind", "isSymbolKind"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/qualified-reference-fact.ts",
+      "symbols": ["QualifiedReferenceKind", "QualifiedReferenceFact", "qualifiedReferenceKey"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/binding-fact.ts",
+      "symbols": ["BindingSourceKind"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/call-fact.ts",
+      "symbols": [
+        "CallFact",
+        "ReturnPrincipalReferenceFact",
+        "ThrowTypeFact",
+        "RETURN_INFERENCE_REASONS",
+        "ResolvedDependency"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/file-analysis.ts",
+      "symbols": ["FileAnalysisDraft", "FileAnalysis"]
     }
   ],
   "optimizations": {

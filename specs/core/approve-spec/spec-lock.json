@@ -13,6 +13,10 @@
   "implementation": [
     {
       "file": "core:src/composition/use-cases/approve-spec.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/approve-spec.ts",
+      "symbols": ["ApproveSpec"]
     }
   ]
 }

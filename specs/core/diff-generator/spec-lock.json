@@ -11,7 +11,7 @@
     },
     {
       "file": "core:src/application/ports/diff-generator.ts",
-      "symbols": ["DiffGenerationError"]
+      "symbols": ["DiffGenerationError", "DiffGeneratorInput", "DiffGenerator"]
     },
     {
       "file": "core:src/composition/composition-resolver.ts",
@@ -20,6 +20,12 @@
     {
       "file": "core:src/composition/diff-generator.ts",
       "symbols": ["createDefaultDiffGenerator"]
+    },
+    {
+      "file": "core:test/composition/diff-generator.spec.ts"
+    },
+    {
+      "file": "core:test/infrastructure/diff/diff-generator.spec.ts"
     }
   ],
   "optimizations": {

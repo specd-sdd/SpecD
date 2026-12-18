@@ -11,6 +11,14 @@
     },
     {
       "file": "guide:test/unit/infrastructure/search.test.ts"
+    },
+    {
+      "file": "guide:src/application/ports/guide-search-port.ts",
+      "symbols": ["GuideSearchPort", "GuideSearchOptions"]
+    },
+    {
+      "file": "guide:src/application/queries/search-guides-query.ts",
+      "symbols": ["SearchGuidesQuery", "SearchGuidesInput"]
     }
   ],
   "optimizations": {

@@ -16,6 +16,9 @@
     {
       "file": "core:src/application/use-cases/resolve-extends-chain.ts",
       "symbols": ["resolveExtendsChain"]
+    },
+    {
+      "file": "core:src/composition/use-cases/resolve-schema.ts"
     }
   ],
   "optimizations": {

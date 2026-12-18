@@ -11,13 +11,24 @@
   "implementation": [
     {
       "file": "sdk:src/orchestration/run-index-project-graph.ts",
-      "symbols": ["runIndexProjectGraph"]
+      "symbols": ["runIndexProjectGraph", "RunIndexProjectGraphResult", "RunIndexProjectGraphInput"]
     },
     {
       "file": "sdk:src/index.ts"
     },
     {
       "file": "sdk:test/orchestration/run-index-project-graph.spec.ts"
+    },
+    {
+      "file": "sdk:src/domain/errors/invalid-provider-lifecycle-error.ts",
+      "symbols": ["InvalidProviderLifecycleError"]
+    },
+    {
+      "file": "sdk:src/composition/with-open-graph-provider.ts",
+      "symbols": ["withOpenGraphProvider"]
+    },
+    {
+      "file": "sdk:test/composition/with-open-graph-provider.spec.ts"
     }
   ],
   "optimizations": {

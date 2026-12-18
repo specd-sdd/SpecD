@@ -11,7 +11,16 @@
   ],
   "implementation": [
     {
-      "file": "core:src/composition/use-cases/list-workspaces.ts"
+      "file": "core:src/composition/use-cases/list-workspaces.ts",
+      "symbols": ["createListWorkspaces"]
+    },
+    {
+      "file": "core:src/application/use-cases/list-workspaces.ts",
+      "symbols": ["ProjectWorkspace", "ListWorkspaces"]
+    },
+    {
+      "file": "core:src/composition/shared-repository-wiring.ts",
+      "symbols": ["createSharedSpecRepositories"]
     }
   ],
   "optimizations": {

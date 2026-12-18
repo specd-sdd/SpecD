@@ -6,7 +6,8 @@
   "dependsOn": ["core:implementation-detector-port", "core:vcs-adapter-port"],
   "implementation": [
     {
-      "file": "core:src/infrastructure/vcs/vcs-implementation-detector.ts"
+      "file": "core:src/infrastructure/vcs/vcs-implementation-detector.ts",
+      "symbols": ["VcsImplementationDetector", "VcsImplementationDetector.detectModifiedFiles"]
     },
     {
       "file": "core:test/infrastructure/vcs/vcs-implementation-detector.spec.ts"

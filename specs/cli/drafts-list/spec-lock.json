@@ -11,7 +11,8 @@
   ],
   "implementation": [
     {
-      "file": "cli:src/commands/drafts/list.ts"
+      "file": "cli:src/commands/drafts/list.ts",
+      "symbols": ["registerDraftsList"]
     }
   ]
 }

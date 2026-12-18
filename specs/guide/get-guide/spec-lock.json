@@ -7,10 +7,14 @@
   "implementation": [
     {
       "file": "guide:src/application/queries/get-guide-query.ts",
-      "symbols": ["GetGuideQuery"]
+      "symbols": ["GetGuideQuery", "GetGuideInput"]
     },
     {
       "file": "guide:test/unit/application/queries.spec.ts"
+    },
+    {
+      "file": "guide:src/infrastructure/adapters/prebundled-guide-catalog-adapter.ts",
+      "symbols": ["PrebundledGuideCatalogAdapter"]
     }
   ],
   "optimizations": {

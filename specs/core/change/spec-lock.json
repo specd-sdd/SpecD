@@ -16,7 +16,68 @@
   "implementation": [
     {
       "file": "core:src/domain/entities/change.ts",
-      "symbols": ["ChangeProps", "Change"]
+      "symbols": [
+        "ChangeProps",
+        "Change",
+        "Change.getHistoricalImplementationAt",
+        "Change.trackImplementationFile",
+        "Change.addImplementationLink",
+        "Change.removeImplementationLink",
+        "Change.removeImplementationSymbol",
+        "TrackedImplementationFile",
+        "ImplementationLink",
+        "touchUpdatedAt",
+        "Change.startImplementationTracking",
+        "Change.implementationTrackingStartedAt",
+        "Change.isImplementationTrackingActive"
+      ]
+    },
+    {
+      "file": "core:src/application/errors/implementation-links-exist-error.ts",
+      "symbols": ["ImplementationLinksExistError"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/implementation-tracking.ts",
+      "symbols": ["ImplementationTrackingProjection", "projectImplementationTracking"]
+    },
+    {
+      "file": "core:src/application/use-cases/get-implementation-review.ts",
+      "symbols": [
+        "GetImplementationReview",
+        "GetImplementationReview.execute",
+        "GetImplementationReviewResult"
+      ]
+    },
+    {
+      "file": "core:src/application/use-cases/update-implementation-tracking.ts",
+      "symbols": [
+        "UpdateImplementationTracking",
+        "UpdateImplementationTracking.execute",
+        "UpdateImplementationTrackingResult"
+      ]
+    },
+    {
+      "file": "core:src/application/use-cases/edit-change.ts",
+      "symbols": ["EditChange"]
+    },
+    {
+      "file": "core:src/domain/value-objects/change-state.ts",
+      "symbols": ["VALID_TRANSITIONS"]
+    },
+    {
+      "file": "core:src/application/use-cases/create-change.ts",
+      "symbols": ["CreateChange"]
+    },
+    {
+      "file": "core:src/application/use-cases/save-change-artifact.ts",
+      "symbols": ["SaveChangeArtifact", "SaveChangeArtifactResult"]
+    },
+    {
+      "file": "core:src/domain/services/windows-device-name.ts",
+      "symbols": ["isWindowsDeviceName"]
+    },
+    {
+      "file": "core:test/domain/entities/change-device-name.spec.ts"
     }
   ],
   "optimizations": {

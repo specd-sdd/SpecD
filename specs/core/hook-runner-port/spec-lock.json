@@ -21,10 +21,14 @@
     },
     {
       "file": "core:src/application/ports/hook-runner.ts",
-      "symbols": ["HookRunner"]
+      "symbols": ["HookRunner", "HookRunnerProgressEvent", "OnHookRunnerProgress"]
     },
     {
       "file": "core:test/infrastructure/node/translate-hook-command.spec.ts"
+    },
+    {
+      "file": "core:test/application/use-cases/helpers.ts",
+      "symbols": ["makeHookRunner"]
     }
   ],
   "optimizations": {

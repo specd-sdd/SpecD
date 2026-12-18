@@ -15,11 +15,35 @@
   "implementation": [
     {
       "file": "core:src/application/use-cases/create-change.ts",
-      "symbols": ["CreateChange"]
+      "symbols": ["CreateChange", "CreateChangeInput", "CreateChangeResult"]
     },
     {
       "file": "core:src/application/use-cases/_shared/assert-invalidation-policy.ts",
       "symbols": ["assertInvalidationPolicy"]
+    },
+    {
+      "file": "core:src/application/errors/invalid-create-change-input-error.ts",
+      "symbols": ["InvalidCreateChangeInputError"]
+    },
+    {
+      "file": "core:src/composition/use-cases/create-change.ts",
+      "symbols": ["createCreateChange"]
+    },
+    {
+      "file": "core:src/composition/kernel.ts",
+      "symbols": ["createKernel"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/load-persisted-spec-depends-on.ts",
+      "symbols": ["loadPersistedSpecDependsOn"]
+    },
+    {
+      "file": "core:src/domain/errors/incompatible-schema-error.ts",
+      "symbols": ["IncompatibleSchemaError"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/load-persisted-spec-schema.ts",
+      "symbols": ["loadPersistedSpecSchema"]
     }
   ],
   "optimizations": {

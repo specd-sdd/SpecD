@@ -19,11 +19,30 @@
   "implementation": [
     {
       "file": "core:src/application/ports/change-repository.ts",
-      "symbols": ["MutateResult", "ChangeRepository"]
+      "symbols": [
+        "MutateResult",
+        "ChangeRepository",
+        "ActiveChangeListOptions",
+        "DraftedChangeListOptions",
+        "DiscardedChangeListOptions"
+      ]
     },
     {
       "file": "core:src/domain/errors/change-mutation-required-error.ts",
       "symbols": ["ChangeMutationRequiredError"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/change-repository.ts",
+      "symbols": [
+        "saveArtifact",
+        "artifactExists",
+        "FsChangeRepository",
+        "_getInternal",
+        "_manifestToChange",
+        "get",
+        "mutate",
+        "list"
+      ]
     }
   ],
   "optimizations": {

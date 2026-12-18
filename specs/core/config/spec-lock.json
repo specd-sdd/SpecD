@@ -4,7 +4,61 @@
     "version": 1
   },
   "dependsOn": ["core:vcs-adapter-port", "default:_global/architecture", "core:spec-id-format"],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/application/specd-config.ts",
+      "symbols": [
+        "SpecdWorkspaceGraphConfig",
+        "SpecdGraphConfig",
+        "SpecdConfig",
+        "SpecdWorkspaceGraphPackageConfig"
+      ]
+    },
+    {
+      "file": "core:test/infrastructure/fs/config-loader.spec.ts",
+      "symbols": ["FsConfigLoader"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/config-loader.ts",
+      "symbols": ["FsConfigLoader", "resolveAdapterBinding", "parseRawAdapter", "_buildConfig"]
+    },
+    {
+      "file": "core:src/application/ports/config-loader.ts",
+      "symbols": ["ConfigLoader"]
+    },
+    {
+      "file": "core:src/application/ports/config-schema.ts",
+      "symbols": [
+        "SpecdYamlZodSchema",
+        "validateContextPattern",
+        "validateContextPatterns",
+        "PrefixZodSchema",
+        "WorkspaceGraphZodSchema",
+        "ProjectGraphZodSchema",
+        "WorkspaceRawZodSchema",
+        "SchemaOverridesZodSchema",
+        "PluginEntryZodSchema",
+        "PluginsZodSchema",
+        "LoggingZodSchema",
+        "isRecord",
+        "formatZodPath",
+        "deepMergeRawConfig",
+        "WorkspaceGraphPackageZodSchema"
+      ]
+    },
+    {
+      "file": "core:src/composition/composition-resolver.ts",
+      "symbols": ["resolveMetadataPathForWorkspace"]
+    },
+    {
+      "file": "core:src/application/ports/config-writer.ts",
+      "symbols": ["ConfigWriter"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/config-writer.ts",
+      "symbols": ["FsConfigWriter"]
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "Authoritative project config via specd.yaml: discovery/cascade, workspaces, schema, storage, plugins, context filters, graph.",

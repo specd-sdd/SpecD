@@ -8,6 +8,14 @@
     {
       "file": "guide:src/application/queries/list-guides-query.ts",
       "symbols": ["ListGuidesQuery", "matchesCollection", "matchesTopic", "matchesCollectionTopic"]
+    },
+    {
+      "file": "guide:src/application/ports/guide-catalog-port.ts",
+      "symbols": ["GuideCatalogPort"]
+    },
+    {
+      "file": "guide:src/infrastructure/adapters/prebundled-guide-catalog-adapter.ts",
+      "symbols": ["PrebundledGuideCatalogAdapter"]
     }
   ],
   "optimizations": {

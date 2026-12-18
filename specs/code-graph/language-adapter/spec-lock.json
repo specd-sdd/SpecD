@@ -7,10 +7,130 @@
   "implementation": [
     {
       "file": "code-graph:src/infrastructure/tree-sitter/go-language-adapter.ts",
-      "symbols": ["extractCallFactsFromData", "buildRelations", "appendQualifiedRelations"]
+      "symbols": [
+        "extractCallFactsFromData",
+        "buildRelations",
+        "appendQualifiedRelations",
+        "GoLanguageAdapter"
+      ]
     },
     {
       "file": "code-graph:test/infrastructure/tree-sitter/go-language-adapter.spec.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/php-language-adapter.ts",
+      "symbols": ["PhpLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/language-adapter.ts",
+      "symbols": [
+        "LanguageAdapter",
+        "AdapterDeclarationPolicy",
+        "ResolvedImports",
+        "AdapterAnalyzeContext",
+        "ImportResolutionContext",
+        "RelationBuildContext"
+      ]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/python-language-adapter.ts",
+      "symbols": ["PythonLanguageAdapter", "readPythonProjectName"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/file-analysis.ts",
+      "symbols": ["FileAnalysisDraft"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/adapter-registry.ts",
+      "symbols": ["AdapterRegistry"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/typescript-language-adapter.ts",
+      "symbols": ["TypeScriptLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/typescript-language-adapter.spec.ts"
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/python-language-adapter.spec.ts"
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/php-language-adapter.spec.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/reference-fact-helpers.ts",
+      "symbols": [
+        "buildLogicalDeclarationFacts",
+        "buildHierarchyReferenceFacts",
+        "containsSymbolRange",
+        "createAdapterDeclarationDescriptor",
+        "withOwnerParents",
+        "withEnclosingTypeParents",
+        "AdapterSyntaxCandidate",
+        "findContainingCallableSymbol",
+        "createImportedHierarchyMetadata",
+        "StructuralWorkKind",
+        "StructuralWorkObserver",
+        "DeclarationSymbolIndex",
+        "createDeclarationSymbolIndex",
+        "CallableContainmentIndex",
+        "createCallableContainmentIndex"
+      ]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/in-memory-index-session.ts",
+      "symbols": ["InMemoryIndexSession"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/call-fact.ts",
+      "symbols": ["CallFact"]
+    },
+    {
+      "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
+      "symbols": ["resolveDependencyFacts", "buildScopedBindingEnvironment"]
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/language-adapter-conformance.spec.ts"
+    },
+    {
+      "file": "code-graph:test/infrastructure/tree-sitter/adapter-registry.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/errors/invalid-language-adapter-error.ts",
+      "symbols": ["InvalidLanguageAdapterError"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/find-manifest-field.ts",
+      "symbols": [
+        "findPackageManifest",
+        "findManifestField",
+        "PackageManifestMatch",
+        "ManifestInspection",
+        "PackageManifestSearchResult"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/language-adapter-facets.ts",
+      "symbols": [
+        "PackageWorkspace",
+        "PackagePreparationContext",
+        "PackageResolutionFacet",
+        "PackageEcosystem",
+        "PackageIdentityClaim",
+        "PackageEntryRequest",
+        "ReExportLinkContext",
+        "ImportUnresolvedReason",
+        "PackageEntryResolution"
+      ]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "symbols": [
+        "cleanCommentText",
+        "extractFileDescription",
+        "normalizeContractText",
+        "formatCanonicalThrows"
+      ]
     }
   ],
   "optimizations": {

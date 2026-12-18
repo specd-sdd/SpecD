@@ -22,6 +22,210 @@
     },
     {
       "file": "code-graph:test/application/use-cases/index-code-graph-incremental.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/index-options.ts",
+      "symbols": ["IndexOptions", "WorkspaceIndexTarget", "DiscoveredSpec", "ProjectGraphConfig"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/_shared/resolve-effective-graph-config.ts",
+      "symbols": [
+        "DEFAULT_MAX_FILE_BYTES",
+        "EffectiveWorkspaceGraphConfig",
+        "EffectiveGraphConfig",
+        "resolveEffectiveGraphConfig"
+      ]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/_shared/compute-graph-fingerprint.ts",
+      "symbols": [
+        "computeGraphFingerprint",
+        "computeWorkspaceFingerprint",
+        "computeRootFingerprint",
+        "detectFingerprintMismatch",
+        "discoverResolutionInputs",
+        "FULL_REBUILD_FINGERPRINT_REASON",
+        "PATH_SEMANTICS_MARKER"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/spec-node.ts",
+      "symbols": ["SpecNode", "createSpecNode"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/discover-files.ts",
+      "symbols": [
+        "DEFAULT_BINARY_EXTENSIONS",
+        "discoverFiles",
+        "createDiscoveryEvaluator",
+        "DiscoverFilesOptions"
+      ]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/in-memory-index-session.ts",
+      "symbols": ["InMemoryIndexSession"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/index-result.ts",
+      "symbols": [
+        "IndexCoverageDiagnosticReason",
+        "IndexCoverageDiagnostic",
+        "IndexRunCoverageSummary",
+        "IndexResult",
+        "ImportDiagnosticSummary",
+        "SIZE_SKIP_LIST_LIMIT",
+        "WorkspaceOverlap",
+        "WORKSPACE_OVERLAP_LIST_LIMIT"
+      ]
+    },
+    {
+      "file": "code-graph:src/application/services/project-spec-coverage.ts",
+      "symbols": ["projectSpecCoverage"]
+    },
+    {
+      "file": "code-graph:src/composition/code-graph-provider.ts",
+      "symbols": ["CodeGraphProviderImpl"]
+    },
+    {
+      "file": "code-graph:src/domain/services/split-workspace-identity.ts",
+      "symbols": ["isDriveLetterPath", "splitWorkspaceIdentity", "toPortableGraphPath"]
+    },
+    {
+      "file": "code-graph:src/domain/services/compute-hotspots.ts",
+      "symbols": ["computeHotspots"]
+    },
+    {
+      "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
+      "symbols": ["buildScopedBindingEnvironment"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/typescript-language-adapter.ts",
+      "symbols": ["TypeScriptLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/python-language-adapter.ts",
+      "symbols": ["PythonLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/php-language-adapter.ts",
+      "symbols": ["PhpLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/go-language-adapter.ts",
+      "symbols": ["GoLanguageAdapter"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/resolve-symbol-reference.ts",
+      "symbols": ["ResolveSymbolReference"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/search-code-graph.ts",
+      "symbols": ["SearchCodeGraph"]
+    },
+    {
+      "file": "code-graph:src/composition/create-code-graph-provider.ts",
+      "symbols": ["createCodeGraphProvider"]
+    },
+    {
+      "file": "code-graph:test/helpers/expected-fingerprint-map.ts",
+      "symbols": ["buildExpectedFingerprintMap"]
+    },
+    {
+      "file": "code-graph:src/application/ports/resolution-manifest-source.ts",
+      "symbols": ["ResolutionManifestSource", "emptyResolutionManifestSource"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/fs/node-resolution-manifest-source.ts",
+      "symbols": ["NodeResolutionManifestSource"]
+    },
+    {
+      "file": "code-graph:src/domain/errors/duplicate-declaration-mapping-error.ts",
+      "symbols": ["DuplicateDeclarationMappingError"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/reference-fact-helpers.ts",
+      "symbols": ["buildLogicalDeclarationFacts"]
+    },
+    {
+      "file": "code-graph:src/application/services/package-import-resolver.ts",
+      "symbols": ["PackageImportResolver", "PackageManifestRecord", "PackageRegistry"]
+    },
+    {
+      "file": "code-graph:src/application/ports/repository-root-source.ts",
+      "symbols": ["RepositoryRootSource"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/vcs/vcs-repository-root-source.ts",
+      "symbols": ["VcsRepositoryRootSource"]
+    },
+    {
+      "file": "code-graph:src/application/ports/workspace-accessibility-source.ts",
+      "symbols": ["WorkspaceAccessibilitySource"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/fs/node-workspace-accessibility-source.ts",
+      "symbols": ["NodeWorkspaceAccessibilitySource"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/parser-resource-scope.ts",
+      "symbols": [
+        "ParserResourceDisposer",
+        "ParserResourceDisposalFailure",
+        "ParserResourceCloseResult",
+        "ParserResourceScope"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/index-event.ts",
+      "symbols": [
+        "FileActivityEvent",
+        "FileSkippedEvent",
+        "ResourceDisposalFailedEvent",
+        "IndexEvent",
+        "IndexEventReceiver",
+        "SizeSkippedFile",
+        "SizeExemptFile"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/index-session.ts",
+      "symbols": ["IndexSession"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/in-memory-parser-resource-scope.ts",
+      "symbols": ["InMemoryParserResourceScope"]
+    },
+    {
+      "file": "code-graph:src/application/services/request-garbage-collection.ts",
+      "symbols": ["requestGarbageCollection"]
+    },
+    {
+      "file": "code-graph:src/application/services/close-parser-resource-epoch.ts",
+      "symbols": ["closeParserResourceEpoch"]
+    },
+    {
+      "file": "code-graph:src/application/services/build-project-graph-config.ts",
+      "symbols": ["buildProjectGraphConfig"]
+    },
+    {
+      "file": "code-graph:src/application/services/file-size-gate.ts",
+      "symbols": ["createFileSizeGate"]
+    },
+    {
+      "file": "code-graph:src/domain/services/classify-file-category.ts",
+      "symbols": ["explainFileCategory", "classifyFileCategory"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/get-graph-health.ts",
+      "symbols": ["GetGraphHealth"]
+    },
+    {
+      "file": "code-graph:src/application/services/graph-input-visibility.ts",
+      "symbols": ["buildGraphInputVisibilitySnapshot"]
+    },
+    {
+      "file": "code-graph:src/application/services/decode-textual-content.ts",
+      "symbols": ["decodeTextualContent"]
     }
   ],
   "optimizations": {

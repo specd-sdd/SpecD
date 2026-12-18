@@ -13,11 +13,20 @@
   "implementation": [
     {
       "file": "sdk:src/orchestration/build-implementation-review.ts",
-      "symbols": ["buildImplementationReview"]
+      "symbols": [
+        "buildImplementationReview",
+        "BuildImplementationReviewInput",
+        "ReviewedImplementationSymbol",
+        "ReviewedImplementationLink",
+        "BuildImplementationReviewResult"
+      ]
     },
     {
       "file": "sdk:src/orchestration/run-index-project-graph.ts",
       "symbols": ["runIndexProjectGraph"]
+    },
+    {
+      "file": "sdk:test/orchestration/build-implementation-review.spec.ts"
     }
   ],
   "optimizations": {

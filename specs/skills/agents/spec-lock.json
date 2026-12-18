@@ -13,6 +13,12 @@
     },
     {
       "file": "skills:test/template-workflow.spec.ts"
+    },
+    {
+      "file": "skills:templates/agents/specd-spec-context-optimizer/specd-agent.meta.json"
+    },
+    {
+      "file": "skills:templates/agents/specd-project-context-optimizer/specd-agent.meta.json"
     }
   ],
   "optimizations": {

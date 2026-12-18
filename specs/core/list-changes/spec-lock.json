@@ -10,7 +10,12 @@
     "core:change-list-entry",
     "core:change-repository-port"
   ],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/composition/use-cases/list-changes.ts",
+      "symbols": ["createListChanges"]
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "ListChanges returns active ChangeRepository list entries unchanged; default limit 100; no content.",

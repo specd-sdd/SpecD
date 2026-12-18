@@ -4,7 +4,35 @@
     "version": 1
   },
   "dependsOn": [],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "default:docs/core/config-writer.md"
+    },
+    {
+      "file": "default:docs/core/get-config.md"
+    },
+    {
+      "file": "default:docs/core/errors.md"
+    },
+    {
+      "file": "default:docs/core/overview.md"
+    },
+    {
+      "file": "default:docs/core/use-cases.md"
+    },
+    {
+      "file": "default:packages/core/src/composition/composition-resolver.ts"
+    },
+    {
+      "file": "default:packages/core/src/composition/kernel.ts"
+    },
+    {
+      "file": "default:packages/core/src/public.ts"
+    },
+    {
+      "file": "default:packages/core/src/composition/config-loader.ts"
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "Hexagonal DDD: business logic stays domain-centered; I/O and delivery adapters live at outer edges.",

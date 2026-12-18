@@ -19,7 +19,14 @@
         "PhpLanguageAdapter.buildRelations",
         "PhpLanguageAdapter",
         "extractCallFactsFromData",
-        "sameNamespaceRelations"
+        "sameNamespaceRelations",
+        "phpMemberSemantics",
+        "phpNodeRange",
+        "PhpDirectMemberEvidence",
+        "collectPhpDirectMemberEvidence",
+        "getAssignedBindingNameForCall",
+        "extractBindingFactsFromData",
+        "collectPhpReturnTypeReferenceNames"
       ]
     },
     {
@@ -28,6 +35,14 @@
     {
       "file": "code-graph:src/domain/services/scoped-binding-environment.ts",
       "symbols": ["resolveCallTarget", "resolveBindingTarget"]
+    },
+    {
+      "file": "code-graph:src/domain/services/split-workspace-identity.ts",
+      "symbols": ["resolveGraphPath", "isUncPath", "isAbsoluteGraphFilesystemPath"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/tree-sitter/comment-and-doc-helpers.ts",
+      "symbols": ["cleanCommentText", "extractFileDescription", "normalizeContractText"]
     }
   ],
   "optimizations": {

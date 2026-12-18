@@ -12,7 +12,15 @@
     "core:composition-resolver",
     "core:archive-repository-port"
   ],
-  "implementation": [],
+  "implementation": [
+    {
+      "file": "core:src/application/use-cases/list-archived.ts",
+      "symbols": ["ListArchived"]
+    },
+    {
+      "file": "core:src/composition/use-cases/list-archived.ts"
+    }
+  ],
   "optimizations": {
     "optimizedDescription": {
       "value": "ListArchived read-only ArchiveRepository.list wrapper; default limit 100; archivedAt desc; no side effects.",

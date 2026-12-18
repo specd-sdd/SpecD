@@ -7,7 +7,14 @@
   "implementation": [
     {
       "file": "sdk:src/composition/host-context.ts",
-      "symbols": ["SdkContextOptions", "OpenSpecdHostInput", "createSdkContext", "openSpecdHost"]
+      "symbols": [
+        "SdkContextOptions",
+        "OpenSpecdHostInput",
+        "createSdkContext",
+        "openSpecdHost",
+        "SdkHostContext",
+        "OpenSpecdHostResult"
+      ]
     },
     {
       "file": "sdk:test/composition/host-context.spec.ts"

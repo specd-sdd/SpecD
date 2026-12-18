@@ -7,7 +7,7 @@
   "implementation": [
     {
       "file": "core:src/application/ports/repository.ts",
-      "symbols": ["ListOptions", "ListMeta"]
+      "symbols": ["ListOptions", "ListMeta", "ListCursor", "ListResult", "Repository"]
     },
     {
       "file": "core:src/infrastructure/fs/list-pagination.ts",
