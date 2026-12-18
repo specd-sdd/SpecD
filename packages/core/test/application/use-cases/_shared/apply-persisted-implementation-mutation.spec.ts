@@ -12,6 +12,16 @@ describe('applyPersistedImplementationMutation', () => {
     expect(result).toEqual([{ file: 'default:src/auth.ts', symbols: ['login'] }])
   })
 
+  it('deduplicates symbols on initial insert while preserving insertion order', () => {
+    const result = applyPersistedImplementationMutation([], {
+      action: 'add',
+      file: 'core:src/a.ts',
+      symbols: ['Foo', 'Bar', 'Foo'],
+    })
+
+    expect(result).toEqual([{ file: 'core:src/a.ts', symbols: ['Foo', 'Bar'] }])
+  })
+
   it('merges symbols additively on add', () => {
     const current = [{ file: 'default:src/auth.ts', symbols: ['login'] }]
     const result = applyPersistedImplementationMutation(current, {

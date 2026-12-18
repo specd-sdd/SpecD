@@ -1,0 +1,1057 @@
+{
+  "name": "archive-merge-persisted-implementation",
+  "createdAt": "2026-12-18T07:45:52.217Z",
+  "updatedAt": "2026-12-18T11:05:55.410Z",
+  "description": "Fixes ArchiveChange so archive-time materialization merges confirmed implementationLinks additively onto each spec's persisted spec-lock.json.implementation array via SpecRepository and applyPersistedImplementationMutation, instead of overwriting previously persisted links (Phase 1 of #67). Deduplicates and merges raw paths normalizing to the same canonical workspace:path, deduplicates symbols on initial insert, and preserves existing links on spec-only changes and --allow-out-of-scope publications. Also restores 708 verified historical implementation links across 144 spec-lock.json files dropped by prior archive commits using specd specs implementation add (Refs #67).",
+  "schema": {
+    "name": "schema-std",
+    "version": 1
+  },
+  "specIds": ["core:archive-change", "core:spec-lock"],
+  "specDependsOn": {
+    "core:archive-change": [
+      "core:change",
+      "core:schema-format",
+      "core:delta-format",
+      "core:validate-artifacts",
+      "core:storage",
+      "core:run-step-hooks",
+      "core:hook-execution-model",
+      "core:template-variables",
+      "core:spec-metadata",
+      "core:content-extraction",
+      "default:_global/architecture",
+      "core:workspace",
+      "core:spec-id-format",
+      "core:spec-overlap",
+      "default:_global/logging",
+      "core:spec-lock",
+      "default:_global/error-handling-conventions",
+      "core:composition-resolver",
+      "core:regenerate-spec-metadata",
+      "core:spec-optimization",
+      "core:initialize-persisted-spec-state"
+    ],
+    "core:spec-lock": ["core:spec-id-format", "core:storage"]
+  },
+  "invalidationPolicy": "downstream",
+  "implementationTrackingStartedAt": "2026-12-18T10:10:17.268Z",
+  "trackedImplementationFiles": [
+    {
+      "file": "EXPLORATION_CODE_GRAPH_FLOWS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_GRAPH_CLI_OUTPUT_OPTIMIZATION.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_KERNEL_PLUGINS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_SpecD — Análisis de identidad LogicalSymbol dependencias y casos de uso.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_VERIFY_FOLLOWUPS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/graph-file-doc.js",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/index.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/vcs-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/working-copy-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/symbol-inspect-poc.mjs",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/schema-std/test/.gitkeep",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/_shared/apply-persisted-implementation-mutation.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/src/application/use-cases/archive-change.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/test/application/use-cases/_shared/apply-persisted-implementation-mutation.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/core/test/application/use-cases/archive-change.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/code-graph/test/infrastructure/tree-sitter/typescript-language-adapter.spec.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/_global/architecture/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/_global/continuous-integration/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/_global/docs/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/_global/testing/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/archive-list/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/change-implementation/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/change-list/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/change-spec-preview/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/change-status/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/change-validate/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/discarded-list/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/drafts-list/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/entrypoint/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/graph-cli-context/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/graph-hotspots/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/graph-impact/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/graph-index/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/graph-search/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/graph-stats/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/host-context/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/plugins-install/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/spec-list/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/cli/spec-update-metadata/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/composition/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/document-model/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/explain-graph-path/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/get-graph-health/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/go-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/graph-store/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/hotspots/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/index-project-graph/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/indexer/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/isolated-index-worker/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/php-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/python-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/resolve-symbol-reference/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/sqlite-graph-store/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/staleness-detection/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/symbol-model/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/traversal/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/typescript-language-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/workspace-integration/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/approve-signoff/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/approve-spec/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/archive-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/archive-repository-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/archived-change-index-entry/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/change-manifest/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/change-repository-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/compile-context/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/composition-resolver/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/composition/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/config-loader/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/config-writer-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/config/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/create-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/diff-generator/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/discard-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/draft-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/edit-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/fs-archive-repository/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/fs-change-repository/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/fs-spec-repository/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/generate-metadata/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-archived-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-artifact-instruction/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-config/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-discarded/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-draft/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-hook-instructions/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-project-context/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-project-summary/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-spec-context/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-spec/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/get-status/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/hook-runner-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/implementation-detector-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/invalidate-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/kernel-builder/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/kernel/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/list-archived/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/list-changes/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/list-discarded/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/list-drafts/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/list-specs/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/list-workspaces/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/preview-spec/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/project-metadata/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/read-only-change-view/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/refresh-implementation-tracking/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/repository-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/resolve-schema/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/restore-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/run-step-hooks/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/schema-format/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/search-specs/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-id-format/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-lock/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-metadata/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-repository-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/storage/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/transition-change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/update-implementation-tracking/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/update-persisted-spec-optimizations/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/update-project-metadata/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/update-spec-deps/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/validate-artifacts/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/validate-specs/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/validation-result-cache-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/vcs-adapter-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/vcs-adapter/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/vcs-implementation-detector/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/workspace/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/bundle-guides/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/composition/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/errors/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/get-guide-outline/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/get-guide/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/guide-model/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/list-guides/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/search-guides/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/slice-guide-content/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/plugins-agent-standard/plugin-agent/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/plugins-claude/plugin-agent/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/plugins-codex/plugin-agent/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/plugins-copilot/plugin-agent/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/plugins-manager/agent-plugin-type/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/plugins-opencode/plugin-agent/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/build-implementation-review/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/build-project-status-snapshot/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/composition/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/host-context/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/run-graph-hotspots/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/run-graph-impact/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/run-graph-search/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/sdk/run-index-project-graph/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/skills/agent-instruction-template/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/skills/agents/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/skills/resolve-bundle/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/skills/skill-repository/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/skills/skill-templates-source/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/skills/skill/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/project-metadata/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/repository-port/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/template-variables/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/vcs-actor-resolver/verify.md",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/guide/guide-model/verify.md",
+      "state": "ignored"
+    }
+  ],
+  "implementationLinks": [
+    {
+      "specId": "core:spec-lock",
+      "file": "packages/core/src/application/use-cases/_shared/apply-persisted-implementation-mutation.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["applyPersistedImplementationMutation"]
+    },
+    {
+      "specId": "core:archive-change",
+      "file": "packages/core/src/application/use-cases/archive-change.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["_materializeImplementationLinks", "_prepareSpecPublicationPreflight"]
+    },
+    {
+      "specId": "core:spec-lock",
+      "file": "packages/core/test/application/use-cases/_shared/apply-persisted-implementation-mutation.spec.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "core:archive-change",
+      "file": "packages/core/test/application/use-cases/archive-change.spec.ts",
+      "fileLinkExplicit": true
+    }
+  ],
+  "artifacts": [
+    {
+      "type": "proposal",
+      "optional": false,
+      "requires": [],
+      "state": "complete",
+      "files": [
+        {
+          "key": "proposal",
+          "filename": "proposal.md",
+          "state": "complete",
+          "validatedHash": "sha256:61e0802e7610024eecd12905320e6a3d91ed373007766bd7ea6f7f421e2a9904"
+        }
+      ]
+    },
+    {
+      "type": "specs",
+      "optional": false,
+      "requires": ["proposal"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "core:archive-change",
+          "filename": "deltas/core/archive-change/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:1224541961d2989bd293b17e0c9be5abcab37d42fe10dd9ae9605375f8677ded"
+        },
+        {
+          "key": "core:spec-lock",
+          "filename": "deltas/core/spec-lock/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:a4fff8ca8473ad31c23e3d766bc1d2d5ed0b0b677ef409ead6d78d920db47166"
+        }
+      ]
+    },
+    {
+      "type": "verify",
+      "optional": false,
+      "requires": ["specs"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "core:archive-change",
+          "filename": "deltas/core/archive-change/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:7e84f05d0d5d6d595278b6b43115e8d015f05f5d90f936ae433e6b6bc349fc40"
+        },
+        {
+          "key": "core:spec-lock",
+          "filename": "deltas/core/spec-lock/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:6707d5fecbd6a75b528c2dbbc59995b13ec028c6347820c5dfe7b70302a89a0f"
+        }
+      ]
+    },
+    {
+      "type": "design",
+      "optional": false,
+      "requires": ["proposal", "specs", "verify"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "design",
+          "filename": "design.md",
+          "state": "complete",
+          "validatedHash": "sha256:11e755fbb496c26a95949da5815365af883317a87801dd53bbc624fd3ef35d15"
+        }
+      ]
+    },
+    {
+      "type": "tasks",
+      "optional": false,
+      "requires": ["specs", "verify", "design"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "tasks",
+          "filename": "tasks.md",
+          "state": "complete",
+          "validatedHash": "sha256:1de1844c45aadd0562a9b5fbe279e096fb14dc9699b6c052c5a735a70e969991"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "type": "created",
+      "at": "2026-12-18T07:45:52.217Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "specIds": ["core:archive-change", "core:spec-lock"],
+      "schemaName": "schema-std",
+      "schemaVersion": 1
+    },
+    {
+      "type": "artifacts-synced",
+      "at": "2026-12-18T07:45:52.252Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "typesAdded": ["proposal", "specs", "verify", "design", "tasks"],
+      "typesRemoved": [],
+      "filesAdded": [
+        {
+          "type": "proposal",
+          "key": "proposal"
+        },
+        {
+          "type": "specs",
+          "key": "core:archive-change"
+        },
+        {
+          "type": "specs",
+          "key": "core:spec-lock"
+        },
+        {
+          "type": "verify",
+          "key": "core:archive-change"
+        },
+        {
+          "type": "verify",
+          "key": "core:spec-lock"
+        },
+        {
+          "type": "design",
+          "key": "design"
+        },
+        {
+          "type": "tasks",
+          "key": "tasks"
+        }
+      ],
+      "filesRemoved": []
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T09:47:36.391Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "drafting",
+      "to": "designing"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-18T09:55:13.280Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": ["core:archive-change", "core:spec-lock"]
+        },
+        {
+          "type": "verify",
+          "files": ["core:archive-change", "core:spec-lock"]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-18T09:57:12.732Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": ["core:archive-change", "core:spec-lock"]
+        },
+        {
+          "type": "verify",
+          "files": ["core:archive-change", "core:spec-lock"]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-18T09:58:38.808Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": ["core:archive-change", "core:spec-lock"]
+        },
+        {
+          "type": "verify",
+          "files": ["core:archive-change", "core:spec-lock"]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T10:04:30.154Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T10:10:17.268Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T10:38:54.065Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T10:57:16.873Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "done"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T10:57:51.323Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "done",
+      "to": "archivable"
+    },
+    {
+      "type": "description-updated",
+      "at": "2026-12-18T11:05:43.283Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "description": "Fixes ArchiveChange so archive-time materialization merges confirmed implementationLinks additively onto each spec's persisted spec-lock.json.implementation array via SpecRepository and applyPersistedImplementationMutation, instead of overwriting previously persisted links (Phase 1 of #67). Deduplicates and merges raw paths normalizing to the same canonical workspace:path, deduplicates symbols on initial insert, and preserves existing links on spec-only changes and --allow-out-of-scope publications. Also restores 708 verified historical implementation links across 144 spec-lock.json files dropped by prior archive commits using specd specs implementation add (Refs #67)."
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-18T11:05:55.410Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "archivable",
+      "to": "archiving"
+    }
+  ],
+  "archivedAt": "2026-12-18T11:05:55.472Z",
+  "archivedBy": {
+    "name": "M***a",
+    "email": "1***i@u***.com",
+    "provider": "git"
+  }
+}

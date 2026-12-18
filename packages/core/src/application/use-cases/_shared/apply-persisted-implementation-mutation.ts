@@ -21,13 +21,15 @@ export function applyPersistedImplementationMutation(
   if (input.action === 'add') {
     const existing = current.find((entry) => entry.file === input.file)
     if (existing === undefined) {
+      const uniqueSymbols =
+        input.symbols !== undefined && input.symbols.length > 0
+          ? [...new Set(input.symbols)]
+          : undefined
       return [
         ...current,
         {
           file: input.file,
-          ...(input.symbols !== undefined && input.symbols.length > 0
-            ? { symbols: [...input.symbols] }
-            : {}),
+          ...(uniqueSymbols !== undefined ? { symbols: uniqueSymbols } : {}),
         },
       ]
     }

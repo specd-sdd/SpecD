@@ -11,7 +11,13 @@
     },
     {
       "file": "core:src/domain/services/parse-spec-lock.ts",
-      "symbols": ["parseSpecLock", "ParseSpecLockOptions"]
+      "symbols": [
+        "parseSpecLock",
+        "ParseSpecLockOptions",
+        "SpecLockData",
+        "SpecLockImplementationEntry",
+        "specLockSchema"
+      ]
     },
     {
       "file": "core:src/application/ports/spec-repository.ts",
@@ -19,10 +25,32 @@
     },
     {
       "file": "core:src/infrastructure/fs/spec-repository.ts",
-      "symbols": ["FsSpecRepository"]
+      "symbols": ["FsSpecRepository", "filterFiles", "allowedSpecArtifactFilenames"]
     },
     {
       "file": "core:test/domain/services/parse-spec-lock.spec.ts"
+    },
+    {
+      "file": "core:test/infrastructure/fs/spec-repository.spec.ts"
+    },
+    {
+      "file": "core:src/application/use-cases/generate-spec-metadata.ts",
+      "symbols": ["GenerateSpecMetadata", "projectImplementationMetadata"]
+    },
+    {
+      "file": "core:src/domain/services/apply-persisted-spec-state-patch.ts",
+      "symbols": ["applyPersistedSpecStatePatch", "PersistedSpecState"]
+    },
+    {
+      "file": "core:src/domain/errors/persisted-spec-state-schema-replacement-error.ts",
+      "symbols": ["PersistedSpecStateSchemaReplacementError"]
+    },
+    {
+      "file": "core:src/application/use-cases/_shared/apply-persisted-implementation-mutation.ts",
+      "symbols": ["applyPersistedImplementationMutation"]
+    },
+    {
+      "file": "core:test/application/use-cases/_shared/apply-persisted-implementation-mutation.spec.ts"
     }
   ],
   "optimizations": {

@@ -3049,4 +3049,252 @@ describe('ArchiveChange', () => {
       expect(specRepo.saved.has('auth/brand-new-spec/spec-lock.json')).toBe(false)
     })
   })
+
+  describe('additive persisted implementation link merging', () => {
+    function makeSpecLockJson(
+      implementation: readonly { file: string; symbols?: readonly string[] }[],
+    ): string {
+      return JSON.stringify({
+        schema: { name: 'test-schema', version: 1 },
+        dependsOn: [],
+        implementation,
+      })
+    }
+
+    function makeCoreArchiveSetup(args: {
+      change: Change
+      persistedLock?: string
+      specArtifacts?: Record<string, string | null>
+      specs?: Spec[]
+      includeSpecArtifact?: boolean
+    }) {
+      if (args.includeSpecArtifact === true) {
+        args.change.setArtifact(
+          new ChangeArtifact({
+            type: 'spec',
+            files: new Map([
+              [
+                'core:auth/oauth',
+                new ArtifactFile({
+                  key: 'core:auth/oauth',
+                  filename: 'specs/core/auth/oauth/spec.md',
+                  status: 'complete',
+                  validatedHash: 'oauth123',
+                }),
+              ],
+            ]),
+          }),
+        )
+      }
+      const specRepo = makeSpecRepository({
+        workspace: 'core',
+        specs: args.specs ?? [
+          makeSpec({ workspace: 'core', name: 'auth/oauth', filenames: ['spec.md'] }),
+        ],
+        artifacts: {
+          'auth/oauth/spec.md': '# OAuth\n',
+          ...(args.persistedLock !== undefined
+            ? { 'auth/oauth/spec-lock.json': args.persistedLock }
+            : {}),
+          ...(args.specArtifacts ?? {}),
+        },
+      })
+      const changeRepo = makeChangeRepository([args.change])
+      if (args.includeSpecArtifact === true) {
+        vi.spyOn(changeRepo, 'artifact').mockResolvedValue(
+          new SpecArtifact('spec.md', '# OAuth Updated\n'),
+        )
+      }
+      const schema =
+        args.includeSpecArtifact === true
+          ? makeSchema({ artifacts: [makeArtifactType('spec', { delta: false, scope: 'spec' })] })
+          : makeSchema()
+      const uc = new ArchiveChange(
+        changeRepo,
+        makeListWorkspaces(
+          new Map([['core', specRepo]]),
+          new Map(),
+          new Map([['core', '/project/packages/core']]),
+        ),
+        makeArchiveRepository(),
+        makeRunStepHooks(),
+        makeActorResolver(),
+        makeParsers(),
+        makeSchemaProvider(schema),
+        makeMaterializeMetadata(),
+        new Map(),
+        [],
+        '/project',
+      )
+      return { specRepo, uc }
+    }
+
+    it('merges new symbols additively onto an existing persisted link for the same file', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.trackImplementationFile('packages/core/src/a.ts', 'resolved')
+      change.addImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/a.ts',
+        symbols: ['Bar'],
+        fileLinkExplicit: false,
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([{ file: 'core:src/a.ts', symbols: ['Foo'] }]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([{ file: 'core:src/a.ts', symbols: ['Foo', 'Bar'] }])
+    })
+
+    it('preserves previously persisted files in order and appends newly linked files', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.trackImplementationFile('packages/core/src/c.ts', 'resolved')
+      change.addImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/c.ts',
+        fileLinkExplicit: true,
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([
+          { file: 'core:src/a.ts', symbols: ['Alpha'] },
+          { file: 'core:src/b.ts' },
+        ]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([
+        { file: 'core:src/a.ts', symbols: ['Alpha'] },
+        { file: 'core:src/b.ts' },
+        { file: 'core:src/c.ts' },
+      ])
+    })
+
+    it('preserves existing persisted implementation links unchanged on spec-only changes with no links', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        includeSpecArtifact: true,
+        persistedLock: makeSpecLockJson([
+          { file: 'core:src/a.ts', symbols: ['Alpha'] },
+          { file: 'core:src/b.ts' },
+        ]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([
+        { file: 'core:src/a.ts', symbols: ['Alpha'] },
+        { file: 'core:src/b.ts' },
+      ])
+    })
+
+    it('publishes an empty implementation array for a lock-less spec with no links', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      const { specRepo, uc } = makeCoreArchiveSetup({ change, includeSpecArtifact: true })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([])
+    })
+
+    it('merges additively onto existing persisted links for out-of-scope specs when allowOutOfScope is true', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.trackImplementationFile('packages/core/src/new.ts', 'resolved')
+      change.addImplementationLink({
+        specId: 'core:auth/shared',
+        file: 'packages/core/src/new.ts',
+        fileLinkExplicit: true,
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        specs: [
+          makeSpec({ workspace: 'core', name: 'auth/oauth', filenames: ['spec.md'] }),
+          makeSpec({ workspace: 'core', name: 'auth/shared', filenames: ['spec.md'] }),
+        ],
+        specArtifacts: {
+          'auth/shared/spec.md': '# Shared\n',
+          'auth/shared/spec-lock.json': makeSpecLockJson([
+            { file: 'core:src/existing.ts', symbols: ['OldSym'] },
+          ]),
+        },
+      })
+
+      await uc.execute({ name: 'my-change', allowOutOfScope: true })
+
+      const savedSharedLock = JSON.parse(specRepo.saved.get('auth/shared/spec-lock.json') ?? '{}')
+      expect(savedSharedLock.implementation).toEqual([
+        { file: 'core:src/existing.ts', symbols: ['OldSym'] },
+        { file: 'core:src/new.ts' },
+      ])
+    })
+
+    it('deduplicates and merges duplicate raw paths normalizing to the same canonical workspace:path', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.trackImplementationFile('./packages/core/src/a.ts', 'resolved')
+      change.trackImplementationFile('packages/core/src/a.ts', 'resolved')
+      change.addImplementationLink({
+        specId: 'core:auth/oauth',
+        file: './packages/core/src/a.ts',
+        symbols: ['Foo'],
+        fileLinkExplicit: false,
+      })
+      change.addImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/a.ts',
+        symbols: ['Bar', 'Foo'],
+        fileLinkExplicit: false,
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({ change })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([{ file: 'core:src/a.ts', symbols: ['Foo', 'Bar'] }])
+    })
+
+    it('preserves file-level vs symbol-level merge precedence consistently with persisted mutation rules', async () => {
+      const change = makeArchivableChange('my-change', { specIds: ['core:auth/oauth'] })
+      change.trackImplementationFile('packages/core/src/sym.ts', 'resolved')
+      change.trackImplementationFile('packages/core/src/file.ts', 'resolved')
+      change.addImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/sym.ts',
+        fileLinkExplicit: true,
+      })
+      change.addImplementationLink({
+        specId: 'core:auth/oauth',
+        file: 'packages/core/src/file.ts',
+        symbols: ['Refined'],
+        fileLinkExplicit: false,
+      })
+
+      const { specRepo, uc } = makeCoreArchiveSetup({
+        change,
+        persistedLock: makeSpecLockJson([
+          { file: 'core:src/sym.ts', symbols: ['Existing'] },
+          { file: 'core:src/file.ts' },
+        ]),
+      })
+
+      await uc.execute({ name: 'my-change' })
+
+      const savedLock = JSON.parse(specRepo.saved.get('auth/oauth/spec-lock.json') ?? '{}')
+      expect(savedLock.implementation).toEqual([
+        { file: 'core:src/sym.ts', symbols: ['Existing'] },
+        { file: 'core:src/file.ts', symbols: ['Refined'] },
+      ])
+    })
+  })
 })

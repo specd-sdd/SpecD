@@ -1,0 +1,61 @@
+- op: modified
+  description: 'Codify canonical workspace:path uniqueness and symbol deduplication invariants for archived implementation links'
+  selector:
+    type: section
+    matches: '^Requirement: Archived implementation links$'
+  content: |
+    `spec-lock.json` MUST store archived implementation traceability under an `implementation` array.
+
+    Each entry MUST contain:
+
+    - `file` — the canonical implementation file identity in `workspace:path` form, where `workspace` is the workspace of `specId` and `path` is relative to that workspace `codeRoot`
+
+    Each entry MAY additionally contain:
+
+    - `symbols` — a non-empty array of unique symbol names when the archived link is symbol-level
+
+    When `symbols` is absent, the entry represents a file-level implementation link. When `symbols` is present, the entry represents symbol-level implementation traceability for that file.
+
+    The `implementation` array MUST contain at most one entry per canonical `file` identity; duplicate entries for the same `workspace:path` MUST be merged rather than stored separately.
+
+- op: modified
+  description: 'Require additive merge and canonical deduplication during archive-time materialization'
+  selector:
+    type: section
+    matches: '^Requirement: Archive-time materialization$'
+  content: |
+    `spec-lock.json` SHALL be written or updated only by archive-time
+    materialization, explicit persisted-state mutation operations (dependency,
+    implementation, optimization, and schema-reassignment updates), explicit
+    initialization of a lock-less spec, and explicit integrity-maintenance flows.
+
+    Archive-time materialization MUST:
+
+    - read raw project-relative implementation paths from the active change state
+    - validate that each linked file belongs to the workspace implied by the
+      archived `specId`
+    - deduplicate and merge multiple raw paths normalizing to the same canonical
+      `workspace:path` into a single entry with unique `symbols` in insertion order
+    - merge materialized links additively onto any existing persisted
+      `implementation` array for the target spec (preserving untouched persisted
+      entries in original order, appending newly linked files, leaving persisted
+      links unchanged when the change records no links for that spec, and
+      applying the same additive merge to out-of-scope specs updated under
+      `--allow-out-of-scope`)
+    - apply file-level vs symbol-level merge precedence consistently with
+      `UpdatePersistedSpecImplementation`: unioning `symbols` when both entries
+      are symbol-level, preserving existing `symbols` when an incoming link is
+      file-level, and refining an existing file-level entry to symbol-level when
+      an incoming link provides `symbols`
+    - ignore entries whose raw file path falls under that workspace's
+      `graph.excludePaths`
+    - discard entries that cannot be normalized into a valid `workspace:path`
+      identity
+    - fail archive when a confirmed link points outside the workspace `codeRoot`
+      implied by `specId`
+
+    Every non-archive writer listed above MUST construct the complete persisted
+    state through the shared pure patch/construction rules for this document rather
+    than hand-assembling partial JSON, and MUST use a conditional write guarded by
+    the observed revision so concurrent writers cannot silently overwrite each
+    other.

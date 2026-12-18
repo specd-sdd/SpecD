@@ -104,6 +104,13 @@
 - **THEN** the `implementation` entry preserves the canonical `file`
 - **AND** it preserves the exact non-empty `symbols` list
 
+#### Scenario: Canonical file identity is unique with deduplicated symbols
+
+- **GIVEN** multiple incoming links normalize to the same canonical `core:src/index.ts` with overlapping symbols `["createUser"]` and `["createUser", "deleteUser"]`
+- **WHEN** archive-time materialization persists the sidecar
+- **THEN** `implementation` contains a single entry for `core:src/index.ts`
+- **AND** its `symbols` array is `["createUser", "deleteUser"]` without duplicates
+
 ### Requirement: Optional persisted optimization state
 
 #### Scenario: Optimized field records value, schema baseline, and artifact state
@@ -170,6 +177,27 @@
 - **THEN** the creation is rejected
 
 ### Requirement: Archive-time materialization
+
+#### Scenario: Archive-time materialization merges additively onto existing persisted links
+
+- **GIVEN** an existing `spec-lock.json` containing `{ file: "core:src/a.ts", symbols: ["Foo"] }` and `{ file: "core:src/b.ts" }`
+- **AND** a later archive contributes `{ file: "core:src/a.ts", symbols: ["Bar"] }` and `{ file: "core:src/c.ts" }`
+- **WHEN** archive materializes implementation links
+- **THEN** `spec-lock.json` preserves `core:src/b.ts`, merges `core:src/a.ts` to `["Foo", "Bar"]`, and appends `core:src/c.ts`
+
+#### Scenario: Archive with no incoming links preserves existing persisted links
+
+- **GIVEN** an existing `spec-lock.json` containing persisted implementation links
+- **AND** a later archive touches the spec with no confirmed implementation links for it
+- **WHEN** archive materializes implementation links
+- **THEN** the existing persisted `implementation` entries are preserved unchanged
+
+#### Scenario: File-level and symbol-level merge precedence is preserved on archive
+
+- **GIVEN** an existing `spec-lock.json` containing `{ file: "core:src/sym.ts", symbols: ["Alpha"] }` and `{ file: "core:src/file.ts" }`
+- **WHEN** archive materializes an incoming file-level link for `core:src/sym.ts` and an incoming symbol-level link `["Beta"]` for `core:src/file.ts`
+- **THEN** `core:src/sym.ts` retains `symbols: ["Alpha"]` without duplication
+- **AND** `core:src/file.ts` is refined to `symbols: ["Beta"]`
 
 #### Scenario: Excluded path is ignored during materialization
 

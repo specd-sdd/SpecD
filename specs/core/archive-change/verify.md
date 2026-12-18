@@ -630,6 +630,50 @@
 - **THEN** `spec-lock.json` persists the file-level link without `symbols`
 - **AND** it persists the symbol-level link with its non-empty `symbols` list
 
+#### Scenario: Same file with new symbols merges symbols additively
+
+- **GIVEN** an existing spec whose `spec-lock.json` contains `{ file: "core:src/a.ts", symbols: ["Foo"] }`
+- **AND** a change confirms `{ specId, file: "packages/core/src/a.ts", symbols: ["Bar"] }`
+- **WHEN** the change archives successfully
+- **THEN** `spec-lock.json` contains a single entry `{ file: "core:src/a.ts", symbols: ["Foo", "Bar"] }`
+- **AND** previously persisted symbol `"Foo"` is not lost
+
+#### Scenario: New file link preserves previously persisted files in order
+
+- **GIVEN** an existing spec whose `spec-lock.json` contains links for `core:src/a.ts` and `core:src/b.ts`
+- **AND** a change confirms an implementation link only for `packages/core/src/c.ts`
+- **WHEN** the change archives successfully
+- **THEN** `spec-lock.json` preserves `core:src/a.ts` and `core:src/b.ts` in their original order
+- **AND** appends `core:src/c.ts`
+
+#### Scenario: Spec-only change with no implementation links preserves existing persisted links
+
+- **GIVEN** an existing spec whose `spec-lock.json` contains persisted implementation links `[core:src/a.ts, core:src/b.ts]`
+- **AND** a change modifies that spec with no `implementationLinks` recorded for it
+- **WHEN** the change archives successfully
+- **THEN** `spec-lock.json` preserves `[core:src/a.ts, core:src/b.ts]` unchanged
+
+#### Scenario: Out-of-scope spec merges additively under allow-out-of-scope
+
+- **GIVEN** an out-of-scope spec whose `spec-lock.json` already contains `{ file: "core:src/existing.ts", symbols: ["OldSym"] }`
+- **AND** a change confirms a link for that out-of-scope spec to `packages/core/src/new.ts`
+- **WHEN** archive runs with `allowOutOfScope: true`
+- **THEN** the out-of-scope spec's `spec-lock.json` contains both `core:src/existing.ts` (with `["OldSym"]`) and `core:src/new.ts`
+
+#### Scenario: Duplicate raw paths normalizing to the same canonical file are deduplicated and merged
+
+- **GIVEN** a change contains two confirmed links for the same spec using `./packages/core/src/a.ts` with `symbols: ["Foo"]` and `packages/core/src/a.ts` with `symbols: ["Bar", "Foo"]`
+- **WHEN** the change archives successfully
+- **THEN** `spec-lock.json` contains a single entry `{ file: "core:src/a.ts", symbols: ["Foo", "Bar"] }`
+
+#### Scenario: File-level and symbol-level merge precedence matches persisted mutation rules
+
+- **GIVEN** a spec whose `spec-lock.json` contains `{ file: "core:src/sym.ts", symbols: ["Existing"] }` and `{ file: "core:src/file.ts" }`
+- **AND** a change confirms a file-level link for `packages/core/src/sym.ts` and a symbol-level link for `packages/core/src/file.ts` with `symbols: ["Refined"]`
+- **WHEN** the change archives successfully
+- **THEN** `core:src/sym.ts` retains `{ file: "core:src/sym.ts", symbols: ["Existing"] }` without stripping symbols or duplicating the entry
+- **AND** `core:src/file.ts` is refined to `{ file: "core:src/file.ts", symbols: ["Refined"] }`
+
 #### Scenario: Excluded path is ignored during sidecar materialization
 
 - **GIVEN** a confirmed implementation link falls under the target workspace `graph.excludePaths`

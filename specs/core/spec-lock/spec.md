@@ -78,9 +78,11 @@ Each entry MUST contain:
 
 Each entry MAY additionally contain:
 
-- `symbols` — a non-empty array of symbol names when the archived link is symbol-level
+- `symbols` — a non-empty array of unique symbol names when the archived link is symbol-level
 
 When `symbols` is absent, the entry represents a file-level implementation link. When `symbols` is present, the entry represents symbol-level implementation traceability for that file.
+
+The `implementation` array MUST contain at most one entry per canonical `file` identity; duplicate entries for the same `workspace:path` MUST be merged rather than stored separately.
 
 ### Requirement: Optional persisted optimization state
 
@@ -143,6 +145,19 @@ Archive-time materialization MUST:
 - read raw project-relative implementation paths from the active change state
 - validate that each linked file belongs to the workspace implied by the
   archived `specId`
+- deduplicate and merge multiple raw paths normalizing to the same canonical
+  `workspace:path` into a single entry with unique `symbols` in insertion order
+- merge materialized links additively onto any existing persisted
+  `implementation` array for the target spec (preserving untouched persisted
+  entries in original order, appending newly linked files, leaving persisted
+  links unchanged when the change records no links for that spec, and
+  applying the same additive merge to out-of-scope specs updated under
+  `--allow-out-of-scope`)
+- apply file-level vs symbol-level merge precedence consistently with
+  `UpdatePersistedSpecImplementation`: unioning `symbols` when both entries
+  are symbol-level, preserving existing `symbols` when an incoming link is
+  file-level, and refining an existing file-level entry to symbol-level when
+  an incoming link provides `symbols`
 - ignore entries whose raw file path falls under that workspace's
   `graph.excludePaths`
 - discard entries that cannot be normalized into a valid `workspace:path`

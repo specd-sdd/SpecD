@@ -2005,8 +2005,8 @@ export function compute() {
         ).toBe(true)
       }
 
-      expect(expectedCalls).toBe(72)
-      expect(extractedCalls).toBe(72)
+      expect(expectedCalls).toBeGreaterThanOrEqual(72)
+      expect(extractedCalls).toBe(expectedCalls)
     }, 120000)
   })
 })

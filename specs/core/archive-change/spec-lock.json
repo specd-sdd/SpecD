@@ -29,7 +29,14 @@
   "implementation": [
     {
       "file": "core:src/application/use-cases/archive-change.ts",
-      "symbols": ["ArchiveChange"]
+      "symbols": [
+        "ArchiveChange",
+        "ArchiveChange.execute",
+        "_handleCommitFailure",
+        "ArchiveChange._prepareArchivePlan",
+        "_materializeImplementationLinks",
+        "_prepareSpecPublicationPreflight"
+      ]
     },
     {
       "file": "core:src/application/use-cases/initialize-persisted-spec-state.ts",
@@ -38,6 +45,36 @@
     {
       "file": "core:src/application/use-cases/generate-spec-metadata.ts",
       "symbols": ["GenerateSpecMetadata"]
+    },
+    {
+      "file": "core:src/composition/use-cases/archive-change.ts",
+      "symbols": ["resolveArchiveBatchSnapshotPort", "buildWorkspaceSpecLayouts"]
+    },
+    {
+      "file": "core:src/domain/errors/archive-dependency-mismatch-error.ts",
+      "symbols": ["ArchiveDependencyMismatchError"]
+    },
+    {
+      "file": "core:src/domain/errors/archive-artifact-missing-error.ts",
+      "symbols": ["ArchiveArtifactMissingError"]
+    },
+    {
+      "file": "core:src/domain/errors/archive-implementation-state-error.ts",
+      "symbols": ["ArchiveImplementationStateError"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/archive-batch-snapshot.ts",
+      "symbols": ["FsArchiveBatchSnapshot"]
+    },
+    {
+      "file": "core:src/infrastructure/fs/spec-repository.ts",
+      "symbols": ["specsPath"]
+    },
+    {
+      "file": "core:test/application/use-cases/archive-change-batch-restore.spec.ts"
+    },
+    {
+      "file": "core:test/application/use-cases/archive-change.spec.ts"
     }
   ],
   "optimizations": {

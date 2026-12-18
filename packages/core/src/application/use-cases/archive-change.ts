@@ -23,7 +23,11 @@ import { SpecOverlapError } from '../../domain/errors/spec-overlap-error.js'
 import { SpecArtifact } from '../../domain/value-objects/spec-artifact.js'
 import { inferFormat } from '../../domain/services/format-inference.js'
 import { type MaterializeSpecMetadata } from './materialize-spec-metadata.js'
-import { applyPersistedSpecStatePatch } from '../../domain/services/apply-persisted-spec-state-patch.js'
+import {
+  applyPersistedSpecStatePatch,
+  type PersistedImplementationLink,
+} from '../../domain/services/apply-persisted-spec-state-patch.js'
+import { applyPersistedImplementationMutation } from './_shared/apply-persisted-implementation-mutation.js'
 import { readCachedSpecMetadata } from './_shared/read-cached-spec-metadata.js'
 import { type RunStepHooks } from './run-step-hooks.js'
 import { Logger } from '../logger.js'
@@ -151,10 +155,7 @@ interface PreparedArchivePreflightSpec {
 }
 
 /** One implementation link after archive-time canonicalization. */
-interface MaterializedImplementationLink {
-  readonly file: string
-  readonly symbols?: readonly string[]
-}
+type MaterializedImplementationLink = PersistedImplementationLink
 
 /**
  * Finalises a completed change: merges delta artifacts into the project specs,
@@ -870,12 +871,22 @@ export class ArchiveChange {
       ? (persistedSchema ?? { name: canonicalSchema.name, version: canonicalSchema.version })
       : undefined
     const publicationPersistedDependsOn = sidecarActive ? [...finalDependsOn] : undefined
+    const baseImplementation: readonly PersistedImplementationLink[] =
+      persistedImplementation?.map((entry) => ({
+        file: entry.file,
+        ...(entry.symbols !== undefined ? { symbols: [...entry.symbols] } : {}),
+      })) ?? []
     const implementationLinks = args.implementationBySpecId.get(args.publication.specId) ?? []
     const publicationPersistedImplementation = sidecarActive
-      ? implementationLinks.map((entry) => ({
-          file: entry.file,
-          ...(entry.symbols !== undefined ? { symbols: [...entry.symbols] } : {}),
-        }))
+      ? implementationLinks.reduce<readonly PersistedImplementationLink[]>(
+          (acc, entry) =>
+            applyPersistedImplementationMutation(acc, {
+              action: 'add',
+              file: entry.file,
+              ...(entry.symbols !== undefined ? { symbols: entry.symbols } : {}),
+            }),
+          baseImplementation,
+        )
       : undefined
 
     const publicationPersistedState =
@@ -1156,7 +1167,7 @@ export class ArchiveChange {
     change: Change,
     workspaceMap: Map<string, ProjectWorkspace>,
   ): ReadonlyMap<string, readonly MaterializedImplementationLink[]> {
-    const bySpecId = new Map<string, MaterializedImplementationLink[]>()
+    const bySpecId = new Map<string, readonly MaterializedImplementationLink[]>()
 
     for (const link of change.implementationLinks) {
       const { workspace } = parseSpecId(link.specId)
@@ -1187,18 +1198,13 @@ export class ArchiveChange {
       // For now, let's assume we don't have it and skip the exclusion check here or find another way.
       // Actually, I can pass the project config to materializeImplementationLinks if needed.
 
-      const entry: MaterializedImplementationLink = {
+      const current = bySpecId.get(link.specId) ?? []
+      const next = applyPersistedImplementationMutation(current, {
+        action: 'add',
         file: `${workspace}:${relativeToCodeRoot}`,
-        ...(link.symbols !== undefined && link.symbols.length > 0
-          ? { symbols: [...link.symbols] }
-          : {}),
-      }
-      const existing = bySpecId.get(link.specId)
-      if (existing === undefined) {
-        bySpecId.set(link.specId, [entry])
-        continue
-      }
-      existing.push(entry)
+        ...(link.symbols !== undefined && link.symbols.length > 0 ? { symbols: link.symbols } : {}),
+      })
+      bySpecId.set(link.specId, next)
     }
 
     return bySpecId

@@ -1,0 +1,73 @@
+- op: modified
+  description: 'Add scenario verifying canonical workspace:path uniqueness and symbol deduplication in archived implementation links'
+  selector:
+    type: section
+    matches: '^Requirement: Archived implementation links$'
+  content: |
+    #### Scenario: File-level link is stored without symbols
+
+    - **GIVEN** an archived implementation link for `core:src/index.ts` with no symbol refinements
+    - **WHEN** the sidecar is saved and reloaded
+    - **THEN** the `implementation` entry contains only the canonical `file`
+    - **AND** it is interpreted as a file-level link
+
+    #### Scenario: Symbol-level link preserves symbol list
+
+    - **GIVEN** an archived implementation link for `core:src/index.ts` with symbols `["createUser", "deleteUser"]`
+    - **WHEN** the sidecar is saved and reloaded
+    - **THEN** the `implementation` entry preserves the canonical `file`
+    - **AND** it preserves the exact non-empty `symbols` list
+
+    #### Scenario: Canonical file identity is unique with deduplicated symbols
+
+    - **GIVEN** multiple incoming links normalize to the same canonical `core:src/index.ts` with overlapping symbols `["createUser"]` and `["createUser", "deleteUser"]`
+    - **WHEN** archive-time materialization persists the sidecar
+    - **THEN** `implementation` contains a single entry for `core:src/index.ts`
+    - **AND** its `symbols` array is `["createUser", "deleteUser"]` without duplicates
+
+- op: modified
+  description: 'Add scenarios verifying additive merge and file-level vs symbol-level precedence during archive-time materialization'
+  selector:
+    type: section
+    matches: '^Requirement: Archive-time materialization$'
+  content: |
+    #### Scenario: Archive-time materialization merges additively onto existing persisted links
+
+    - **GIVEN** an existing `spec-lock.json` containing `{ file: "core:src/a.ts", symbols: ["Foo"] }` and `{ file: "core:src/b.ts" }`
+    - **AND** a later archive contributes `{ file: "core:src/a.ts", symbols: ["Bar"] }` and `{ file: "core:src/c.ts" }`
+    - **WHEN** archive materializes implementation links
+    - **THEN** `spec-lock.json` preserves `core:src/b.ts`, merges `core:src/a.ts` to `["Foo", "Bar"]`, and appends `core:src/c.ts`
+
+    #### Scenario: Archive with no incoming links preserves existing persisted links
+
+    - **GIVEN** an existing `spec-lock.json` containing persisted implementation links
+    - **AND** a later archive touches the spec with no confirmed implementation links for it
+    - **WHEN** archive materializes implementation links
+    - **THEN** the existing persisted `implementation` entries are preserved unchanged
+
+    #### Scenario: File-level and symbol-level merge precedence is preserved on archive
+
+    - **GIVEN** an existing `spec-lock.json` containing `{ file: "core:src/sym.ts", symbols: ["Alpha"] }` and `{ file: "core:src/file.ts" }`
+    - **WHEN** archive materializes an incoming file-level link for `core:src/sym.ts` and an incoming symbol-level link `["Beta"]` for `core:src/file.ts`
+    - **THEN** `core:src/sym.ts` retains `symbols: ["Alpha"]` without duplication
+    - **AND** `core:src/file.ts` is refined to `symbols: ["Beta"]`
+
+    #### Scenario: Excluded path is ignored during materialization
+
+    - **GIVEN** a confirmed raw implementation link falls under the target workspace `graph.excludePaths`
+    - **WHEN** archive materializes implementation links
+    - **THEN** that link is skipped for `spec-lock.json`
+    - **AND** archive does not fail solely because of that excluded path
+
+    #### Scenario: Workspace-boundary mismatch fails archive
+
+    - **GIVEN** a confirmed implementation link whose raw file path falls outside the `codeRoot` of the workspace implied by `specId`
+    - **WHEN** archive attempts materialization
+    - **THEN** archive fails instead of writing an invalid canonical `workspace:path`
+
+    #### Scenario: Non-archive writers use conditional revision-guarded writes
+
+    - **GIVEN** a persisted-state mutation, explicit initialization, or schema-reassignment operation
+    - **WHEN** it writes `spec-lock.json`
+    - **THEN** it constructs the complete persisted state through the shared pure patch/construction rules rather than hand-assembling partial JSON
+    - **AND** it uses a conditional write guarded by the observed revision so concurrent writers cannot silently overwrite each other
