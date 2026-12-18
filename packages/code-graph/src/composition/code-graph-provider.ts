@@ -341,8 +341,8 @@ export class CodeGraphProviderImpl implements CodeGraphProvider {
     const indexed = new Set(options.workspaces.map((workspace) => workspace.name))
     if ((options.graphConfig.includePaths?.length ?? 0) > 0) indexed.add('root')
     const [files, documents] = await Promise.all([
-      this.store.getAllFiles(),
-      this.store.getAllDocuments(),
+      this.store.getAllFileSummaries(),
+      this.store.getAllDocumentSummaries(),
     ])
     return replacesWholeGraph(
       [...files, ...documents].map((entry) => entry.workspace),

@@ -1,0 +1,50 @@
+- op: modified
+  description: 'Add TEMP-table staging, rollback cleanup, and single-transaction commit scenarios to Bulk indexing support'
+  selector:
+    type: section
+    matches: '^Requirement: Bulk indexing support$'
+  content: |
+    #### Scenario: Large indexing runs use backend-specific batching safely
+
+    - **WHEN** a repository is indexed in bulk through `SQLiteGraphStore`
+    - **THEN** the staged payload is committed atomically in the worker
+    - **AND** serializable progress events are received and forwarded to the caller's progress callback
+
+    #### Scenario: Bulk session stages chunks directly into SQLite TEMP tables without cross-RPC transactions
+
+    - **GIVEN** an open `SQLiteGraphStore` bulk session receiving multiple chunks of files, documents, symbols, specs, reference facts, observations, relations, and removals
+    - **WHEN** chunks are staged prior to `commit()`
+    - **THEN** rows are written into SQLite `TEMP` staging tables rather than retained in unbounded worker JS arrays
+    - **AND** no SQLite transaction on the main database remains open across RPCs
+    - **AND** `commit()` transfers all staged rows into the main tables atomically in one transaction and drops the `TEMP` tables before rebuilding FTS indexes
+
+    #### Scenario: Bulk session rollback discards TEMP staging tables without mutating main tables
+
+    - **GIVEN** a `SQLiteGraphStore` bulk session with staged chunks in `TEMP` tables
+    - **WHEN** `rollback()` is called or `commit()` fails
+    - **THEN** the `TEMP` staging tables are dropped
+    - **AND** the previously committed main database state remains completely unchanged
+
+- op: added
+  description: 'Add verification scenarios for SQL-side/cursor FTS rebuild and content-free summary queries'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Bulk indexing support$'
+  content: |
+    ### Requirement: Bounded-memory FTS rebuild and summary queries
+
+    #### Scenario: SQL-side FTS rebuild produces identical search results for files, documents, specs, and symbols
+
+    - **GIVEN** files, documents, specs, symbols, and reference facts committed via `SQLiteGraphStore`
+    - **WHEN** `rebuildFtsIndexesInTransaction` runs using pure SQL `INSERT INTO ... SELECT ...` for `file_content_fts`, `document_fts`, and `spec_fts` and bounded keyset-paginated batches for `symbol_fts`
+    - **THEN** `searchSymbols()`, `searchSpecs()`, `searchDocuments()`, and source-content candidate queries return the exact same ranked hits and snippets as before
+
+    #### Scenario: Summary queries in SQLite omit content and heavy symbol columns
+
+    - **GIVEN** persisted files, documents, specs, and symbols with full `content`, `comment`, and `declarationText`
+    - **WHEN** `getAllFileSummaries()`, `getAllDocumentSummaries()`, `getAllSpecSummaries()`, and `findSymbolSummaries()` are executed through `SQLiteGraphStore`
+    - **THEN** the SQLite queries project only metadata/resolution columns and return objects without `content` or persistence-only symbol text fields

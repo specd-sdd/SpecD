@@ -1,0 +1,21 @@
+- op: modified
+  description: 'Extend Bounded analysis memory to require summary reads, disk-staged per-file analysis facts, lightweight session symbols, disk-streamed content persistence, chunked bulk writes, and no duplicate incremental hydration'
+  selector:
+    type: section
+    matches: '^Requirement: Bounded analysis memory$'
+  content: |
+    The indexer SHALL reduce repeated allocation pressure by reusing shared session lookups across passes and by storing compact per-file analysis results instead of re-deriving imports, bindings, and relations from raw content multiple times.
+
+    The indexer MUST NOT retain parser ASTs, parse trees, or equivalent heavyweight parser objects across the full run. Pass 1 MAY allocate such structures transiently while analyzing an individual file, but the retained run-scoped state MUST be limited to compact normalized facts and common indexes that Pass 2 requires.
+
+    This bound applies to retention across files and chunks, not only within one file: at any moment the indexer SHALL retain the parser-owned resources of at most the one file being analysed, as defined by Requirement: Parser resource lifecycle.
+
+    In addition, the indexer SHALL enforce the following memory bounds across the indexing pipeline while preserving exact persisted graph-content equivalence with a clean rebuild:
+
+    - **Metadata-only store reads**: Discovery, spec diffing, and unchanged-file hydration SHALL use `GraphStore` summary queries (`getAllFileSummaries`, `getAllDocumentSummaries`, `getAllSpecSummaries`, `findSymbolSummaries`) rather than loading full file, document, or spec contents or persistence-only symbol text into memory.
+    - **No dead document or relation retention in `IndexSession`**: During `IndexCodeGraph` runs (with compact memory mode enabled on `IndexSession`), `IndexSession` MUST NOT retain full `DocumentNode` content in memory and MUST NOT accumulate write-only relation or hierarchy copies beyond the resolution steps required for semantic resolution.
+    - **Lightweight in-memory symbol projections**: During `IndexCodeGraph` runs, symbols stored in `IndexSession` MUST omit persistence-only heavy fields (`comment`, `declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`) and avoid retaining per-symbol `projectRelativePath` strings or unique `selectionRange` objects (using empty/shared placeholders where required by `SymbolNode` typing); full `SymbolNode` records SHALL be written to Pass 1 staging chunks and read back chunk-by-chunk during bulk persistence.
+    - **Disk-staged per-file analysis facts**: `IndexSession` MUST retain in memory only the compact cross-file metadata required across files (`reExports`, `allExport`, `packageName`, `namespace`). Per-file analysis facts consumed only while processing the owning file in Pass 2 (`imports`, `bindingFacts`, `callFacts`, `throwFacts`, `qualifiedReferenceFacts`, `returnPrincipalFacts`, local `parserState`, `localBindings`) SHALL be written to run-scoped Pass 1 staging chunks and read back chunk-by-chunk during Pass 2, and `FileAnalysis` MUST NOT retain `fileDescription` or redundant copies of unpacked `referenceFacts`.
+    - **Disk-streamed file and document content**: The indexer MUST NOT accumulate full file or document `content` across chunks or duplicate raw source text into Pass 1 staging JSON files. During bulk persistence, file and document `content` SHALL be read from disk in bounded mini-batches directly into `writeSession.writeFiles` and `writeSession.writeDocuments`.
+    - **Chunked bulk writes and intermediate cleanup**: Pass 2 intermediate maps (`resolvedImportsByFile`, `importedSymbolByLocalName`) SHALL be cleared as soon as their consuming phase finishes, and `referenceFacts`, `observations`, `specs`, and final cross-file/spec relations SHALL be written to `writeSession` in bounded batches rather than single monolithic payloads.
+    - **No duplicate incremental hydration**: Unchanged files already hydrated via `hydratePersistedFile` MUST NOT be re-fetched or re-registered into `IndexSession`, avoiding duplicate entries in `symbolsByName` and redundant `FileAnalysis` objects.

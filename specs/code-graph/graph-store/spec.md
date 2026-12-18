@@ -189,6 +189,17 @@ These operations complement the existing single-item APIs (`getFile`,
 Exact batch retrieval MUST NOT be used to re-implement display-path derivation;
 display paths are derivable from project/workspace configuration alone.
 
+### Requirement: Metadata-only and lightweight summary queries
+
+`GraphStore` SHALL declare explicit abstract summary query methods so callers such as indexing discovery, spec diffing, and unchanged-file hydration can inspect persisted metadata without loading full file/document/spec contents or persistence-only symbol text into memory:
+
+- `getAllFileSummaries()` — returns lightweight file metadata (`path`, `projectRelativePath`, `language`, `contentHash`, `workspace`, `category`, `namespace`, `namespaceSeparator`) without `content` or `description`
+- `getAllDocumentSummaries()` — returns lightweight document metadata (`path`, `projectRelativePath`, `contentHash`, `workspace`) without `content`
+- `getAllSpecSummaries()` — returns lightweight spec metadata (`specId`, `path`, `title`, `contentHash`, `workspace`) without `content` or full description prose
+- `findSymbolSummaries(filter)` — accepts the same filter criteria as `findSymbols(filter)` and returns resolution-only symbol projections (`id`, `name`, `kind`, `filePath`, `parentId`, `line`, `column`, `endLine`, `endColumn`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) without persistence-only text fields (`comment`, `declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `selectionRange`, `projectRelativePath`)
+
+Summary queries MUST preserve the same filtering and deterministic ordering semantics as their full-node counterparts.
+
 ### Requirement: Graph statistics
 
 `GraphStore` SHALL provide `getStatistics(): Promise<GraphStatistics>` returning:
@@ -362,6 +373,8 @@ The store SHALL persist one monotonic `knownStaleSinceLastIndex` latch per works
 `GraphStore` SHALL expose a backend-neutral bulk indexing session that begins once, accepts bounded file, document, spec, symbol, semantic-fact, observation, and relation chunks, commits once, and rebuilds semantic and source-content search indexes once after commit.
 
 Relation endpoint validation and hierarchy/method lookup SHALL have batch operations. Implementations MUST NOT issue existence or hierarchy queries shaped as one Store call per relation. Equivalent relations SHALL be deduplicated across chunks before persistence, and a failed session MUST NOT expose a partially committed generation.
+
+Backend implementations SHALL stage incoming chunks so that full generation payloads and raw file/document/spec contents do not need to remain buffered in host or worker JavaScript heap memory across chunks, and post-commit search index rebuilds MUST NOT require materializing the full corpus of file, document, or spec contents into JavaScript memory.
 
 ### Requirement: Symbol contract and file description persistence
 

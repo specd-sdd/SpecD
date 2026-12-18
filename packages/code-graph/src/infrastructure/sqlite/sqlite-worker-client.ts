@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { StoreNotOpenError } from '../../domain/errors/store-not-open-error.js'
 import { StoreOverloadError } from '../../domain/errors/store-overload-error.js'
@@ -267,8 +269,14 @@ export class SQLiteWorkerClient {
       try {
         const workerScriptPath = resolveSqliteWorkerPath(options?.workerPath)
         const isTs = workerScriptPath.endsWith('.ts')
+        const sqliteTmpDir = join(storagePath, 'tmp')
+        mkdirSync(sqliteTmpDir, { recursive: true })
         const worker = new Worker(workerScriptPath, {
           execArgv: isTs ? ['--import', 'tsx'] : undefined,
+          env: {
+            ...process.env,
+            SQLITE_TMPDIR: sqliteTmpDir,
+          },
         })
 
         worker.on('message', (response: SQLiteWorkerResponse) => {

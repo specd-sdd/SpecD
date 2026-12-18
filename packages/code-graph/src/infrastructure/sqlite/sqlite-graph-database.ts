@@ -27,7 +27,14 @@ import {
   SYMBOL_DEPENDENCY_RELATION_TYPES,
   type RelationType as RelationTypeValue,
 } from '../../domain/value-objects/relation-type.js'
-import { type IncomingSymbolDependency } from '../../domain/ports/graph-store.js'
+import {
+  type FileSummary,
+  type DocumentSummary,
+  type SpecSummary,
+  type SymbolSummary,
+  type IncomingSymbolDependency,
+} from '../../domain/ports/graph-store.js'
+import { type SymbolKind } from '../../domain/value-objects/symbol-kind.js'
 import { type SearchOptions } from '../../domain/value-objects/search-options.js'
 import { createSpecNode, type SpecNode } from '../../domain/value-objects/spec-node.js'
 import { createSymbolNode, type SymbolNode } from '../../domain/value-objects/symbol-node.js'
@@ -87,7 +94,41 @@ interface SqliteStatement {
   run(...params: SqliteBindValue[]): unknown
   get(...params: SqliteBindValue[]): unknown
   all(...params: SqliteBindValue[]): unknown[]
+  iterate(...params: SqliteBindValue[]): IterableIterator<unknown>
 }
+
+/**
+ * Commit metadata for a TEMP-table-backed bulk staging session.
+ */
+export interface BulkStagingCommitOptions {
+  readonly replaceCodeGraph?: boolean
+  readonly rebuildSearchIndexes?: boolean
+  readonly vcsRef?: string
+  readonly graphFingerprint?: string
+  readonly indexedWorkspaces?: readonly string[]
+  readonly clearGraphStaleLatch?: boolean
+  readonly hasReferenceFacts?: boolean
+  readonly hasObservations?: boolean
+}
+
+const BULK_STAGE_TABLES = [
+  'stage_removals',
+  'stage_files',
+  'stage_documents',
+  'stage_symbols',
+  'stage_specs',
+  'stage_relations',
+  'stage_logical_symbols',
+  'stage_logical_declarations',
+  'stage_public_bindings',
+  'stage_local_bindings',
+  'stage_resolution_steps',
+  'stage_index_coverage',
+  'stage_observations',
+] as const
+
+const SYMBOL_SUMMARY_ROW_COLUMNS =
+  'id, name, kind, file_path, parent_id, line, column_number, end_line, end_column, return_principal_logical_id, return_principal_requires_unwrap'
 
 /**
  * Represents sqlite database.
@@ -360,6 +401,7 @@ export class SQLiteGraphDatabase {
 
     mkdirSync(this.graphDir, { recursive: true })
     mkdirSync(this.tmpDir, { recursive: true })
+    process.env.SQLITE_TMPDIR ??= this.tmpDir
 
     ensureStorageGeneration(this.storagePath)
 
@@ -1224,6 +1266,38 @@ export class SQLiteGraphDatabase {
   }
 
   /**
+   * Retrieves content-free metadata summaries for all files.
+   *
+   * @returns File summaries without raw content or file descriptions.
+   */
+  getAllFileSummaries(): FileSummary[] {
+    const rows = this.ensureOpen()
+      .prepare(
+        'SELECT path, project_relative_path, language, content_hash, workspace, category, namespace, namespace_separator FROM files',
+      )
+      .all() as Array<{
+      path: string
+      project_relative_path: string
+      language: string
+      content_hash: string
+      workspace: string
+      category?: string | null
+      namespace?: string | null
+      namespace_separator?: string | null
+    }>
+    return rows.map((row) => ({
+      path: row.path,
+      projectRelativePath: row.project_relative_path,
+      language: row.language,
+      contentHash: row.content_hash,
+      workspace: row.workspace,
+      category: (row.category ?? 'source') as FileCategory,
+      ...(row.namespace != null ? { namespace: row.namespace } : {}),
+      ...(row.namespace_separator != null ? { namespaceSeparator: row.namespace_separator } : {}),
+    }))
+  }
+
+  /**
    * Retrieves all documents.
    *
    * @returns The result of get all documents.
@@ -1241,6 +1315,28 @@ export class SQLiteGraphDatabase {
       workspace: string
     }>
     return rows.map((row) => this.mapDocumentRow(row))
+  }
+
+  /**
+   * Retrieves content-free metadata summaries for all documents.
+   *
+   * @returns Document summaries without raw text content.
+   */
+  getAllDocumentSummaries(): DocumentSummary[] {
+    const rows = this.ensureOpen()
+      .prepare('SELECT path, project_relative_path, content_hash, workspace FROM documents')
+      .all() as Array<{
+      path: string
+      project_relative_path: string
+      content_hash: string
+      workspace: string
+    }>
+    return rows.map((row) => ({
+      path: row.path,
+      projectRelativePath: row.project_relative_path,
+      contentHash: row.content_hash,
+      workspace: row.workspace,
+    }))
   }
 
   /**
@@ -1264,6 +1360,30 @@ export class SQLiteGraphDatabase {
       workspace: string
     }>
     return rows.map((row) => this.mapSpecRow(row))
+  }
+
+  /**
+   * Retrieves content-free metadata summaries for all specs.
+   *
+   * @returns Spec summaries without full markdown content or descriptions.
+   */
+  getAllSpecSummaries(): SpecSummary[] {
+    const rows = this.ensureOpen()
+      .prepare('SELECT spec_id, path, title, content_hash, workspace FROM specs')
+      .all() as Array<{
+      spec_id: string
+      path: string
+      title: string
+      content_hash: string
+      workspace: string
+    }>
+    return rows.map((row) => ({
+      specId: row.spec_id,
+      path: row.path,
+      title: row.title,
+      contentHash: row.content_hash,
+      workspace: row.workspace,
+    }))
   }
 
   /**
@@ -1528,6 +1648,145 @@ export class SQLiteGraphDatabase {
     }
 
     return results.sort(compareSymbolNodes)
+  }
+
+  /**
+   * Finds resolution-only symbol projections matching the given query without loading
+   * persistence-only heavy text columns (`comment`, `declaration_text`, etc.).
+   *
+   * @param query - Symbol query criteria.
+   * @returns Matching lightweight symbol summaries in deterministic order.
+   */
+  findSymbolSummaries(query: SymbolQuery): SymbolSummary[] {
+    if (query.filePaths !== undefined && query.filePaths.length === 0) return []
+    const conditions: string[] = []
+    const params: unknown[] = []
+    const needsFilePathPatternFilter = query.filePath !== undefined && query.filePath.includes('*')
+    const needsNamePatternFilter = query.name !== undefined && query.name.includes('*')
+    const caseSensitive = query.caseSensitive === true
+
+    if (query.kind !== undefined) {
+      conditions.push('kind = ?')
+      params.push(query.kind)
+    }
+
+    if (query.filePath !== undefined && !needsFilePathPatternFilter) {
+      conditions.push('file_path = ?')
+      params.push(query.filePath)
+    }
+
+    const filePaths = query.filePaths === undefined ? [] : [...new Set(query.filePaths)].sort()
+
+    if (query.parentSymbolId !== undefined) {
+      conditions.push('parent_id = ?')
+      params.push(query.parentSymbolId)
+    }
+
+    if (query.name !== undefined && !needsNamePatternFilter) {
+      if (caseSensitive) {
+        conditions.push('name = ?')
+        params.push(query.name)
+      } else {
+        conditions.push('name = ? COLLATE NOCASE')
+        params.push(query.name)
+      }
+    }
+
+    if (query.comment !== undefined) {
+      if (caseSensitive) {
+        conditions.push("instr(COALESCE(comment, ''), ?) > 0")
+        params.push(query.comment)
+      } else {
+        conditions.push("instr(lower(COALESCE(comment, '')), lower(?)) > 0")
+        params.push(query.comment)
+      }
+    }
+
+    if (query.categories !== undefined && query.categories.length > 0) {
+      const placeholders = query.categories.map(() => '?').join(', ')
+      conditions.push(`file_path IN (SELECT path FROM files WHERE category IN (${placeholders}))`)
+      params.push(...query.categories)
+    }
+
+    /**
+     * SQLite row projection for lightweight symbol summary queries.
+     */
+    interface SymbolSummaryRow {
+      id: string
+      name: string
+      kind: string
+      file_path: string
+      parent_id: string | null
+      line: number
+      column_number: number
+      end_line: number
+      end_column: number
+      return_principal_logical_id: string | null
+      return_principal_requires_unwrap: number | null
+    }
+
+    const readRows = (extraCondition?: string, extraParams: readonly string[] = []) => {
+      const whereConditions =
+        extraCondition === undefined ? conditions : [...conditions, extraCondition]
+      const where = whereConditions.length > 0 ? ` WHERE ${whereConditions.join(' AND ')}` : ''
+      const orderBy =
+        query.filePath !== undefined && !needsFilePathPatternFilter
+          ? ' ORDER BY line ASC, column_number ASC, id ASC'
+          : ''
+      return this.statement(
+        `SELECT ${SYMBOL_SUMMARY_ROW_COLUMNS} FROM symbols${where}${orderBy}`,
+      ).all(...params, ...extraParams) as SymbolSummaryRow[]
+    }
+
+    const rows =
+      filePaths.length === 0
+        ? readRows()
+        : chunksOf(filePaths, getSqliteInputChunkSize(params.length)).flatMap((chunk) =>
+            readRows(`file_path IN (${chunk.map(() => '?').join(', ')})`, chunk),
+          )
+
+    let results: SymbolSummary[] = rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: row.kind as SymbolKind,
+      filePath: row.file_path,
+      ...(row.parent_id !== null ? { parentId: row.parent_id } : {}),
+      line: row.line,
+      column: row.column_number,
+      endLine: row.end_line,
+      endColumn: row.end_column,
+      ...(row.return_principal_logical_id !== null
+        ? { returnPrincipalLogicalId: row.return_principal_logical_id }
+        : {}),
+      ...(row.return_principal_requires_unwrap !== null
+        ? { returnPrincipalRequiresUnwrap: row.return_principal_requires_unwrap === 1 }
+        : {}),
+    }))
+
+    const ci = !caseSensitive
+
+    if (needsFilePathPatternFilter && query.filePath !== undefined) {
+      const pattern = new RegExp(
+        '^' + query.filePath.replaceAll('.', '\\.').replaceAll('*', '.*') + '$',
+      )
+      results = results.filter((symbol) => pattern.test(symbol.filePath))
+    }
+
+    if (needsNamePatternFilter && query.name !== undefined) {
+      const pattern = new RegExp(
+        '^' + query.name.replaceAll('.', '\\.').replaceAll('*', '.*') + '$',
+        ci ? 'i' : '',
+      )
+      results = results.filter((symbol) => pattern.test(symbol.name))
+    }
+
+    return results.sort(
+      (left, right) =>
+        left.filePath.localeCompare(right.filePath) ||
+        left.line - right.line ||
+        left.column - right.column ||
+        left.id.localeCompare(right.id),
+    )
   }
 
   /**
@@ -2706,6 +2965,763 @@ export class SQLiteGraphDatabase {
   }
 
   /**
+   * Initializes SQLite TEMP staging tables for a streaming bulk-index session.
+   * No main-database transaction is held open across RPCs.
+   */
+  beginBulkStagingSession(): void {
+    const db = this.ensureOpen()
+    this.dropBulkStagingTables(db)
+    db.pragma('temp_store = FILE')
+    db.exec(`
+      CREATE TEMP TABLE stage_removals (
+        kind TEXT NOT NULL,
+        id TEXT NOT NULL
+      );
+      CREATE TEMP TABLE stage_files (
+        path TEXT NOT NULL,
+        project_relative_path TEXT NOT NULL,
+        language TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        category TEXT NOT NULL,
+        description TEXT,
+        content TEXT,
+        namespace TEXT,
+        namespace_separator TEXT
+      );
+      CREATE TEMP TABLE stage_documents (
+        path TEXT NOT NULL,
+        project_relative_path TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        content TEXT NOT NULL,
+        workspace TEXT NOT NULL
+      );
+      CREATE TEMP TABLE stage_symbols (
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        project_relative_path TEXT NOT NULL,
+        parent_id TEXT,
+        line INTEGER NOT NULL,
+        column_number INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        end_column INTEGER NOT NULL,
+        selection_start_line INTEGER NOT NULL,
+        selection_start_column INTEGER NOT NULL,
+        selection_end_line INTEGER NOT NULL,
+        selection_end_column INTEGER NOT NULL,
+        comment TEXT,
+        declaration_text TEXT,
+        return_type_text TEXT,
+        return_type_supplement TEXT,
+        throws_text TEXT,
+        throws_supplement TEXT,
+        return_principal_logical_id TEXT,
+        return_principal_requires_unwrap INTEGER,
+        search_text TEXT NOT NULL
+      );
+      CREATE TEMP TABLE stage_specs (
+        spec_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        content TEXT NOT NULL,
+        depends_on_json TEXT NOT NULL,
+        workspace TEXT NOT NULL
+      );
+      CREATE TEMP TABLE stage_relations (
+        source TEXT NOT NULL,
+        target TEXT NOT NULL,
+        type TEXT NOT NULL,
+        metadata_json TEXT
+      );
+      CREATE TEMP TABLE stage_logical_symbols (
+        id TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        surface TEXT NOT NULL,
+        name TEXT NOT NULL,
+        space TEXT NOT NULL,
+        owner_id TEXT,
+        member_kind TEXT,
+        member_dispatch TEXT,
+        member_accessor TEXT,
+        native_kind TEXT,
+        qualified_name TEXT
+      );
+      CREATE TEMP TABLE stage_logical_declarations (
+        logical_symbol_id TEXT NOT NULL,
+        symbol_id TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        column_number INTEGER NOT NULL,
+        end_line INTEGER,
+        end_column INTEGER,
+        kind TEXT NOT NULL,
+        occurrence_form TEXT NOT NULL
+      );
+      CREATE TEMP TABLE stage_public_bindings (
+        id TEXT NOT NULL,
+        surface TEXT NOT NULL,
+        exported_name TEXT NOT NULL,
+        space TEXT NOT NULL,
+        target_id TEXT
+      );
+      CREATE TEMP TABLE stage_local_bindings (
+        id TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        local_name TEXT NOT NULL,
+        space TEXT NOT NULL,
+        target_id TEXT,
+        start_line INTEGER NOT NULL,
+        start_column INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        end_column INTEGER NOT NULL
+      );
+      CREATE TEMP TABLE stage_resolution_steps (
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        kind TEXT NOT NULL
+      );
+      CREATE TEMP TABLE stage_index_coverage (
+        file_path TEXT NOT NULL,
+        content_hash TEXT,
+        status TEXT NOT NULL,
+        reason TEXT,
+        capabilities_json TEXT NOT NULL
+      );
+      CREATE TEMP TABLE stage_observations (
+        workspace TEXT NOT NULL,
+        resource_kind TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        input_kind TEXT NOT NULL,
+        input_locator TEXT NOT NULL,
+        indexed_content_hash TEXT NOT NULL,
+        last_observed_mtime REAL,
+        last_observed_size INTEGER,
+        last_observed_revision TEXT,
+        generation TEXT NOT NULL,
+        stale INTEGER NOT NULL
+      );
+    `)
+  }
+
+  /**
+   * Stages a bounded chunk of files into `temp.stage_files`.
+   * @param files - File nodes to stage.
+   */
+  stageBulkFiles(files: readonly FileNode[]): void {
+    if (files.length === 0) return
+    const db = this.ensureOpen()
+    const stmt = db.prepare(
+      `INSERT INTO temp.stage_files (
+        path, project_relative_path, language, content_hash, workspace,
+        category, description, content, namespace, namespace_separator
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    db.transaction(() => {
+      for (const file of files) {
+        stmt.run(
+          file.path,
+          file.projectRelativePath,
+          file.language,
+          file.contentHash,
+          file.workspace,
+          file.category,
+          file.description ?? null,
+          file.content ?? null,
+          file.namespace ?? null,
+          file.namespaceSeparator ?? null,
+        )
+      }
+    })()
+  }
+
+  /**
+   * Stages a bounded chunk of documents into `temp.stage_documents`.
+   * @param documents - Document nodes to stage.
+   */
+  stageBulkDocuments(documents: readonly DocumentNode[]): void {
+    if (documents.length === 0) return
+    const db = this.ensureOpen()
+    const stmt = db.prepare(
+      `INSERT INTO temp.stage_documents (
+        path, project_relative_path, content_hash, content, workspace
+      ) VALUES (?, ?, ?, ?, ?)`,
+    )
+    db.transaction(() => {
+      for (const doc of documents) {
+        stmt.run(doc.path, doc.projectRelativePath, doc.contentHash, doc.content, doc.workspace)
+      }
+    })()
+  }
+
+  /**
+   * Stages a bounded chunk of symbols into `temp.stage_symbols`.
+   * @param symbols - Symbol nodes to stage.
+   */
+  stageBulkSymbols(symbols: readonly SymbolNode[]): void {
+    if (symbols.length === 0) return
+    const db = this.ensureOpen()
+    const stmt = db.prepare(
+      `INSERT INTO temp.stage_symbols (
+        id, name, kind, file_path, project_relative_path, parent_id,
+        line, column_number, end_line, end_column,
+        selection_start_line, selection_start_column, selection_end_line, selection_end_column,
+        comment, declaration_text, return_type_text, return_type_supplement,
+        throws_text, throws_supplement, return_principal_logical_id,
+        return_principal_requires_unwrap, search_text
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    db.transaction(() => {
+      for (const sym of symbols) {
+        stmt.run(
+          sym.id,
+          sym.name,
+          sym.kind,
+          sym.filePath,
+          sym.projectRelativePath ?? '',
+          sym.parentId ?? null,
+          sym.line,
+          sym.column,
+          sym.endLine,
+          sym.endColumn,
+          sym.selectionRange.startLine,
+          sym.selectionRange.startColumn,
+          sym.selectionRange.endLine,
+          sym.selectionRange.endColumn,
+          sym.comment ?? null,
+          sym.declarationText ?? null,
+          sym.returnTypeText ?? null,
+          sym.returnTypeSupplement ?? null,
+          sym.throwsText ?? null,
+          sym.throwsSupplement ?? null,
+          sym.returnPrincipalLogicalId ?? null,
+          sym.returnPrincipalRequiresUnwrap === undefined
+            ? null
+            : sym.returnPrincipalRequiresUnwrap
+              ? 1
+              : 0,
+          expandSymbolName(sym.name),
+        )
+      }
+    })()
+  }
+
+  /**
+   * Stages a bounded chunk of specs into `temp.stage_specs`.
+   * @param specs - Spec nodes to stage.
+   */
+  stageBulkSpecs(specs: readonly SpecNode[]): void {
+    if (specs.length === 0) return
+    const db = this.ensureOpen()
+    const stmt = db.prepare(
+      `INSERT INTO temp.stage_specs (
+        spec_id, path, title, description, content_hash, content, depends_on_json, workspace
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    db.transaction(() => {
+      for (const spec of specs) {
+        stmt.run(
+          spec.specId,
+          spec.path,
+          spec.title,
+          spec.description,
+          spec.contentHash,
+          spec.content,
+          JSON.stringify(spec.dependsOn ?? []),
+          spec.workspace,
+        )
+      }
+    })()
+  }
+
+  /**
+   * Stages a bounded chunk of relations into `temp.stage_relations`.
+   * @param relations - Relations to stage.
+   */
+  stageBulkRelations(relations: readonly Relation[]): void {
+    if (relations.length === 0) return
+    const db = this.ensureOpen()
+    const stmt = db.prepare(
+      'INSERT INTO temp.stage_relations (source, target, type, metadata_json) VALUES (?, ?, ?, ?)',
+    )
+    db.transaction(() => {
+      for (const rel of relations) {
+        stmt.run(
+          rel.source,
+          rel.target,
+          rel.type,
+          rel.metadata === undefined ? null : JSON.stringify(rel.metadata),
+        )
+      }
+    })()
+  }
+
+  /**
+   * Stages a bounded chunk of reference facts into the `temp.stage_*` semantic tables.
+   * Multiple calls merge additively into the same session staging tables.
+   * @param facts - Reference-fact chunk to stage.
+   */
+  stageBulkReferenceFacts(facts: ReferenceFactsWrite): void {
+    const db = this.ensureOpen()
+    db.transaction(() => {
+      if (facts.logicalSymbols.length > 0) {
+        const stmt = db.prepare(
+          `INSERT INTO temp.stage_logical_symbols (
+            id, workspace, surface, name, space, owner_id,
+            member_kind, member_dispatch, member_accessor, native_kind, qualified_name
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        for (const symbol of facts.logicalSymbols) {
+          stmt.run(
+            symbol.id,
+            symbol.workspace,
+            symbol.surface,
+            symbol.name,
+            symbol.space,
+            symbol.ownerId ?? null,
+            symbol.memberSemantics?.kind ?? null,
+            symbol.memberSemantics?.dispatch ?? null,
+            symbol.memberSemantics?.accessor ?? null,
+            symbol.memberSemantics?.nativeKind ?? null,
+            symbol.qualifiedName ?? null,
+          )
+        }
+      }
+      if (facts.declarations.length > 0) {
+        const stmt = db.prepare(
+          `INSERT INTO temp.stage_logical_declarations (
+            logical_symbol_id, symbol_id, file_path, line, column_number,
+            end_line, end_column, kind, occurrence_form
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        for (const { logicalSymbolId, declaration } of facts.declarations) {
+          stmt.run(
+            logicalSymbolId,
+            declaration.symbolId,
+            declaration.location.filePath,
+            declaration.location.line,
+            declaration.location.column,
+            declaration.location.endLine ?? null,
+            declaration.location.endColumn ?? null,
+            declaration.kind,
+            declaration.form ?? declaration.occurrenceForm ?? DeclarationOccurrenceForm.Definition,
+          )
+        }
+      }
+      if (facts.publicBindings.length > 0) {
+        const stmt = db.prepare(
+          `INSERT INTO temp.stage_public_bindings (id, surface, exported_name, space, target_id)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        for (const binding of facts.publicBindings) {
+          stmt.run(
+            binding.id,
+            binding.surface,
+            binding.exportedName,
+            binding.space,
+            binding.targetId ?? null,
+          )
+        }
+      }
+      if (facts.localBindings.length > 0) {
+        const stmt = db.prepare(
+          `INSERT INTO temp.stage_local_bindings (
+            id, file_path, scope_id, local_name, space, target_id,
+            start_line, start_column, end_line, end_column
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        for (const binding of facts.localBindings) {
+          stmt.run(
+            binding.id,
+            binding.filePath,
+            binding.scopeId,
+            binding.localName,
+            binding.space,
+            binding.targetId ?? null,
+            binding.range.startLine,
+            binding.range.startColumn,
+            binding.range.endLine,
+            binding.range.endColumn,
+          )
+        }
+      }
+      if (facts.steps.length > 0) {
+        const stmt = db.prepare(
+          'INSERT INTO temp.stage_resolution_steps (from_id, to_id, kind) VALUES (?, ?, ?)',
+        )
+        for (const step of facts.steps) {
+          stmt.run(step.fromId, step.toId, step.kind)
+        }
+      }
+      if (facts.coverage.length > 0) {
+        const stmt = db.prepare(
+          `INSERT INTO temp.stage_index_coverage (
+            file_path, content_hash, status, reason, capabilities_json
+          ) VALUES (?, ?, ?, ?, ?)`,
+        )
+        for (const coverage of facts.coverage) {
+          stmt.run(
+            coverage.filePath,
+            coverage.contentHash ?? null,
+            coverage.status,
+            coverage.reason ?? null,
+            JSON.stringify(coverage.capabilities),
+          )
+        }
+      }
+    })()
+  }
+
+  /**
+   * Stages a bounded chunk of indexed-input observations into `temp.stage_observations`.
+   * @param observations - Observations to stage.
+   */
+  stageBulkObservations(observations: readonly IndexedInputObservation[]): void {
+    if (observations.length === 0) return
+    const db = this.ensureOpen()
+    const stmt = db.prepare(
+      `INSERT INTO temp.stage_observations (
+        workspace, resource_kind, resource_id, input_kind, input_locator,
+        indexed_content_hash, last_observed_mtime, last_observed_size,
+        last_observed_revision, generation, stale
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    db.transaction(() => {
+      for (const obs of observations) {
+        stmt.run(
+          obs.workspace,
+          obs.resourceKind,
+          obs.resourceId,
+          obs.inputKind,
+          obs.inputLocator,
+          obs.indexedContentHash,
+          obs.lastObservedMtime ?? null,
+          obs.lastObservedSize ?? null,
+          obs.lastObservedRevision ?? null,
+          obs.generation,
+          obs.stale ? 1 : 0,
+        )
+      }
+    })()
+  }
+
+  /**
+   * Stages removals into `temp.stage_removals`.
+   * @param kind - Resource kind (`file`, `document`, or `spec`).
+   * @param ids - Identifiers to remove on commit.
+   */
+  stageBulkRemovals(kind: 'file' | 'document' | 'spec', ids: readonly string[]): void {
+    if (ids.length === 0) return
+    const db = this.ensureOpen()
+    const stmt = db.prepare('INSERT INTO temp.stage_removals (kind, id) VALUES (?, ?)')
+    db.transaction(() => {
+      for (const id of ids) {
+        stmt.run(kind, id)
+      }
+    })()
+  }
+
+  /**
+   * Commits all rows staged in `temp.stage_*` into the main tables inside one atomic
+   * SQLite transaction, dropping all `TEMP` staging tables before rebuilding FTS indexes.
+   *
+   * @param options - Commit metadata and flags.
+   * @param onProgress - Optional stage progress callback.
+   */
+  commitBulkStagingSession(
+    options: BulkStagingCommitOptions,
+    onProgress?: (stage: string) => void,
+  ): void {
+    const db = this.ensureOpen()
+    const indexedAt = new Date().toISOString()
+
+    try {
+      db.transaction(() => {
+        onProgress?.('cleanup')
+        if (options.replaceCodeGraph === true) {
+          this.clearLogicalGeneration(db)
+        }
+        // Set-based removals for files, documents, and specs
+        db.exec(`
+          DELETE FROM relations
+          WHERE source IN (
+            SELECT id FROM symbols WHERE file_path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
+          ) OR target IN (
+            SELECT id FROM symbols WHERE file_path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
+          );
+          DELETE FROM symbols WHERE file_path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
+          DELETE FROM relations
+          WHERE source IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
+             OR target IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
+          DELETE FROM file_content_fts WHERE path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
+          DELETE FROM files WHERE path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
+
+          DELETE FROM document_fts WHERE path IN (SELECT id FROM temp.stage_removals WHERE kind = 'document');
+          DELETE FROM documents WHERE path IN (SELECT id FROM temp.stage_removals WHERE kind = 'document');
+
+          DELETE FROM relations
+          WHERE source IN (SELECT id FROM temp.stage_removals WHERE kind = 'spec')
+             OR target IN (SELECT id FROM temp.stage_removals WHERE kind = 'spec');
+          DELETE FROM spec_fts WHERE spec_id IN (SELECT id FROM temp.stage_removals WHERE kind = 'spec');
+          DELETE FROM specs WHERE spec_id IN (SELECT id FROM temp.stage_removals WHERE kind = 'spec');
+        `)
+
+        onProgress?.('files')
+        db.exec(`
+          INSERT INTO files (
+            path, project_relative_path, language, content_hash, workspace,
+            category, description, content, namespace, namespace_separator
+          )
+          SELECT
+            path, project_relative_path, language, content_hash, workspace,
+            category, description, content, namespace, namespace_separator
+          FROM temp.stage_files
+          WHERE true
+          ON CONFLICT(path) DO UPDATE SET
+            project_relative_path = excluded.project_relative_path,
+            language = excluded.language,
+            content_hash = excluded.content_hash,
+            workspace = excluded.workspace,
+            category = excluded.category,
+            description = excluded.description,
+            content = excluded.content,
+            namespace = excluded.namespace,
+            namespace_separator = excluded.namespace_separator
+        `)
+
+        onProgress?.('documents')
+        db.exec(`
+          INSERT INTO documents (path, project_relative_path, content_hash, content, workspace)
+          SELECT path, project_relative_path, content_hash, content, workspace
+          FROM temp.stage_documents
+          WHERE true
+          ON CONFLICT(path) DO UPDATE SET
+            project_relative_path = excluded.project_relative_path,
+            content_hash = excluded.content_hash,
+            content = excluded.content,
+            workspace = excluded.workspace
+        `)
+
+        onProgress?.('symbols')
+        db.exec(`
+          INSERT INTO symbols (
+            id, name, kind, file_path, project_relative_path, parent_id,
+            line, column_number, end_line, end_column,
+            selection_start_line, selection_start_column, selection_end_line, selection_end_column,
+            comment, declaration_text, return_type_text, return_type_supplement,
+            throws_text, throws_supplement, return_principal_logical_id,
+            return_principal_requires_unwrap, search_text
+          )
+          SELECT
+            id, name, kind, file_path, project_relative_path, parent_id,
+            line, column_number, end_line, end_column,
+            selection_start_line, selection_start_column, selection_end_line, selection_end_column,
+            comment, declaration_text, return_type_text, return_type_supplement,
+            throws_text, throws_supplement, return_principal_logical_id,
+            return_principal_requires_unwrap, search_text
+          FROM temp.stage_symbols
+          WHERE true
+          ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            kind = excluded.kind,
+            file_path = excluded.file_path,
+            project_relative_path = excluded.project_relative_path,
+            parent_id = excluded.parent_id,
+            line = excluded.line,
+            column_number = excluded.column_number,
+            end_line = excluded.end_line,
+            end_column = excluded.end_column,
+            selection_start_line = excluded.selection_start_line,
+            selection_start_column = excluded.selection_start_column,
+            selection_end_line = excluded.selection_end_line,
+            selection_end_column = excluded.selection_end_column,
+            comment = excluded.comment,
+            declaration_text = excluded.declaration_text,
+            return_type_text = excluded.return_type_text,
+            return_type_supplement = excluded.return_type_supplement,
+            throws_text = excluded.throws_text,
+            throws_supplement = excluded.throws_supplement,
+            return_principal_logical_id = excluded.return_principal_logical_id,
+            return_principal_requires_unwrap = excluded.return_principal_requires_unwrap,
+            search_text = excluded.search_text
+        `)
+
+        onProgress?.('specs')
+        db.exec(`
+          INSERT INTO specs (
+            spec_id, path, title, description, content_hash, content, depends_on_json, workspace
+          )
+          SELECT
+            spec_id, path, title, description, content_hash, content, depends_on_json, workspace
+          FROM temp.stage_specs
+          WHERE true
+          ON CONFLICT(spec_id) DO UPDATE SET
+            path = excluded.path,
+            title = excluded.title,
+            description = excluded.description,
+            content_hash = excluded.content_hash,
+            content = excluded.content,
+            depends_on_json = excluded.depends_on_json,
+            workspace = excluded.workspace
+        `)
+
+        if (options.hasReferenceFacts === true) {
+          onProgress?.('reference-facts')
+          db.prepare('DELETE FROM relations WHERE type IN (?, ?)').run(
+            RelationType.CoversFile,
+            RelationType.CoversSymbol,
+          )
+          db.exec(`
+            DELETE FROM resolution_steps;
+            DELETE FROM local_bindings;
+            DELETE FROM public_bindings;
+            DELETE FROM logical_declarations;
+            DELETE FROM logical_symbols;
+            DELETE FROM index_coverage;
+
+            INSERT INTO logical_symbols (
+              id, workspace, surface, name, space, owner_id,
+              member_kind, member_dispatch, member_accessor, native_kind, qualified_name
+            )
+            SELECT
+              id, workspace, surface, name, space, owner_id,
+              member_kind, member_dispatch, member_accessor, native_kind, qualified_name
+            FROM temp.stage_logical_symbols;
+
+            INSERT INTO logical_declarations (
+              logical_symbol_id, symbol_id, file_path, line, column_number,
+              end_line, end_column, kind, occurrence_form
+            )
+            SELECT
+              logical_symbol_id, symbol_id, file_path, line, column_number,
+              end_line, end_column, kind, occurrence_form
+            FROM temp.stage_logical_declarations;
+
+            INSERT INTO public_bindings (id, surface, exported_name, space, target_id)
+            SELECT id, surface, exported_name, space, target_id
+            FROM temp.stage_public_bindings;
+
+            INSERT INTO local_bindings (
+              id, file_path, scope_id, local_name, space, target_id,
+              start_line, start_column, end_line, end_column
+            )
+            SELECT
+              id, file_path, scope_id, local_name, space, target_id,
+              start_line, start_column, end_line, end_column
+            FROM temp.stage_local_bindings;
+
+            INSERT INTO resolution_steps (from_id, to_id, kind)
+            SELECT from_id, to_id, kind
+            FROM temp.stage_resolution_steps;
+
+            INSERT INTO index_coverage (
+              file_path, content_hash, status, reason, capabilities_json
+            )
+            SELECT file_path, content_hash, status, reason, capabilities_json
+            FROM temp.stage_index_coverage;
+          `)
+        }
+
+        if (options.indexedWorkspaces !== undefined || options.hasObservations === true) {
+          onProgress?.('observations')
+          const deleteWorkspace = db.prepare(
+            'DELETE FROM indexed_input_observations WHERE workspace = ?',
+          )
+          const resetLatch = db.prepare(
+            `INSERT INTO freshness_latches (workspace, known_stale) VALUES (?, 0)
+             ON CONFLICT(workspace) DO UPDATE SET known_stale = 0`,
+          )
+          for (const workspace of new Set(options.indexedWorkspaces ?? [])) {
+            deleteWorkspace.run(workspace)
+            resetLatch.run(workspace)
+          }
+          if (options.clearGraphStaleLatch === true) {
+            resetLatch.run('__graph__')
+          }
+          db.exec(`
+            INSERT OR REPLACE INTO indexed_input_observations (
+              workspace, resource_kind, resource_id, input_kind, input_locator,
+              indexed_content_hash, last_observed_mtime, last_observed_size,
+              last_observed_revision, generation, stale
+            )
+            SELECT
+              workspace, resource_kind, resource_id, input_kind, input_locator,
+              indexed_content_hash, last_observed_mtime, last_observed_size,
+              last_observed_revision, generation, stale
+            FROM temp.stage_observations
+          `)
+        }
+
+        onProgress?.('relations')
+        db.exec(`
+          INSERT INTO relations (source, target, type, metadata_json)
+          SELECT r.source, r.target, r.type, r.metadata_json
+          FROM temp.stage_relations r
+          WHERE (
+            (r.type = 'IMPORTS' AND EXISTS (SELECT 1 FROM files WHERE path = r.source) AND EXISTS (SELECT 1 FROM files WHERE path = r.target))
+            OR (r.type IN ('DEFINES', 'EXPORTS') AND EXISTS (SELECT 1 FROM files WHERE path = r.source) AND EXISTS (SELECT 1 FROM symbols WHERE id = r.target))
+            OR (r.type IN ('CALLS', 'CONSTRUCTS', 'USES_TYPE', 'RETURNS', 'THROWS') AND EXISTS (SELECT 1 FROM symbols WHERE id = r.source) AND (EXISTS (SELECT 1 FROM symbols WHERE id = r.target) OR EXISTS (SELECT 1 FROM public_bindings WHERE id = r.target)))
+            OR (r.type IN ('EXTENDS', 'IMPLEMENTS', 'OVERRIDES') AND EXISTS (SELECT 1 FROM symbols WHERE id = r.source) AND EXISTS (SELECT 1 FROM symbols WHERE id = r.target))
+            OR (r.type = 'DEPENDS_ON' AND EXISTS (SELECT 1 FROM specs WHERE spec_id = r.source) AND EXISTS (SELECT 1 FROM specs WHERE spec_id = r.target))
+            OR (r.type = 'COVERS_FILE' AND EXISTS (SELECT 1 FROM specs WHERE spec_id = r.source) AND EXISTS (SELECT 1 FROM files WHERE path = r.target))
+            OR (r.type = 'COVERS_SYMBOL' AND EXISTS (SELECT 1 FROM specs WHERE spec_id = r.source) AND EXISTS (SELECT 1 FROM logical_symbols WHERE id = r.target))
+          )
+          ON CONFLICT(source, target, type) DO UPDATE SET
+            metadata_json = excluded.metadata_json
+        `)
+
+        this.setMeta(db, 'lastIndexedAt', indexedAt)
+        if (options.vcsRef !== undefined) {
+          this.setMeta(db, 'lastIndexedRef', options.vcsRef)
+        }
+        if (options.graphFingerprint !== undefined) {
+          this.setMeta(db, 'graphFingerprint', options.graphFingerprint)
+        }
+
+        // Release TEMP staging tables BEFORE rebuilding FTS indexes
+        this.dropBulkStagingTables(db)
+
+        if (options.rebuildSearchIndexes !== false) {
+          onProgress?.('search-indexes')
+          this.rebuildFtsIndexesInTransaction(db)
+        }
+      })()
+
+      this._lastIndexedAt = indexedAt
+      if (options.vcsRef !== undefined) this._lastIndexedRef = options.vcsRef
+      if (options.graphFingerprint !== undefined) {
+        this._graphFingerprint = options.graphFingerprint
+      }
+    } finally {
+      this.dropBulkStagingTables(db)
+      db.pragma('temp_store = MEMORY')
+    }
+  }
+
+  /**
+   * Discards all `temp.stage_*` tables for a rolled-back bulk session without mutating main tables.
+   */
+  rollbackBulkStagingSession(): void {
+    const db = this.ensureOpen()
+    this.dropBulkStagingTables(db)
+    db.pragma('temp_store = MEMORY')
+  }
+
+  /**
+   * Drops all session-scoped `temp.stage_*` staging tables if present.
+   * @param db - Open SQLite database handle.
+   */
+  private dropBulkStagingTables(db: SqliteDatabase): void {
+    for (const table of BULK_STAGE_TABLES) {
+      db.exec(`DROP TABLE IF EXISTS temp.${table}`)
+    }
+  }
+
+  /**
    * Rebuilds full-text search indexes for files, documents, symbols, and specs.
    */
   rebuildFtsIndexes(): void {
@@ -3696,52 +4712,19 @@ export class SQLiteGraphDatabase {
     const symbolInsert = db.prepare(
       'INSERT INTO symbol_fts (id, search_text, declaration_text, comment, return_type_supplement, throws_supplement) VALUES (?, ?, ?, ?, ?, ?)',
     )
-    const symbolRows = db
-      .prepare(
-        `
-          SELECT
-            s.id,
-            s.name,
-            s.declaration_text,
-            s.comment,
-            s.return_type_supplement,
-            s.throws_supplement,
-            COALESCE(
-              group_concat(DISTINCT (
-                l.workspace || ' ' || l.surface || ' ' || l.name || ' ' ||
-                COALESCE(l.owner_id, '') || ' ' || COALESCE(pb.exported_name, '') || ' ' ||
-                COALESCE(lb.local_name, '')
-              )),
-              ''
-            ) AS reference_search,
-            COALESCE(group_concat(DISTINCT l.id), '') AS logical_ids
-          FROM symbols s
-          LEFT JOIN logical_declarations ld ON ld.symbol_id = s.id
-          LEFT JOIN logical_symbols l ON l.id = ld.logical_symbol_id
-          LEFT JOIN public_bindings pb ON pb.target_id = l.id
-          LEFT JOIN local_bindings lb ON lb.target_id = l.id
-          GROUP BY s.id, s.name, s.declaration_text, s.comment, s.return_type_supplement, s.throws_supplement
-        `,
-      )
-      .all() as Array<{
+    const logicalNames = new Map<
+      string,
+      { readonly name: string; readonly owner_id: string | null }
+    >()
+    for (const logical of db
+      .prepare('SELECT id, name, owner_id FROM logical_symbols')
+      .iterate() as IterableIterator<{
       id: string
       name: string
-      declaration_text: string | null
-      comment: string | null
-      return_type_supplement: string | null
-      throws_supplement: string | null
-      reference_search: string
-      logical_ids: string
-    }>
-    const logicalNames = new Map(
-      (
-        db.prepare('SELECT id, name, owner_id FROM logical_symbols').all() as Array<{
-          id: string
-          name: string
-          owner_id: string | null
-        }>
-      ).map((logical) => [logical.id, logical]),
-    )
+      owner_id: string | null
+    }>) {
+      logicalNames.set(logical.id, { name: logical.name, owner_id: logical.owner_id })
+    }
     const qualifiedPath = (id: string, seen = new Set<string>()): string => {
       const logical = logicalNames.get(id)
       if (logical === undefined || seen.has(id)) return ''
@@ -3750,51 +4733,83 @@ export class SQLiteGraphDatabase {
       const owner = qualifiedPath(logical.owner_id, seen)
       return owner.length === 0 ? logical.name : `${owner}.${logical.name}`
     }
-    for (const row of symbolRows) {
-      const qualified = row.logical_ids
-        .split(',')
-        .map((id) => qualifiedPath(id))
-        .filter((value) => value.length > 0)
-        .join(' ')
-      symbolInsert.run(
-        row.id,
-        expandSymbolName(`${row.name} ${row.reference_search} ${qualified}`),
-        row.declaration_text ?? '',
-        row.comment ?? '',
-        row.return_type_supplement ?? '',
-        row.throws_supplement ?? '',
-      )
-    }
-
-    const specInsert = db.prepare(
-      'INSERT INTO spec_fts (spec_id, title, description, content) VALUES (?, ?, ?, ?)',
+    const symbolBatchStmt = db.prepare(
+      `
+        SELECT
+          s.id,
+          s.name,
+          s.declaration_text,
+          s.comment,
+          s.return_type_supplement,
+          s.throws_supplement,
+          COALESCE(
+            group_concat(DISTINCT (
+              l.workspace || ' ' || l.surface || ' ' || l.name || ' ' ||
+              COALESCE(l.owner_id, '') || ' ' || COALESCE(pb.exported_name, '') || ' ' ||
+              COALESCE(lb.local_name, '')
+            )),
+            ''
+          ) AS reference_search,
+          COALESCE(group_concat(DISTINCT l.id), '') AS logical_ids
+        FROM (
+          SELECT id, name, declaration_text, comment, return_type_supplement, throws_supplement
+          FROM symbols
+          WHERE id > ?
+          ORDER BY id ASC
+          LIMIT 2000
+        ) s
+        LEFT JOIN logical_declarations ld ON ld.symbol_id = s.id
+        LEFT JOIN logical_symbols l ON l.id = ld.logical_symbol_id
+        LEFT JOIN public_bindings pb ON pb.target_id = l.id
+        LEFT JOIN local_bindings lb ON lb.target_id = l.id
+        GROUP BY s.id, s.name, s.declaration_text, s.comment, s.return_type_supplement, s.throws_supplement
+        ORDER BY s.id ASC
+      `,
     )
-    const specRows = db
-      .prepare('SELECT spec_id, title, description, content FROM specs')
-      .all() as Array<{ spec_id: string; title: string; description: string; content: string }>
-    for (const row of specRows) {
-      specInsert.run(row.spec_id, row.title, row.description, row.content)
+    let lastSymbolId = ''
+    for (;;) {
+      const batch = symbolBatchStmt.all(lastSymbolId) as Array<{
+        id: string
+        name: string
+        declaration_text: string | null
+        comment: string | null
+        return_type_supplement: string | null
+        throws_supplement: string | null
+        reference_search: string
+        logical_ids: string
+      }>
+      if (batch.length === 0) break
+      for (const row of batch) {
+        const qualified = row.logical_ids
+          .split(',')
+          .map((id) => qualifiedPath(id))
+          .filter((value) => value.length > 0)
+          .join(' ')
+        symbolInsert.run(
+          row.id,
+          expandSymbolName(`${row.name} ${row.reference_search} ${qualified}`),
+          row.declaration_text ?? '',
+          row.comment ?? '',
+          row.return_type_supplement ?? '',
+          row.throws_supplement ?? '',
+        )
+      }
+      lastSymbolId = batch[batch.length - 1]!.id
+      if (batch.length < 2000) break
     }
+    logicalNames.clear()
 
-    const documentInsert = db.prepare(
-      'INSERT INTO document_fts (path, project_relative_path, content) VALUES (?, ?, ?)',
-    )
-    const documentRows = db
-      .prepare('SELECT path, project_relative_path, content FROM documents')
-      .all() as Array<{ path: string; project_relative_path: string; content: string }>
-    for (const row of documentRows) {
-      documentInsert.run(row.path, row.project_relative_path, row.content)
-    }
+    // Pure SQL FTS rebuilds for specs, documents, and file contents (zero JS heap allocation)
+    db.exec(`
+      INSERT INTO spec_fts (spec_id, title, description, content)
+      SELECT spec_id, title, description, content FROM specs;
 
-    const fileContentInsert = db.prepare(
-      'INSERT INTO file_content_fts (path, content) VALUES (?, ?)',
-    )
-    const fileRows = db
-      .prepare('SELECT path, content FROM files WHERE content IS NOT NULL')
-      .all() as Array<{ path: string; content: string }>
-    for (const row of fileRows) {
-      fileContentInsert.run(row.path, row.content)
-    }
+      INSERT INTO document_fts (path, project_relative_path, content)
+      SELECT path, project_relative_path, content FROM documents;
+
+      INSERT INTO file_content_fts (path, content)
+      SELECT path, content FROM files WHERE content IS NOT NULL;
+    `)
   }
 
   /**

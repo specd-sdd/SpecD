@@ -336,6 +336,41 @@
 - **THEN** after each file has been analysed the session holds no parser-owned resource of an earlier file
 - **AND** the number of parser-owned resources held at any moment never exceeds those of the single file being analysed
 
+#### Scenario: Discovery, spec diffing, and unchanged-file hydration use summary store reads
+
+- **GIVEN** an existing graph store with persisted files, documents, specs, and symbols
+- **WHEN** `IndexCodeGraph` executes a full or incremental run
+- **THEN** it calls `getAllFileSummaries()`, `getAllDocumentSummaries()`, `getAllSpecSummaries()`, and `findSymbolSummaries()` instead of `getAllFiles()`, `getAllDocuments()`, `getAllSpecs()`, or full `findSymbols()` for discovery and hydration
+
+#### Scenario: Session omits document content, dead relations, persistence-only symbol text, and per-file analysis payloads
+
+- **GIVEN** a workspace with code files, non-code textual documents, and symbols with comments and contract text
+- **WHEN** Pass 1 completes and `InMemoryIndexSession` is inspected
+- **THEN** no `DocumentNode` content is retained in `IndexSession`
+- **AND** symbols in `IndexSession` omit `comment`, `declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement` and do not retain per-symbol `projectRelativePath` strings or unique `selectionRange` allocations
+- **AND** heavy per-file analysis facts (`imports`, `bindingFacts`, `callFacts`, `throwFacts`, `qualifiedReferenceFacts`, `returnPrincipalFacts`, local `parserState`) are staged to disk per chunk rather than retained across all files in `IndexSession`
+
+#### Scenario: File and document content is streamed from disk during bulk persistence without staging JSON duplication
+
+- **GIVEN** a workspace indexed across multiple chunks
+- **WHEN** Pass 1 writes staging chunks and bulk persistence executes
+- **THEN** Pass 1 staging JSON chunks do not duplicate raw file or document `content`
+- **AND** bulk persistence reads file and document `content` from disk in bounded mini-batches directly into `writeSession.writeFiles` and `writeSession.writeDocuments`
+- **AND** persisted file and document `content` in the store matches the indexed source files
+
+#### Scenario: Incremental hydration does not duplicate unchanged symbols in session lookups
+
+- **GIVEN** an incremental run where unchanged files are hydrated from persisted state
+- **WHEN** Pass 1 finishes and `session.findSymbolsByName` is queried for an unchanged symbol
+- **THEN** each unchanged symbol appears exactly once with no duplicate hydration entries
+
+#### Scenario: Bounded-memory indexing produces exact graph-content equivalence
+
+- **GIVEN** a multi-workspace repository fixture with code files, documents, specs, cross-file references, and incremental updates
+- **WHEN** full and incremental indexing complete
+- **THEN** persisted files, documents, symbols, relations, specs, reference facts, coverage, and search results are identical between clean full rebuild and incremental rebuild
+- **AND** peak host and worker memory usage is substantially reduced
+
 ### Requirement: Parser resource lifecycle
 
 #### Scenario: Epoch is closed after every analysed file

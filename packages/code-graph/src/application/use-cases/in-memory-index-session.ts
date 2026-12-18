@@ -1,9 +1,10 @@
-import { type SymbolNode } from '../../domain/value-objects/symbol-node.js'
+import { type SourceRange, type SymbolNode } from '../../domain/value-objects/symbol-node.js'
 import { type SpecNode } from '../../domain/value-objects/spec-node.js'
 import { type DocumentNode } from '../../domain/value-objects/document-node.js'
 import { type Relation } from '../../domain/value-objects/relation.js'
-import { type FileAnalysis } from '../../domain/value-objects/file-analysis.js'
+import { type FileAnalysis, type ParserState } from '../../domain/value-objects/file-analysis.js'
 import { type FileCategory } from '../../domain/value-objects/file-node.js'
+import { type SymbolSummary, type ReferenceFactsWrite } from '../../domain/ports/graph-store.js'
 import {
   type DeclarationOccurrence,
   DeclarationOccurrenceForm,
@@ -23,11 +24,67 @@ import {
   type RegisterFileInput,
   type RegisterAnalysisInput,
 } from '../../domain/value-objects/index-session.js'
-import { type ReferenceFactsWrite } from '../../domain/ports/graph-store.js'
 import { RelationType } from '../../domain/value-objects/relation-type.js'
 import { DuplicateDeclarationMappingError } from '../../domain/errors/duplicate-declaration-mapping-error.js'
 import { type ParserResourceScope } from '../../domain/value-objects/parser-resource-scope.js'
 import { InMemoryParserResourceScope } from './in-memory-parser-resource-scope.js'
+
+const EMPTY_SELECTION_RANGE: SourceRange = Object.freeze({
+  startLine: 0,
+  startColumn: 0,
+  endLine: 0,
+  endColumn: 0,
+})
+
+const CROSS_FILE_PARSER_STATE_KEYS = ['reExports', 'allExport', 'packageName'] as const
+
+/**
+ * Projects a full {@link SymbolNode} or {@link SymbolSummary} to a lightweight
+ * in-memory symbol retaining only fields required for Pass 2 resolution.
+ * @param symbol - Full symbol node or summary projection.
+ * @returns Lightweight symbol without persistence-only text fields.
+ */
+function toSessionSymbol(symbol: SymbolNode | SymbolSummary): SymbolNode {
+  return {
+    id: symbol.id,
+    name: symbol.name,
+    kind: symbol.kind,
+    filePath: symbol.filePath,
+    projectRelativePath: '',
+    line: symbol.line,
+    column: symbol.column,
+    endLine: symbol.endLine,
+    endColumn: symbol.endColumn,
+    selectionRange: EMPTY_SELECTION_RANGE,
+    parentId: symbol.parentId,
+    comment: undefined,
+    ...(symbol.returnPrincipalLogicalId !== undefined
+      ? { returnPrincipalLogicalId: symbol.returnPrincipalLogicalId }
+      : {}),
+    ...(symbol.returnPrincipalRequiresUnwrap !== undefined
+      ? { returnPrincipalRequiresUnwrap: symbol.returnPrincipalRequiresUnwrap }
+      : {}),
+  }
+}
+
+/**
+ * Retains only the compact cross-file keys of an adapter's {@link ParserState}
+ * (`reExports`, `allExport`, `packageName`), dropping own-file-only parser state.
+ * @param parserState - Full parser state emitted in Pass 1.
+ * @returns Compact cross-file parser state, or undefined when no cross-file key is present.
+ */
+function toCrossFileParserState(parserState: ParserState | undefined): ParserState | undefined {
+  if (parserState === undefined) return undefined
+  const compact: Record<string, unknown> = { kind: parserState.kind }
+  let hasCrossFileKey = false
+  for (const key of CROSS_FILE_PARSER_STATE_KEYS) {
+    if (parserState[key] !== undefined) {
+      compact[key] = parserState[key]
+      hasCrossFileKey = true
+    }
+  }
+  return hasCrossFileKey ? (compact as ParserState) : undefined
+}
 
 /**
  * Builds the lookup key of one public route.
@@ -45,7 +102,18 @@ function publicRouteKey(surface: string, exportedName: string, space: SymbolSpac
  * Coordinates lookup structures, file-level analyses, and deduplicated relations.
  */
 export class InMemoryIndexSession implements IndexSession {
+  private readonly compactMemory: boolean
   private readonly parserResourceScope: ParserResourceScope = new InMemoryParserResourceScope()
+
+  /**
+   * Creates an in-memory indexing session.
+   * @param options - Optional memory-bounding configuration.
+   * @param options.compactMemory - When true, strips persistence-only symbol text, retains only
+   *   compact cross-file analysis metadata, and omits write-only relation/hierarchy arrays.
+   */
+  constructor(options?: { readonly compactMemory?: boolean }) {
+    this.compactMemory = options?.compactMemory === true
+  }
 
   /**
    * Scope holding the parser-owned resources of the file currently being analysed.
@@ -87,13 +155,12 @@ export class InMemoryIndexSession implements IndexSession {
   private readonly testQualifiedNameSymbolMap = new Map<string, string>()
   private mergedQualifiedNameSymbolMap: Map<string, string> | undefined = undefined
 
-  // Spec and document lookups
+  // Spec lookups (documents are intentionally not retained in RAM)
   private readonly specs = new Map<string, SpecNode>()
-  private readonly documents = new Map<string, DocumentNode>()
   private readonly specsBySymbolId = new Map<string, Set<string>>()
   private readonly symbolsBySpecId = new Map<string, Set<string>>()
 
-  // Relations
+  // Relations (retained only when compactMemory is false for direct unit tests)
   private readonly relationsList: Relation[] = []
   private readonly relationsKeys = new Set<string>()
 
@@ -216,9 +283,9 @@ export class InMemoryIndexSession implements IndexSession {
       readonly namespace?: string | undefined
       readonly namespaceSeparator?: string | undefined
     },
-    symbols: readonly SymbolNode[],
+    symbols: readonly (SymbolNode | SymbolSummary)[],
   ): void {
-    this.registerFile({
+    const fileId = this.registerFile({
       filePath: file.path,
       projectRelativePath: file.projectRelativePath,
       language: file.language,
@@ -226,8 +293,9 @@ export class InMemoryIndexSession implements IndexSession {
       workspace: file.workspace,
       ...(file.category !== undefined ? { category: file.category } : {}),
     })
-    this.symbolsByFile.set(file.path, [...symbols])
-    for (const symbol of symbols) {
+    const lightweightSymbols = symbols.map(toSessionSymbol)
+    this.symbolsByFile.set(file.path, lightweightSymbols)
+    for (const symbol of lightweightSymbols) {
       this.symbolsById.set(symbol.id, symbol)
       const named = this.symbolsByName.get(symbol.name) ?? []
       named.push(symbol)
@@ -235,10 +303,26 @@ export class InMemoryIndexSession implements IndexSession {
     }
 
     if (file.namespace) {
+      this.analyses.set(file.path, {
+        fileId,
+        filePath: file.path,
+        contentHash: file.contentHash,
+        workspace: file.workspace,
+        projectRelativePath: file.projectRelativePath,
+        language: file.language,
+        namespace: file.namespace,
+        ...(file.namespaceSeparator !== undefined
+          ? { namespaceSeparator: file.namespaceSeparator }
+          : {}),
+        symbols: lightweightSymbols,
+        imports: [],
+        bindingFacts: [],
+        callFacts: [],
+      })
       const targetMap =
         file.category === 'test' ? this.testQualifiedNameSymbolMap : this.qualifiedNameSymbolMap
       const separator = file.namespaceSeparator ?? '.'
-      for (const symbol of symbols) {
+      for (const symbol of lightweightSymbols) {
         const qualifiedName = `${file.namespace}${separator}${symbol.name}`
         targetMap.set(qualifiedName, symbol.id)
       }
@@ -281,7 +365,10 @@ export class InMemoryIndexSession implements IndexSession {
       )
     }
 
-    const fileAnalysis: FileAnalysis = {
+    const storedSymbols: SymbolNode[] = this.compactMemory
+      ? input.analysis.symbols.map(toSessionSymbol)
+      : [...input.analysis.symbols]
+    const fullFileAnalysis: FileAnalysis = {
       ...input.analysis,
       fileId: fileInfo.fileId,
       filePath: input.filePath,
@@ -290,7 +377,31 @@ export class InMemoryIndexSession implements IndexSession {
       projectRelativePath: fileInfo.projectRelativePath,
     }
 
-    this.analyses.set(input.filePath, fileAnalysis)
+    if (this.compactMemory) {
+      const compactParserState = toCrossFileParserState(input.analysis.parserState)
+      // Store only compact cross-file metadata in memory (no fileDescription, no duplicated
+      // referenceFacts, no own-file binding/call/throw/qualifiedReference facts or local parserState).
+      const crossFileAnalysis: FileAnalysis = {
+        fileId: fileInfo.fileId,
+        filePath: input.filePath,
+        contentHash: fileInfo.contentHash,
+        workspace: fileInfo.workspace,
+        projectRelativePath: fileInfo.projectRelativePath,
+        language: input.analysis.language,
+        ...(input.analysis.namespace !== undefined ? { namespace: input.analysis.namespace } : {}),
+        ...(input.analysis.namespaceSeparator !== undefined
+          ? { namespaceSeparator: input.analysis.namespaceSeparator }
+          : {}),
+        symbols: storedSymbols,
+        imports: [],
+        bindingFacts: [],
+        callFacts: [],
+        ...(compactParserState !== undefined ? { parserState: compactParserState } : {}),
+      }
+      this.analyses.set(input.filePath, crossFileAnalysis)
+    } else {
+      this.analyses.set(input.filePath, fullFileAnalysis)
+    }
     for (const declaration of input.analysis.referenceFacts?.declarations ?? []) {
       if (declaration.logicalId === undefined) continue
       this.registerDeclarationMapping(declaration, declaration.logicalId)
@@ -321,8 +432,10 @@ export class InMemoryIndexSession implements IndexSession {
       this.resolutionStepsByKey.set(JSON.stringify([step.fromId, step.toId, step.kind]), step)
     }
     for (const fact of input.analysis.referenceFacts?.hierarchy ?? []) {
-      const key = JSON.stringify([fact.childId, fact.parentId, fact.kind, fact.precedence])
-      this.hierarchyFactsByKey.set(key, fact)
+      if (!this.compactMemory) {
+        const key = JSON.stringify([fact.childId, fact.parentId, fact.kind, fact.precedence])
+        this.hierarchyFactsByKey.set(key, fact)
+      }
       const step: ResolutionStep = {
         fromId: fact.childId,
         toId: fact.parentId,
@@ -332,8 +445,8 @@ export class InMemoryIndexSession implements IndexSession {
     }
 
     // Index symbols
-    this.symbolsByFile.set(input.filePath, [...input.analysis.symbols])
-    for (const symbol of input.analysis.symbols) {
+    this.symbolsByFile.set(input.filePath, storedSymbols)
+    for (const symbol of storedSymbols) {
       this.symbolsById.set(symbol.id, symbol)
 
       let nameList = this.symbolsByName.get(symbol.name)
@@ -349,14 +462,14 @@ export class InMemoryIndexSession implements IndexSession {
       const targetMap =
         fileInfo.category === 'test' ? this.testQualifiedNameSymbolMap : this.qualifiedNameSymbolMap
       const separator = input.analysis.namespaceSeparator ?? '.'
-      for (const symbol of input.analysis.symbols) {
+      for (const symbol of storedSymbols) {
         const qualifiedName = `${input.analysis.namespace}${separator}${symbol.name}`
         targetMap.set(qualifiedName, symbol.id)
       }
       this.mergedQualifiedNameSymbolMap = undefined
     }
 
-    return fileAnalysis
+    return fullFileAnalysis
   }
 
   /**
@@ -572,10 +685,12 @@ export class InMemoryIndexSession implements IndexSession {
 
   /**
    * Registers a document node in the session.
+   * Document content is intentionally not retained in memory to keep indexing memory bounded.
    * @param document - The document node to register.
    */
   registerDocument(document: DocumentNode): void {
-    this.documents.set(document.path, document)
+    // Document content is intentionally not retained in RAM
+    void document
   }
 
   /**
@@ -587,15 +702,18 @@ export class InMemoryIndexSession implements IndexSession {
   }
 
   /**
-   * Adds resolved relations to the session, deduplicating them.
-   * @param relations - The array of relations to add.
+   * Extracts hierarchy resolution steps from resolved relations without retaining
+   * write-only relation or hierarchy copies in memory.
+   * @param relations - The array of relations to inspect.
    */
   addRelations(relations: readonly Relation[]): void {
     for (const rel of relations) {
-      const key = `${rel.source}:${rel.type}:${rel.target}`
-      if (this.relationsKeys.has(key)) continue
-      this.relationsKeys.add(key)
-      this.relationsList.push(rel)
+      if (!this.compactMemory) {
+        const key = `${rel.source}:${rel.type}:${rel.target}`
+        if (this.relationsKeys.has(key)) continue
+        this.relationsKeys.add(key)
+        this.relationsList.push(rel)
+      }
 
       const hierarchyKind =
         rel.type === RelationType.Extends
@@ -611,26 +729,28 @@ export class InMemoryIndexSession implements IndexSession {
         if (childId && parentId) {
           const rawPrecedence = rel.metadata?.['precedence']
           const precedence = typeof rawPrecedence === 'number' ? rawPrecedence : 0
-          const sourceRange = parseHierarchySourceRange(rel.metadata?.['sourceRange'])
-          const importProvenance = parseHierarchyImportProvenance(
-            rel.metadata?.['importProvenance'],
-          )
-          const fact: HierarchyFact = {
-            childId,
-            parentId,
-            kind: hierarchyKind,
-            precedence,
-            ...(sourceRange === undefined ? {} : { sourceRange }),
-            ...(importProvenance === undefined ? {} : { importProvenance }),
+          if (!this.compactMemory) {
+            const sourceRange = parseHierarchySourceRange(rel.metadata?.['sourceRange'])
+            const importProvenance = parseHierarchyImportProvenance(
+              rel.metadata?.['importProvenance'],
+            )
+            const fact: HierarchyFact = {
+              childId,
+              parentId,
+              kind: hierarchyKind,
+              precedence,
+              ...(sourceRange === undefined ? {} : { sourceRange }),
+              ...(importProvenance === undefined ? {} : { importProvenance }),
+            }
+            this.hierarchyFactsByKey.set(
+              JSON.stringify([fact.childId, fact.parentId, fact.kind, fact.precedence]),
+              fact,
+            )
           }
-          this.hierarchyFactsByKey.set(
-            JSON.stringify([fact.childId, fact.parentId, fact.kind, fact.precedence]),
-            fact,
-          )
           const step: ResolutionStep = {
-            fromId: fact.childId,
-            toId: fact.parentId,
-            kind: `${fact.kind}:${String(fact.precedence)}`,
+            fromId: childId,
+            toId: parentId,
+            kind: `${hierarchyKind}:${String(precedence)}`,
           }
           this.resolutionStepsByKey.set(JSON.stringify([step.fromId, step.toId, step.kind]), step)
         }

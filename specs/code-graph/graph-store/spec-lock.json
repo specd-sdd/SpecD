@@ -29,7 +29,11 @@
         "ImpactResourceKind",
         "ImpactFrontierQuery",
         "ImpactFrontierResult",
-        "findLogicalSymbolsByQualifiedNames"
+        "findLogicalSymbolsByQualifiedNames",
+        "FileSummary",
+        "DocumentSummary",
+        "SpecSummary",
+        "SymbolSummary"
       ]
     },
     {
@@ -134,6 +138,15 @@
     },
     {
       "file": "code-graph:src/domain/errors/graph-derivation-mismatch-error.ts"
+    },
+    {
+      "file": "code-graph:src/domain/index.ts"
+    },
+    {
+      "file": "code-graph:src/index.ts"
+    },
+    {
+      "file": "code-graph:src/public.ts"
     }
   ],
   "optimizations": {

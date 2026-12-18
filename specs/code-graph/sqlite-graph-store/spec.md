@@ -315,19 +315,39 @@ partially removed symbols, or other partially committed file state.
 
 ### Requirement: Bulk indexing support
 
-`SQLiteGraphStore` SHALL support efficient bulk indexing for large repositories.
+`SQLiteGraphStore` SHALL support efficient, bounded-memory bulk indexing for large repositories.
 
 Bulk data MUST be staged to a worker-side session in bounded chunks rather than
-transferred as one repository-sized structured-clone payload. Commit MUST make
-the complete session visible atomically in one SQLite transaction. Reference-fact
-chunks MUST merge with earlier chunks from the same session.
+transferred as one repository-sized structured-clone payload. Incoming staged chunks
+(files, documents, symbols, specs, reference facts, observations, relations, and
+removals) MUST be persisted directly into SQLite `TEMP` staging tables on the worker
+connection (using `{configPath}/tmp` for temporary storage) rather than accumulated
+in unbounded JavaScript arrays inside `WorkerBulkSession`. Reference-fact chunks
+MUST merge into the session's temporary staging tables across calls.
+
+No SQLite write transaction on the main database SHALL span multiple worker RPCs.
+Commit MUST make the complete session visible atomically in one SQLite transaction
+via set-based SQL transfers from the `TEMP` staging tables into the main tables,
+preserving endpoint validation and cross-chunk relation deduplication. All session
+`TEMP` staging tables MUST be dropped and any session references released BEFORE
+post-commit FTS index rebuilds run, and rollback or worker error MUST discard the
+staging tables without mutating the main database.
 
 The worker MUST emit serializable progress stages for cleanup, files, documents,
 symbols, specs, reference facts, observations, relations, and search indexes.
 The host SHALL forward them to the optional observational callback.
 
-Prepared statements, temporary tables, and bounded SQL chunks MAY be used to keep
-the run stable. Any scratch artifacts MUST remain under `{configPath}/tmp`.
+Prepared statements, temporary tables, and bounded SQL chunks SHALL be used to keep
+memory and parameter counts bounded. Any scratch artifacts MUST remain under
+`{configPath}/tmp`.
+
+### Requirement: Bounded-memory FTS rebuild and summary queries
+
+`SQLiteGraphStore` SHALL avoid loading full repository file, document, spec, or symbol tables into worker JavaScript memory during FTS maintenance and summary queries:
+
+- `rebuildFtsIndexesInTransaction` MUST rebuild `file_content_fts`, `document_fts`, and `spec_fts` using pure SQL `INSERT INTO ... SELECT ...` statements so that file, document, and spec `content` columns never enter the worker JavaScript heap.
+- `rebuildFtsIndexesInTransaction` MUST process `symbol_fts` rows in bounded keyset-paginated batches (`WHERE id > ? ORDER BY id ASC LIMIT N`) rather than materializing the full join result via an unbounded `.all()`, keeping only minimal lookup state needed for qualified name resolution (and using `.iterate()` for read-only lookup queries such as `logical_symbols`).
+- `getAllFileSummaries()`, `getAllDocumentSummaries()`, `getAllSpecSummaries()`, and `findSymbolSummaries(filter)` MUST execute targeted SQL `SELECT` projections that omit `content`, `description`, and persistence-only symbol text columns (`comment`, `declaration_text`, `return_type_text`, `return_type_supplement`, `throws_text`, `throws_supplement`, `selection_*`, `project_relative_path`), so those heavy payloads never cross the worker `postMessage` boundary.
 
 ### Requirement: Schema versioning
 

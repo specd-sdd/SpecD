@@ -11,7 +11,13 @@ import {
   DEFAULT_GRAPH_TEST_PATHS,
   DEFAULT_GRAPH_IGNORE_PATHS,
 } from '@specd/core'
-import { type GraphStore, type ReferenceFactsWrite } from '../../domain/ports/graph-store.js'
+import {
+  type GraphStore,
+  type ReferenceFactsWrite,
+  type SymbolSummary,
+} from '../../domain/ports/graph-store.js'
+import { type FileCategory } from '../../domain/value-objects/file-node.js'
+import { type FileAnalysis } from '../../domain/value-objects/file-analysis.js'
 import { ResolveSymbolReference } from './resolve-symbol-reference.js'
 import { asGraphStore, SessionReferenceStore } from '../services/session-reference-store.js'
 import { type FileNode, createFileNode } from '../../domain/value-objects/file-node.js'
@@ -112,6 +118,12 @@ import {
 } from '../../domain/value-objects/indexed-input-freshness.js'
 
 const DEFAULT_CHUNK_BYTES = 20 * 1024 * 1024
+
+/** Mini-batch byte ceiling when reading raw file/document content from disk during bulk persistence. */
+const CONTENT_PERSIST_BATCH_BYTES = 2 * 1024 * 1024
+
+/** Maximum items per chunk when streaming reference facts, observations, specs, and final relations. */
+const BULK_FACT_CHUNK_SIZE = 5000
 
 /** Ceiling for concurrent spec-artifact file reads during indexing. */
 const ARTIFACT_READ_CONCURRENCY = 16
@@ -244,12 +256,52 @@ interface MethodOwnershipIndex {
 }
 
 /**
- * Staged chunk containing file and symbol nodes for one pass-1 slice.
+ * Metadata-only file node record staged in Pass 1 without raw source `content`.
+ */
+interface StagedFileMetadata {
+  readonly path: string
+  readonly projectRelativePath: string
+  readonly language: string
+  readonly contentHash: string
+  readonly workspace: string
+  readonly category: FileCategory
+  readonly description?: string | undefined
+  readonly namespace?: string | undefined
+  readonly namespaceSeparator?: string | undefined
+}
+
+/**
+ * Metadata-only document node record staged in Pass 1 without raw text `content`.
+ */
+interface StagedDocumentMetadata {
+  readonly path: string
+  readonly projectRelativePath: string
+  readonly contentHash: string
+  readonly workspace: string
+}
+
+/**
+ * Staged chunk containing content-free file/document metadata and full symbol nodes for one pass-1 slice.
  */
 interface FilesAndSymbolsStageChunk {
-  readonly files: FileNode[]
-  readonly documents: DocumentNode[]
+  readonly files: StagedFileMetadata[]
+  readonly documents: StagedDocumentMetadata[]
   readonly symbols: SymbolNode[]
+}
+
+/**
+ * Per-file Pass 1 analysis entry staged to disk and read chunk-by-chunk during Pass 2.
+ */
+interface StagedFileAnalysisEntry {
+  readonly filePath: string
+  readonly analysis: FileAnalysis
+}
+
+/**
+ * Staged chunk containing per-file analysis payloads for one pass-1 slice.
+ */
+interface AnalysisStageChunk {
+  readonly entries: StagedFileAnalysisEntry[]
 }
 
 /**
@@ -293,6 +345,16 @@ function readFilesAndSymbolsStageChunk(
   filename: string,
 ): FilesAndSymbolsStageChunk {
   return JSON.parse(readFileSync(join(stageDir, filename), 'utf-8')) as FilesAndSymbolsStageChunk
+}
+
+/**
+ * Reads a staged per-file analysis chunk.
+ * @param stageDir - Run-local staging directory.
+ * @param filename - Chunk filename.
+ * @returns Parsed analysis stage payload.
+ */
+function readAnalysisStageChunk(stageDir: string, filename: string): AnalysisStageChunk {
+  return JSON.parse(readFileSync(join(stageDir, filename), 'utf-8')) as AnalysisStageChunk
 }
 
 /**
@@ -623,8 +685,9 @@ export class IndexCodeGraph {
         })
       }
 
-      const existingFiles = await this.store.getAllFiles()
-      const existingDocuments = await this.store.getAllDocuments()
+      const existingFiles = await this.store.getAllFileSummaries()
+      const existingDocuments = await this.store.getAllDocumentSummaries()
+      const existingFileByPath = new Map(existingFiles.map((file) => [file.path, file]))
       const existingArtifactHashes = new Map<string, string>()
       const indexedResourceKinds = new Map<string, IndexedResourceKind>()
       for (const file of existingFiles) {
@@ -949,15 +1012,16 @@ export class IndexCodeGraph {
       const totalToProcess = filesToProcess.length
       let filesIndexed = 0
       let documentsIndexed = 0
-      const session = new InMemoryIndexSession()
+      const session = new InMemoryIndexSession({ compactMemory: true })
       activeSession = session
+      const hydratedPaths = new Set<string>()
       if (persistedReferenceFacts !== undefined) {
         const replacedPaths = new Set([...filesToProcess, ...deletedFiles])
         const retainedFiles = existingFiles.filter((file) => !replacedPaths.has(file.path))
-        const retainedSymbols = await this.store.findSymbols({
+        const retainedSymbols = await this.store.findSymbolSummaries({
           filePaths: retainedFiles.map((file) => file.path),
         })
-        const symbolsByFile = new Map<string, SymbolNode[]>()
+        const symbolsByFile = new Map<string, SymbolSummary[]>()
         for (const symbol of retainedSymbols) {
           const symbols = symbolsByFile.get(symbol.filePath) ?? []
           symbols.push(symbol)
@@ -965,6 +1029,7 @@ export class IndexCodeGraph {
         }
         for (const file of retainedFiles) {
           session.hydratePersistedFile(file, symbolsByFile.get(file.path) ?? [])
+          hydratedPaths.add(file.path)
         }
         session.hydrateReferenceFacts(
           retainReferenceFactsOutsidePaths(persistedReferenceFacts, replacedPaths),
@@ -1266,6 +1331,10 @@ export class IndexCodeGraph {
       const fileLanguages = new Map(existingFiles.map((file) => [file.path, file.language]))
       const fileCategories = new Map(existingFiles.map((file) => [file.path, file.category]))
       const pass1ChunkFiles: string[] = []
+      const pass1AnalysisChunkFiles: Array<{
+        readonly filename: string
+        readonly hasReturnPrincipals: boolean
+      }> = []
       const pass2ChunkFiles: string[] = []
       let stagedFileCount = 0
       let stagedSymbolCount = 0
@@ -1277,9 +1346,11 @@ export class IndexCodeGraph {
 
       let processed = 0
       for (const [chunkIndex, chunk] of chunks.entries()) {
-        const chunkFiles: FileNode[] = []
-        const chunkDocuments: DocumentNode[] = []
+        const chunkFiles: StagedFileMetadata[] = []
+        const chunkDocuments: StagedDocumentMetadata[] = []
         const chunkSymbols: SymbolNode[] = []
+        const chunkAnalyses: StagedFileAnalysisEntry[] = []
+        let chunkHasReturnPrincipals = false
         for (const [prefixedPath, absPath] of chunk) {
           processed++
           emitEvent({
@@ -1324,16 +1395,13 @@ export class IndexCodeGraph {
               const wsName = workspaceIdentityName(prefixedPath)
               const hash = fileHashes.get(prefixedPath) ?? computeContentHash(decodedContent)
               fileHashes.set(prefixedPath, hash)
-              const document = createDocumentNode({
+              chunkDocuments.push({
                 path: prefixedPath,
                 projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
                 contentHash: hash,
-                content: decodedContent,
                 workspace: wsName,
               })
-              chunkDocuments.push(document)
               indexedResourceKinds.set(prefixedPath, IndexedResourceKind.Document)
-              session.registerDocument(document)
               coverageByFilePath.set(prefixedPath, {
                 filePath: prefixedPath,
                 contentHash: hash,
@@ -1422,7 +1490,7 @@ export class IndexCodeGraph {
               category,
             })
 
-            session.registerAnalysis({
+            const registeredAnalysis = session.registerAnalysis({
               filePath: prefixedPath,
               analysis: finalDraft,
             })
@@ -1446,20 +1514,74 @@ export class IndexCodeGraph {
               capabilities: enabledCapabilities,
             })
 
-            chunkFiles.push(
-              createFileNode({
-                path: prefixedPath,
-                projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
-                language,
-                contentHash: hash,
-                workspace: wsName,
-                category,
-                description: finalDraft.fileDescription,
-                content,
-                namespace: finalDraft.namespace,
-                namespaceSeparator: finalDraft.namespaceSeparator,
-              }),
-            )
+            // Stage compact own-file analysis to disk (omitting fileDescription and already-unpacked
+            // referenceFacts tables except localBindings which adapters inspect during resolveImports).
+            const localBindings = registeredAnalysis.referenceFacts?.localBindings
+            if ((registeredAnalysis.returnPrincipalFacts?.length ?? 0) > 0) {
+              chunkHasReturnPrincipals = true
+            }
+            const stagedAnalysis: FileAnalysis = {
+              fileId: registeredAnalysis.fileId,
+              filePath: registeredAnalysis.filePath,
+              contentHash: registeredAnalysis.contentHash,
+              workspace: registeredAnalysis.workspace,
+              projectRelativePath: registeredAnalysis.projectRelativePath,
+              language: registeredAnalysis.language,
+              ...(registeredAnalysis.namespace !== undefined
+                ? { namespace: registeredAnalysis.namespace }
+                : {}),
+              ...(registeredAnalysis.namespaceSeparator !== undefined
+                ? { namespaceSeparator: registeredAnalysis.namespaceSeparator }
+                : {}),
+              symbols: session.findSymbolsByFile(prefixedPath),
+              imports: registeredAnalysis.imports,
+              bindingFacts: registeredAnalysis.bindingFacts,
+              callFacts: registeredAnalysis.callFacts,
+              ...(registeredAnalysis.returnPrincipalFacts !== undefined
+                ? { returnPrincipalFacts: registeredAnalysis.returnPrincipalFacts }
+                : {}),
+              ...(registeredAnalysis.throwFacts !== undefined
+                ? { throwFacts: registeredAnalysis.throwFacts }
+                : {}),
+              ...(registeredAnalysis.qualifiedReferenceFacts !== undefined
+                ? { qualifiedReferenceFacts: registeredAnalysis.qualifiedReferenceFacts }
+                : {}),
+              ...(registeredAnalysis.parserState !== undefined
+                ? { parserState: registeredAnalysis.parserState }
+                : {}),
+              ...(localBindings !== undefined &&
+              localBindings.length > 0 &&
+              registeredAnalysis.referenceFacts !== undefined
+                ? {
+                    referenceFacts: {
+                      declarations: [],
+                      logicalSymbols: [],
+                      publicBindings: [],
+                      localBindings,
+                      steps: [],
+                      hierarchy: [],
+                      capabilities: registeredAnalysis.referenceFacts.capabilities,
+                    },
+                  }
+                : {}),
+            }
+            chunkAnalyses.push({ filePath: prefixedPath, analysis: stagedAnalysis })
+
+            chunkFiles.push({
+              path: prefixedPath,
+              projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
+              language,
+              contentHash: hash,
+              workspace: wsName,
+              category,
+              ...(finalDraft.fileDescription !== undefined
+                ? { description: finalDraft.fileDescription }
+                : {}),
+              ...(finalDraft.namespace !== undefined ? { namespace: finalDraft.namespace } : {}),
+              ...(finalDraft.namespaceSeparator !== undefined
+                ? { namespaceSeparator: finalDraft.namespaceSeparator }
+                : {}),
+            })
             indexedResourceKinds.set(prefixedPath, IndexedResourceKind.File)
             fileLanguages.set(prefixedPath, language)
             fileCategories.set(prefixedPath, category)
@@ -1506,43 +1628,63 @@ export class IndexCodeGraph {
             }
           }
         }
-        const stageFile = `pass1-${String(chunkIndex).padStart(5, '0')}.json`
-        writeStageChunk(stageDir, stageFile, {
+        const metaStageFile = `pass1-meta-${String(chunkIndex).padStart(5, '0')}.json`
+        writeStageChunk(stageDir, metaStageFile, {
           files: chunkFiles,
           documents: chunkDocuments,
           symbols: chunkSymbols,
         })
-        pass1ChunkFiles.push(stageFile)
+        pass1ChunkFiles.push(metaStageFile)
+        const analysisStageFile = `pass1-analysis-${String(chunkIndex).padStart(5, '0')}.json`
+        writeStageChunk(stageDir, analysisStageFile, { entries: chunkAnalyses })
+        pass1AnalysisChunkFiles.push({
+          filename: analysisStageFile,
+          hasReturnPrincipals: chunkHasReturnPrincipals,
+        })
         stagedFileCount += chunkFiles.length
         stagedFileCount += chunkDocuments.length
         stagedSymbolCount += chunkSymbols.length
       }
-      // Populate session with existing symbols from unchanged files
+      // Populate session with existing symbols from unchanged files not already hydrated
       const processedPaths = new Set(filesToProcess)
-      for (const prefixedPath of allDiscoveredPaths) {
-        if (processedPaths.has(prefixedPath)) continue
-        const existing = await this.store.findSymbols({ filePath: prefixedPath })
-        if (existing.length > 0) {
-          session.registerFile({
-            filePath: prefixedPath,
-            projectRelativePath: projectRelativePaths.get(prefixedPath) ?? '',
-            language: fileLanguages.get(prefixedPath) ?? 'unknown',
-            contentHash: existingArtifactHashes.get(prefixedPath) ?? '',
-            workspace: workspaceIdentityName(prefixedPath),
-            ...(fileCategories.get(prefixedPath) !== undefined
-              ? { category: fileCategories.get(prefixedPath)! }
-              : {}),
-          })
-          session.registerAnalysis({
-            filePath: prefixedPath,
-            analysis: {
-              language: fileLanguages.get(prefixedPath) ?? 'unknown',
-              symbols: existing,
-              imports: [],
-              bindingFacts: [],
-              callFacts: [],
+      const unhydratedPaths = allDiscoveredPaths.filter(
+        (prefixedPath) => !processedPaths.has(prefixedPath) && !hydratedPaths.has(prefixedPath),
+      )
+      if (unhydratedPaths.length > 0) {
+        const unhydratedSymbols = await this.store.findSymbolSummaries({
+          filePaths: unhydratedPaths,
+        })
+        const unhydratedByFile = new Map<string, SymbolSummary[]>()
+        for (const sym of unhydratedSymbols) {
+          const list = unhydratedByFile.get(sym.filePath) ?? []
+          list.push(sym)
+          unhydratedByFile.set(sym.filePath, list)
+        }
+        for (const prefixedPath of unhydratedPaths) {
+          const existing = unhydratedByFile.get(prefixedPath)
+          if (existing === undefined || existing.length === 0) continue
+          const fileMeta = existingFileByPath.get(prefixedPath)
+          session.hydratePersistedFile(
+            {
+              path: prefixedPath,
+              projectRelativePath:
+                fileMeta?.projectRelativePath ?? projectRelativePaths.get(prefixedPath) ?? '',
+              language: fileMeta?.language ?? fileLanguages.get(prefixedPath) ?? 'unknown',
+              contentHash: fileMeta?.contentHash ?? existingArtifactHashes.get(prefixedPath) ?? '',
+              workspace: fileMeta?.workspace ?? workspaceIdentityName(prefixedPath),
+              ...(fileMeta?.category !== undefined
+                ? { category: fileMeta.category }
+                : fileCategories.get(prefixedPath) !== undefined
+                  ? { category: fileCategories.get(prefixedPath)! }
+                  : {}),
+              ...(fileMeta?.namespace !== undefined ? { namespace: fileMeta.namespace } : {}),
+              ...(fileMeta?.namespaceSeparator !== undefined
+                ? { namespaceSeparator: fileMeta.namespaceSeparator }
+                : {}),
             },
-          })
+            existing,
+          )
+          hydratedPaths.add(prefixedPath)
         }
       }
 
@@ -1612,8 +1754,9 @@ export class IndexCodeGraph {
 
       // 2.1 Resolve imports across ALL chunks first so cross-file return principals see every import
       const importResolutionStart = performance.now()
-      for (const chunk of chunks) {
-        for (const [prefixedPath] of chunk) {
+      for (const chunkInfo of pass1AnalysisChunkFiles) {
+        const stagedAnalyses = readAnalysisStageChunk(stageDir, chunkInfo.filename)
+        for (const { filePath: prefixedPath, analysis } of stagedAnalyses.entries) {
           resolvedImportsProcessed++
           if (resolvedImportsProcessed % 50 === 0 || resolvedImportsProcessed === 1) {
             progress(
@@ -1631,9 +1774,6 @@ export class IndexCodeGraph {
             const ws = options.workspaces.find((w) => w.name === wsName)
             const wsRepoRoot =
               ws?.codeRoot !== undefined ? repoRootByCodeRoot.get(ws.codeRoot) : undefined
-
-            const analysis = session.getAnalysis(prefixedPath)
-            if (!analysis) continue
 
             const packageHelpers = packageImportResolver.forAdapter(adapter, wsName)
             const resolvedImports = adapter.resolveImports(analysis, {
@@ -1691,49 +1831,57 @@ export class IndexCodeGraph {
         }
       }
 
-      // Resolve adapter-emitted ReturnPrincipalReferenceFacts across all analyzed files
-      for (const [prefixedPath, resolvedImports] of resolvedImportsByFile) {
-        const analysis = session.getAnalysis(prefixedPath)
-        const principalFacts = analysis?.returnPrincipalFacts
-        if (analysis === undefined || principalFacts === undefined || principalFacts.length === 0) {
-          continue
-        }
-        const env = buildScopedBindingEnvironment({
-          analysis,
-          importMap: resolvedImports.importMap,
-          symbolLookup,
-        })
-        for (const fact of principalFacts) {
-          const targetSymbol = env.resolveTargetSymbol({
-            name: fact.typeName,
-            filePath: fact.filePath,
-            scopeId: fact.filePath,
-            sourceKind: BindingSourceKind.ImportedType,
-            location: fact.location,
-            targetName: fact.typeName,
-            targetSymbolId: undefined,
-            targetFilePath: undefined,
-            metadata: undefined,
-          })
-          if (targetSymbol === undefined) {
-            principalResolutionSteps.push({
-              fromId: fact.symbolId,
-              toId: fact.typeName,
-              kind: RETURN_INFERENCE_REASONS.PrincipalAmbiguous,
-            })
+      // Resolve adapter-emitted ReturnPrincipalReferenceFacts across analyzed chunks
+      for (const chunkInfo of pass1AnalysisChunkFiles) {
+        if (!chunkInfo.hasReturnPrincipals) continue
+        const stagedAnalyses = readAnalysisStageChunk(stageDir, chunkInfo.filename)
+        for (const { filePath: prefixedPath, analysis } of stagedAnalyses.entries) {
+          const resolvedImports = resolvedImportsByFile.get(prefixedPath)
+          const principalFacts = analysis.returnPrincipalFacts
+          if (
+            resolvedImports === undefined ||
+            principalFacts === undefined ||
+            principalFacts.length === 0
+          ) {
             continue
           }
-          const targetLogicalId = logicalIdBySymbolId.get(targetSymbol.id)
-          if (targetLogicalId === undefined) continue
-          resolvedPrincipalBySymbolId.set(fact.symbolId, {
-            logicalId: targetLogicalId,
-            requiresUnwrap: fact.requiresUnwrap,
+          const env = buildScopedBindingEnvironment({
+            analysis,
+            importMap: resolvedImports.importMap,
+            symbolLookup,
           })
-          principalResolutionSteps.push({
-            fromId: fact.symbolId,
-            toId: targetLogicalId,
-            kind: RETURN_INFERENCE_REASONS.PrincipalResolved,
-          })
+          for (const fact of principalFacts) {
+            const targetSymbol = env.resolveTargetSymbol({
+              name: fact.typeName,
+              filePath: fact.filePath,
+              scopeId: fact.filePath,
+              sourceKind: BindingSourceKind.ImportedType,
+              location: fact.location,
+              targetName: fact.typeName,
+              targetSymbolId: undefined,
+              targetFilePath: undefined,
+              metadata: undefined,
+            })
+            if (targetSymbol === undefined) {
+              principalResolutionSteps.push({
+                fromId: fact.symbolId,
+                toId: fact.typeName,
+                kind: RETURN_INFERENCE_REASONS.PrincipalAmbiguous,
+              })
+              continue
+            }
+            const targetLogicalId = logicalIdBySymbolId.get(targetSymbol.id)
+            if (targetLogicalId === undefined) continue
+            resolvedPrincipalBySymbolId.set(fact.symbolId, {
+              logicalId: targetLogicalId,
+              requiresUnwrap: fact.requiresUnwrap,
+            })
+            principalResolutionSteps.push({
+              fromId: fact.symbolId,
+              toId: targetLogicalId,
+              kind: RETURN_INFERENCE_REASONS.PrincipalResolved,
+            })
+          }
         }
       }
 
@@ -1812,10 +1960,11 @@ export class IndexCodeGraph {
       }
 
       // 2.3 Build relations chunk-by-chunk with return-driven typing context
-      for (const [chunkIndex, chunk] of chunks.entries()) {
+      for (const [chunkIndex, chunkInfo] of pass1AnalysisChunkFiles.entries()) {
         const chunkRelations: Relation[] = []
+        const stagedAnalyses = readAnalysisStageChunk(stageDir, chunkInfo.filename)
 
-        for (const [prefixedPath] of chunk) {
+        for (const { filePath: prefixedPath, analysis } of stagedAnalyses.entries) {
           relationsProcessed++
           if (relationsProcessed % 50 === 0 || relationsProcessed === 1) {
             progress(
@@ -1834,11 +1983,10 @@ export class IndexCodeGraph {
             const wsRepoRoot =
               ws?.codeRoot !== undefined ? repoRootByCodeRoot.get(ws.codeRoot) : undefined
 
-            const analysis = session.getAnalysis(prefixedPath)
-            if (!analysis) continue
-
             const resolvedImports = resolvedImportsByFile.get(prefixedPath)
             if (!resolvedImports) continue
+            // Release per-file resolvedImports immediately once consumed by Pass 2.3
+            resolvedImportsByFile.delete(prefixedPath)
 
             const dependencyStart = performance.now()
             const scopedEnvironment = buildScopedBindingEnvironment({
@@ -1910,6 +2058,7 @@ export class IndexCodeGraph {
         pass2ChunkFiles.push(stageFile)
         stagedRelationCount += uniqueRelations.length
       }
+      resolvedImportsByFile.clear()
       if (principalResolutionSteps.length > 0) {
         session.addReferenceFacts({ publicBindings: [], steps: principalResolutionSteps })
       }
@@ -1940,7 +2089,7 @@ export class IndexCodeGraph {
       const obsoleteSpecIds = new Set<string>()
 
       const getAllSpecsStart = performance.now()
-      const existingSpecs = await this.store.getAllSpecs()
+      const existingSpecs = await this.store.getAllSpecSummaries()
       const existingSpecMap = new Map(existingSpecs.map((s) => [s.specId, s]))
       specGetAllSpecsDuration = performance.now() - getAllSpecsStart
 
@@ -2167,18 +2316,23 @@ export class IndexCodeGraph {
       if (coverageProjectionRequired && persistedReferenceFacts === undefined) {
         persistedReferenceFacts = await this.store.getAllReferenceFacts()
         const replacedPaths = new Set([...filesToProcess, ...deletedFiles])
-        const retainedFiles = existingFiles.filter((file) => !replacedPaths.has(file.path))
-        const retainedSymbols = await this.store.findSymbols({
-          filePaths: retainedFiles.map((file) => file.path),
-        })
-        const symbolsByFile = new Map<string, SymbolNode[]>()
-        for (const symbol of retainedSymbols) {
-          const symbols = symbolsByFile.get(symbol.filePath) ?? []
-          symbols.push(symbol)
-          symbolsByFile.set(symbol.filePath, symbols)
-        }
-        for (const file of retainedFiles) {
-          session.hydratePersistedFile(file, symbolsByFile.get(file.path) ?? [])
+        const retainedFiles = existingFiles.filter(
+          (file) => !replacedPaths.has(file.path) && !hydratedPaths.has(file.path),
+        )
+        if (retainedFiles.length > 0) {
+          const retainedSymbols = await this.store.findSymbolSummaries({
+            filePaths: retainedFiles.map((file) => file.path),
+          })
+          const symbolsByFile = new Map<string, SymbolSummary[]>()
+          for (const symbol of retainedSymbols) {
+            const symbols = symbolsByFile.get(symbol.filePath) ?? []
+            symbols.push(symbol)
+            symbolsByFile.set(symbol.filePath, symbols)
+          }
+          for (const file of retainedFiles) {
+            session.hydratePersistedFile(file, symbolsByFile.get(file.path) ?? [])
+            hydratedPaths.add(file.path)
+          }
         }
         session.hydrateReferenceFacts(
           retainReferenceFactsOutsidePaths(persistedReferenceFacts, replacedPaths),
@@ -2313,6 +2467,7 @@ export class IndexCodeGraph {
           targetId: targetId !== undefined && logicalIds.has(targetId) ? targetId : undefined,
         }
       })
+      importedSymbolByLocalName.clear()
       const knownReferenceIds = new Set([
         ...logicalIds,
         ...publicBindings.map((binding) => binding.id),
@@ -2379,8 +2534,83 @@ export class IndexCodeGraph {
         await writeSession.removeSpecs([...obsoleteSpecIds])
         for (const chunkFile of pass1ChunkFiles) {
           const staged = readFilesAndSymbolsStageChunk(stageDir, chunkFile)
-          await writeSession.writeFiles(staged.files)
-          await writeSession.writeDocuments(staged.documents)
+          // Stream file content from disk in bounded mini-batches (CONTENT_PERSIST_BATCH_BYTES)
+          let fileBatch: FileNode[] = []
+          let fileBatchBytes = 0
+          for (const meta of staged.files) {
+            const absPath = absolutePaths.get(meta.path)
+            let content: string | undefined
+            if (absPath !== undefined) {
+              try {
+                content = readFileSync(absPath, 'utf-8')
+              } catch (err) {
+                diagnostics.push({
+                  filePath: meta.path,
+                  message: `Could not re-read file content during bulk persistence: ${String(err)}`,
+                })
+                content = ''
+              }
+            }
+            const node = createFileNode({
+              path: meta.path,
+              projectRelativePath: meta.projectRelativePath,
+              language: meta.language,
+              contentHash: meta.contentHash,
+              workspace: meta.workspace,
+              category: meta.category,
+              description: meta.description,
+              ...(content !== undefined ? { content } : {}),
+              namespace: meta.namespace,
+              namespaceSeparator: meta.namespaceSeparator,
+            })
+            fileBatch.push(node)
+            fileBatchBytes += content?.length ?? 0
+            if (fileBatchBytes >= CONTENT_PERSIST_BATCH_BYTES) {
+              await writeSession.writeFiles(fileBatch)
+              fileBatch = []
+              fileBatchBytes = 0
+            }
+          }
+          if (fileBatch.length > 0) {
+            await writeSession.writeFiles(fileBatch)
+          }
+
+          // Stream document content from disk in bounded mini-batches
+          let docBatch: DocumentNode[] = []
+          let docBatchBytes = 0
+          for (const meta of staged.documents) {
+            const absPath = absolutePaths.get(meta.path)
+            let content = ''
+            if (absPath !== undefined) {
+              try {
+                content = decodeTextualContent(readFileSync(absPath)) ?? ''
+              } catch (err) {
+                diagnostics.push({
+                  filePath: meta.path,
+                  message: `Could not re-read document content during bulk persistence: ${String(err)}`,
+                })
+              }
+            }
+            docBatch.push(
+              createDocumentNode({
+                path: meta.path,
+                projectRelativePath: meta.projectRelativePath,
+                contentHash: meta.contentHash,
+                content,
+                workspace: meta.workspace,
+              }),
+            )
+            docBatchBytes += content.length
+            if (docBatchBytes >= CONTENT_PERSIST_BATCH_BYTES) {
+              await writeSession.writeDocuments(docBatch)
+              docBatch = []
+              docBatchBytes = 0
+            }
+          }
+          if (docBatch.length > 0) {
+            await writeSession.writeDocuments(docBatch)
+          }
+
           const enrichedSymbols = staged.symbols.map((sym) => {
             const principal = resolvedPrincipalBySymbolId.get(sym.id)
             if (principal === undefined) return sym
@@ -2392,20 +2622,69 @@ export class IndexCodeGraph {
           })
           await writeSession.writeSymbols(enrichedSymbols)
         }
-        await writeSession.writeSpecs(allSpecs)
+        const stagedSpecCount = allSpecs.length
+        // Stream specs in bounded mini-batches
+        let specBatch: SpecNode[] = []
+        let specBatchBytes = 0
+        for (const spec of allSpecs) {
+          specBatch.push(spec)
+          specBatchBytes += spec.content.length
+          if (
+            specBatch.length >= BULK_FACT_CHUNK_SIZE ||
+            specBatchBytes >= CONTENT_PERSIST_BATCH_BYTES
+          ) {
+            await writeSession.writeSpecs(specBatch)
+            specBatch = []
+            specBatchBytes = 0
+          }
+        }
+        if (specBatch.length > 0) {
+          await writeSession.writeSpecs(specBatch)
+        }
+        allSpecs.length = 0
+
         for (const chunkFile of pass2ChunkFiles) {
           const staged = readRelationsStageChunk(stageDir, chunkFile)
           await writeSession.writeRelations(staged.relations)
         }
         if (coverageProjectionRequired) {
-          await writeSession.writeReferenceFacts(referenceFacts)
+          // Stream referenceFacts in bounded chunks across the worker boundary
+          const maxLen = Math.max(
+            referenceFacts.logicalSymbols.length,
+            referenceFacts.declarations.length,
+            referenceFacts.publicBindings.length,
+            referenceFacts.localBindings.length,
+            referenceFacts.steps.length,
+            referenceFacts.coverage.length,
+            1,
+          )
+          for (let offset = 0; offset < maxLen; offset += BULK_FACT_CHUNK_SIZE) {
+            const end = offset + BULK_FACT_CHUNK_SIZE
+            await writeSession.writeReferenceFacts({
+              logicalSymbols: referenceFacts.logicalSymbols.slice(offset, end),
+              declarations: referenceFacts.declarations.slice(offset, end),
+              publicBindings: referenceFacts.publicBindings.slice(offset, end),
+              localBindings: referenceFacts.localBindings.slice(offset, end),
+              steps: referenceFacts.steps.slice(offset, end),
+              coverage: referenceFacts.coverage.slice(offset, end),
+            })
+          }
         }
-        if (observations.length > 0) await writeSession.writeObservations(observations)
-        await writeSession.writeRelations([
+        for (let offset = 0; offset < observations.length; offset += BULK_FACT_CHUNK_SIZE) {
+          await writeSession.writeObservations(
+            observations.slice(offset, offset + BULK_FACT_CHUNK_SIZE),
+          )
+        }
+        const finalRelations = [
           ...specDependencyRelations,
           ...coverageProjection.relations,
           ...crossFileOverrides,
-        ])
+        ]
+        for (let offset = 0; offset < finalRelations.length; offset += BULK_FACT_CHUNK_SIZE) {
+          await writeSession.writeRelations(
+            finalRelations.slice(offset, offset + BULK_FACT_CHUNK_SIZE),
+          )
+        }
         phaseMetrics.persistence.durationMs += performance.now() - persistenceStart
         phaseMetrics.persistence.count =
           stagedFileCount +
@@ -2420,7 +2699,7 @@ export class IndexCodeGraph {
         phaseMetrics.searchIndexRebuild.durationMs =
           searchRebuildStart === undefined ? 0 : commitEnd - searchRebuildStart
         phaseMetrics.searchIndexRebuild.count = rebuildSearchIndexes
-          ? stagedFileCount + allSpecs.length
+          ? stagedFileCount + stagedSpecCount
           : 0
       } catch (error) {
         await writeSession.rollback().catch(() => {})

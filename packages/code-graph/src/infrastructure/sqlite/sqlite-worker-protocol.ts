@@ -26,6 +26,10 @@ import {
 } from '../../domain/value-objects/symbol-reference.js'
 import { type IndexCoverage } from '../../domain/value-objects/index-session.js'
 import {
+  type FileSummary,
+  type DocumentSummary,
+  type SpecSummary,
+  type SymbolSummary,
   type IncomingSymbolDependency,
   type IndexWriteSessionMetadata,
   type ImpactFrontierQuery,
@@ -198,6 +202,14 @@ export interface SQLiteWorkerOperationMap {
   getAllDocuments: { payload: Record<string, never>; result: DocumentNode[] }
   /** Retrieves all spec nodes. */
   getAllSpecs: { payload: Record<string, never>; result: SpecNode[] }
+  /** Retrieves content-free metadata summaries for all files. */
+  getAllFileSummaries: { payload: Record<string, never>; result: FileSummary[] }
+  /** Retrieves content-free metadata summaries for all documents. */
+  getAllDocumentSummaries: { payload: Record<string, never>; result: DocumentSummary[] }
+  /** Retrieves content-free metadata summaries for all specs. */
+  getAllSpecSummaries: { payload: Record<string, never>; result: SpecSummary[] }
+  /** Finds resolution-only symbol projections matching the query. */
+  findSymbolSummaries: { payload: { query: SymbolQuery }; result: SymbolSummary[] }
   /** Retrieves all reference facts. */
   getAllReferenceFacts: { payload: Record<string, never>; result: ReferenceFactsWrite }
   /** Finds logical symbols by ids. */

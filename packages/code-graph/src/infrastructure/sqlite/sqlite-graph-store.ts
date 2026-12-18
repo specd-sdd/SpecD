@@ -1,5 +1,9 @@
 import {
   GraphStore,
+  type FileSummary,
+  type DocumentSummary,
+  type SpecSummary,
+  type SymbolSummary,
   type IncomingSymbolDependency,
   type IndexWriteSession,
   type IndexWriteSessionMetadata,
@@ -609,6 +613,18 @@ export class SQLiteGraphStore extends GraphStore {
   }
 
   /**
+   * Finds resolution-only symbol projections matching query criteria without loading
+   * persistence-only heavy text columns.
+   *
+   * @param query - Symbol query criteria.
+   * @returns Promise resolving to matching lightweight symbol summaries.
+   */
+  async findSymbolSummaries(query: SymbolQuery): Promise<SymbolSummary[]> {
+    if (query.filePaths !== undefined && query.filePaths.length === 0) return []
+    return this.client.sendRequest('findSymbolSummaries', { query })
+  }
+
+  /**
    * Returns aggregated graph statistics.
    *
    * @returns Promise resolving to graph statistics.
@@ -627,6 +643,15 @@ export class SQLiteGraphStore extends GraphStore {
   }
 
   /**
+   * Retrieves content-free metadata summaries for all files.
+   *
+   * @returns Promise resolving to all file summaries.
+   */
+  async getAllFileSummaries(): Promise<FileSummary[]> {
+    return this.client.sendRequest('getAllFileSummaries', {})
+  }
+
+  /**
    * Retrieves all document nodes in the graph.
    *
    * @returns Promise resolving to all document nodes.
@@ -636,12 +661,30 @@ export class SQLiteGraphStore extends GraphStore {
   }
 
   /**
+   * Retrieves content-free metadata summaries for all documents.
+   *
+   * @returns Promise resolving to all document summaries.
+   */
+  async getAllDocumentSummaries(): Promise<DocumentSummary[]> {
+    return this.client.sendRequest('getAllDocumentSummaries', {})
+  }
+
+  /**
    * Retrieves all spec nodes in the graph.
    *
    * @returns Promise resolving to all spec nodes.
    */
   async getAllSpecs(): Promise<SpecNode[]> {
     return this.client.sendRequest('getAllSpecs', {})
+  }
+
+  /**
+   * Retrieves content-free metadata summaries for all specs.
+   *
+   * @returns Promise resolving to all spec summaries.
+   */
+  async getAllSpecSummaries(): Promise<SpecSummary[]> {
+    return this.client.sendRequest('getAllSpecSummaries', {})
   }
 
   /**

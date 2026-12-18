@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   GraphStore,
+  type FileSummary,
+  type DocumentSummary,
+  type SpecSummary,
+  type SymbolSummary,
   type IncomingSymbolDependency,
   type ImpactFrontierQuery,
   type ImpactFrontierResult,
@@ -1058,6 +1062,27 @@ export class InMemoryGraphStore extends GraphStore {
     return results
   }
 
+  async findSymbolSummaries(query: SymbolQuery): Promise<SymbolSummary[]> {
+    const full = await this.findSymbols(query)
+    return full.map((sym) => ({
+      id: sym.id,
+      name: sym.name,
+      kind: sym.kind,
+      filePath: sym.filePath,
+      ...(sym.parentId !== undefined ? { parentId: sym.parentId } : {}),
+      line: sym.line,
+      column: sym.column,
+      endLine: sym.endLine,
+      endColumn: sym.endColumn,
+      ...(sym.returnPrincipalLogicalId !== undefined
+        ? { returnPrincipalLogicalId: sym.returnPrincipalLogicalId }
+        : {}),
+      ...(sym.returnPrincipalRequiresUnwrap !== undefined
+        ? { returnPrincipalRequiresUnwrap: sym.returnPrincipalRequiresUnwrap }
+        : {}),
+    }))
+  }
+
   async getStatistics(): Promise<GraphStatistics> {
     this.ensureOpen()
     const relationCounts = {} as Record<string, number>
@@ -1088,14 +1113,51 @@ export class InMemoryGraphStore extends GraphStore {
     return [...this.files.values()]
   }
 
+  async getAllFileSummaries(): Promise<FileSummary[]> {
+    this.ensureOpen()
+    return [...this.files.values()].map((file) => ({
+      path: file.path,
+      projectRelativePath: file.projectRelativePath,
+      language: file.language,
+      contentHash: file.contentHash,
+      workspace: file.workspace,
+      category: file.category,
+      ...(file.namespace !== undefined ? { namespace: file.namespace } : {}),
+      ...(file.namespaceSeparator !== undefined
+        ? { namespaceSeparator: file.namespaceSeparator }
+        : {}),
+    }))
+  }
+
   async getAllDocuments(): Promise<DocumentNode[]> {
     this.ensureOpen()
     return [...this.documents.values()]
   }
 
+  async getAllDocumentSummaries(): Promise<DocumentSummary[]> {
+    this.ensureOpen()
+    return [...this.documents.values()].map((doc) => ({
+      path: doc.path,
+      projectRelativePath: doc.projectRelativePath,
+      contentHash: doc.contentHash,
+      workspace: doc.workspace,
+    }))
+  }
+
   async getAllSpecs(): Promise<SpecNode[]> {
     this.ensureOpen()
     return [...this.specs.values()]
+  }
+
+  async getAllSpecSummaries(): Promise<SpecSummary[]> {
+    this.ensureOpen()
+    return [...this.specs.values()].map((spec) => ({
+      specId: spec.specId,
+      path: spec.path,
+      title: spec.title,
+      contentHash: spec.contentHash,
+      workspace: spec.workspace,
+    }))
   }
 
   async searchSymbols(options: SearchOptions): Promise<

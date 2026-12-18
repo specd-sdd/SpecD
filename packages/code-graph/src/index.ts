@@ -97,6 +97,12 @@ export {
   GraphWhyRequiresConfigError,
 } from './domain/errors/index.js'
 export {
+  type FileSummary,
+  type DocumentSummary,
+  type SpecSummary,
+  type SymbolSummary,
+} from './domain/ports/graph-store.js'
+export {
   IndexProjectGraph,
   type IndexProjectGraphInput,
 } from './application/use-cases/index-project-graph.js'

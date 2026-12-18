@@ -1,7 +1,6 @@
 import { parentPort } from 'node:worker_threads'
 import { SQLiteGraphDatabase } from './sqlite-graph-database.js'
 import {
-  type BulkIndexPayload,
   type OpenWorkerPayload,
   type SerializableIndexWriteSessionMetadata,
   type SerializedErrorPayload,
@@ -66,20 +65,12 @@ export function serializeError(error: unknown): SerializedErrorPayload {
 }
 
 /**
- * Worker-side accumulator for a bulk index session, staging entity chunks
- * progressively until a single atomic commit transaction.
+ * Worker-side metadata for a TEMP-table-backed bulk index session.
+ * All staged rows live in SQLite TEMP tables rather than worker JS arrays.
  */
 interface WorkerBulkSession {
-  files: FileNode[]
-  documents: DocumentNode[]
-  symbols: SymbolNode[]
-  specs: SpecNode[]
-  relations: Relation[]
-  facts?: ReferenceFactsWrite | undefined
-  observations: IndexedInputObservation[]
-  removals: string[]
-  removedDocumentPaths: string[]
-  removedSpecIds: string[]
+  hasReferenceFacts: boolean
+  hasObservations: boolean
 }
 
 const bulkSessions = new Map<string, WorkerBulkSession>()
@@ -89,20 +80,13 @@ const bulkSessions = new Map<string, WorkerBulkSession>()
  * is allowed to create a session; staging operations must target an existing one.
  *
  * @param sessionId - Unique identifier of the bulk index session.
- * @returns The freshly created empty bulk session accumulator.
+ * @returns The freshly created bulk session state.
  * @throws {BulkSessionStateError} When a session with the same id already exists.
  */
 function createBulkSession(sessionId: string): WorkerBulkSession {
   const session: WorkerBulkSession = {
-    files: [],
-    documents: [],
-    symbols: [],
-    specs: [],
-    relations: [],
-    observations: [],
-    removals: [],
-    removedDocumentPaths: [],
-    removedSpecIds: [],
+    hasReferenceFacts: false,
+    hasObservations: false,
   }
   bulkSessions.set(sessionId, session)
   return session
@@ -114,7 +98,7 @@ function createBulkSession(sessionId: string): WorkerBulkSession {
  * staging operation.
  *
  * @param sessionId - Unique identifier of the bulk index session.
- * @returns The staged bulk session accumulator for the given id.
+ * @returns The staged bulk session metadata for the given id.
  * @throws {BulkSessionStateError} When no session with the given id exists.
  */
 function requireBulkSession(sessionId: string): WorkerBulkSession {
@@ -123,28 +107,6 @@ function requireBulkSession(sessionId: string): WorkerBulkSession {
     throw new BulkSessionStateError(`Bulk index session "${sessionId}" not found or expired`)
   }
   return session
-}
-
-/**
- * Merges two reference-facts chunks into a single accumulator, concatenating
- * each of the six fact arrays so multi-chunk writes are not lost.
- *
- * @param accumulated - Facts already staged in the session.
- * @param incoming - New chunk to accumulate.
- * @returns A merged facts write containing both chunks' data.
- */
-function mergeReferenceFactChunks(
-  accumulated: ReferenceFactsWrite,
-  incoming: ReferenceFactsWrite,
-): ReferenceFactsWrite {
-  return {
-    logicalSymbols: [...accumulated.logicalSymbols, ...incoming.logicalSymbols],
-    declarations: [...accumulated.declarations, ...incoming.declarations],
-    publicBindings: [...accumulated.publicBindings, ...incoming.publicBindings],
-    localBindings: [...accumulated.localBindings, ...incoming.localBindings],
-    steps: [...accumulated.steps, ...incoming.steps],
-    coverage: [...accumulated.coverage, ...incoming.coverage],
-  }
 }
 
 /**
@@ -180,7 +142,14 @@ export async function handleMessage(
         break
       }
       case 'clear': {
-        bulkSessions.clear()
+        if (bulkSessions.size > 0) {
+          bulkSessions.clear()
+          try {
+            database.rollbackBulkStagingSession()
+          } catch {
+            // ignore if db not open
+          }
+        }
         database.clear()
         break
       }
@@ -381,6 +350,23 @@ export async function handleMessage(
         result = database.getAllSpecs()
         break
       }
+      case 'getAllFileSummaries': {
+        result = database.getAllFileSummaries()
+        break
+      }
+      case 'getAllDocumentSummaries': {
+        result = database.getAllDocumentSummaries()
+        break
+      }
+      case 'getAllSpecSummaries': {
+        result = database.getAllSpecSummaries()
+        break
+      }
+      case 'findSymbolSummaries': {
+        const p = payload as { query: SymbolQuery }
+        result = database.findSymbolSummaries(p.query)
+        break
+      }
       case 'getAllReferenceFacts': {
         result = database.getAllReferenceFacts()
         break
@@ -561,44 +547,57 @@ export async function handleMessage(
         if (bulkSessions.has(p.sessionId)) {
           throw new BulkSessionStateError(`Bulk index session "${p.sessionId}" already exists`)
         }
+        if (bulkSessions.size > 0) {
+          throw new BulkSessionStateError(
+            'Another bulk index session is already active on this SQLite worker',
+          )
+        }
+        database.beginBulkStagingSession()
         createBulkSession(p.sessionId)
         break
       }
       case 'stageBulkFiles': {
         const p = payload as { sessionId: string; files: FileNode[] }
-        requireBulkSession(p.sessionId).files.push(...p.files)
+        requireBulkSession(p.sessionId)
+        database.stageBulkFiles(p.files)
         break
       }
       case 'stageBulkDocuments': {
         const p = payload as { sessionId: string; documents: DocumentNode[] }
-        requireBulkSession(p.sessionId).documents.push(...p.documents)
+        requireBulkSession(p.sessionId)
+        database.stageBulkDocuments(p.documents)
         break
       }
       case 'stageBulkSymbols': {
         const p = payload as { sessionId: string; symbols: SymbolNode[] }
-        requireBulkSession(p.sessionId).symbols.push(...p.symbols)
+        requireBulkSession(p.sessionId)
+        database.stageBulkSymbols(p.symbols)
         break
       }
       case 'stageBulkSpecs': {
         const p = payload as { sessionId: string; specs: SpecNode[] }
-        requireBulkSession(p.sessionId).specs.push(...p.specs)
+        requireBulkSession(p.sessionId)
+        database.stageBulkSpecs(p.specs)
         break
       }
       case 'stageBulkRelations': {
         const p = payload as { sessionId: string; relations: Relation[] }
-        requireBulkSession(p.sessionId).relations.push(...p.relations)
+        requireBulkSession(p.sessionId)
+        database.stageBulkRelations(p.relations)
         break
       }
       case 'stageBulkReferenceFacts': {
         const p = payload as { sessionId: string; facts: ReferenceFactsWrite }
         const session = requireBulkSession(p.sessionId)
-        session.facts =
-          session.facts === undefined ? p.facts : mergeReferenceFactChunks(session.facts, p.facts)
+        session.hasReferenceFacts = true
+        database.stageBulkReferenceFacts(p.facts)
         break
       }
       case 'stageBulkObservations': {
         const p = payload as { sessionId: string; observations: IndexedInputObservation[] }
-        requireBulkSession(p.sessionId).observations.push(...p.observations)
+        const session = requireBulkSession(p.sessionId)
+        if (p.observations.length > 0) session.hasObservations = true
+        database.stageBulkObservations(p.observations)
         break
       }
       case 'stageBulkRemovals': {
@@ -608,10 +607,10 @@ export async function handleMessage(
           documentPaths?: string[]
           specIds?: string[]
         }
-        const session = requireBulkSession(p.sessionId)
-        if (p.filePaths?.length) session.removals.push(...p.filePaths)
-        if (p.documentPaths?.length) session.removedDocumentPaths.push(...p.documentPaths)
-        if (p.specIds?.length) session.removedSpecIds.push(...p.specIds)
+        requireBulkSession(p.sessionId)
+        if (p.filePaths?.length) database.stageBulkRemovals('file', p.filePaths)
+        if (p.documentPaths?.length) database.stageBulkRemovals('document', p.documentPaths)
+        if (p.specIds?.length) database.stageBulkRemovals('spec', p.specIds)
         break
       }
       case 'commitBulkIndex': {
@@ -620,28 +619,22 @@ export async function handleMessage(
           metadata?: SerializableIndexWriteSessionMetadata
         }
         const session = requireBulkSession(p.sessionId)
-        const bulkPayload: BulkIndexPayload = {
-          ...(p.metadata ?? {}),
-          files: session.files,
-          documents: session.documents,
-          symbols: session.symbols,
-          specs: session.specs,
-          relations: session.relations,
-          referenceFacts: session.facts,
-          observations: session.observations,
-          removedFilePaths: session.removals,
-          removedDocumentPaths: session.removedDocumentPaths,
-          removedSpecIds: session.removedSpecIds,
-        }
         try {
-          database.commitBulkIndex(bulkPayload, (stage: string) => {
-            const progressEvent: SQLiteWorkerProgressEvent = {
-              id,
-              type: 'progress',
-              stage,
-            }
-            postMessage(progressEvent)
-          })
+          database.commitBulkStagingSession(
+            {
+              ...(p.metadata ?? {}),
+              hasReferenceFacts: session.hasReferenceFacts,
+              hasObservations: session.hasObservations,
+            },
+            (stage: string) => {
+              const progressEvent: SQLiteWorkerProgressEvent = {
+                id,
+                type: 'progress',
+                stage,
+              }
+              postMessage(progressEvent)
+            },
+          )
         } finally {
           bulkSessions.delete(p.sessionId)
         }
@@ -650,7 +643,11 @@ export async function handleMessage(
       case 'rollbackBulkIndexSession': {
         const p = payload as { sessionId: string }
         requireBulkSession(p.sessionId)
-        bulkSessions.delete(p.sessionId)
+        try {
+          database.rollbackBulkStagingSession()
+        } finally {
+          bulkSessions.delete(p.sessionId)
+        }
         break
       }
       default: {

@@ -1030,9 +1030,7 @@ function goPackageFreeCallTargets(
   const relativeDir = slash === -1 ? '' : identity.relativePath.slice(0, slash)
   for (const peer of goPackageFiles(session, workspace, relativeDir)) {
     if (peer === portable) continue
-    const peerAnalysis = session.getAnalysis(peer)
-    if (peerAnalysis === undefined) continue
-    for (const symbol of peerAnalysis.symbols) addCallable(symbol)
+    for (const symbol of session.findSymbolsByFile(peer)) addCallable(symbol)
   }
   return map
 }

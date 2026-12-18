@@ -93,6 +93,12 @@ export {
 
 // Value objects
 export {
+  type FileSummary,
+  type DocumentSummary,
+  type SpecSummary,
+  type SymbolSummary,
+} from './domain/ports/graph-store.js'
+export {
   type FileNode,
   type FileCategory,
   FILE_CATEGORIES,

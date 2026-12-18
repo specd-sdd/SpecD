@@ -1,6 +1,89 @@
 import { type FileCategory, type FileNode } from '../value-objects/file-node.js'
 import { type DocumentNode } from '../value-objects/document-node.js'
 import { type SymbolNode } from '../value-objects/symbol-node.js'
+import { type SymbolKind } from '../value-objects/symbol-kind.js'
+
+/**
+ * Content-free file metadata projection returned by {@link GraphStore.getAllFileSummaries}.
+ */
+export interface FileSummary {
+  /** Workspace-prefixed canonical file path. */
+  readonly path: string
+  /** Forward-slash project-relative path. */
+  readonly projectRelativePath: string
+  /** Detected language identifier. */
+  readonly language: string
+  /** Content hash of the indexed file. */
+  readonly contentHash: string
+  /** Owning workspace name. */
+  readonly workspace: string
+  /** Classification category (`source`, `test`, or `ignored`). */
+  readonly category: FileCategory
+  /** Optional enclosing namespace persisted for cross-file hydration. */
+  readonly namespace?: string | undefined
+  /** Optional separator joining namespace and symbol name. */
+  readonly namespaceSeparator?: string | undefined
+}
+
+/**
+ * Content-free document metadata projection returned by {@link GraphStore.getAllDocumentSummaries}.
+ */
+export interface DocumentSummary {
+  /** Workspace-prefixed canonical document path. */
+  readonly path: string
+  /** Forward-slash project-relative path. */
+  readonly projectRelativePath: string
+  /** Content hash of the indexed document. */
+  readonly contentHash: string
+  /** Owning workspace name. */
+  readonly workspace: string
+}
+
+/**
+ * Content-free spec metadata projection returned by {@link GraphStore.getAllSpecSummaries}.
+ */
+export interface SpecSummary {
+  /** Canonical workspace-prefixed spec identifier. */
+  readonly specId: string
+  /** Workspace-relative spec path. */
+  readonly path: string
+  /** Normalized spec title. */
+  readonly title: string
+  /** Metadata fingerprint / content hash of the indexed spec. */
+  readonly contentHash: string
+  /** Owning workspace name. */
+  readonly workspace: string
+}
+
+/**
+ * Resolution-only symbol projection returned by {@link GraphStore.findSymbolSummaries}.
+ * Omits persistence-only heavy text fields (`comment`, `declarationText`, `returnTypeText`,
+ * `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `selectionRange`, `projectRelativePath`).
+ */
+export interface SymbolSummary {
+  /** Unique physical symbol identifier. */
+  readonly id: string
+  /** Declared symbol name. */
+  readonly name: string
+  /** Language-neutral symbol kind. */
+  readonly kind: SymbolKind
+  /** Owning workspace-prefixed canonical file path. */
+  readonly filePath: string
+  /** Optional enclosing parent symbol identifier. */
+  readonly parentId?: string | undefined
+  /** 1-based start line. */
+  readonly line: number
+  /** 0-based start column. */
+  readonly column: number
+  /** 1-based end line. */
+  readonly endLine: number
+  /** 0-based end column. */
+  readonly endColumn: number
+  /** Optional resolved logical return principal identifier. */
+  readonly returnPrincipalLogicalId?: string | undefined
+  /** Whether the resolved return principal requires promise/wrapper unwrapping. */
+  readonly returnPrincipalRequiresUnwrap?: boolean | undefined
+}
 
 /**
  * Incoming symbol-dependency row returned by {@link GraphStore.getIncomingSymbolDependencies}.
@@ -794,6 +877,14 @@ export abstract class GraphStore {
   abstract findSymbols(query: SymbolQuery): Promise<SymbolNode[]>
 
   /**
+   * Finds resolution-only symbol projections matching the given query criteria,
+   * omitting persistence-only heavy text fields and preserving `findSymbols` ordering.
+   * @param query - The symbol query with optional name, kind, and filePath filters.
+   * @returns An array of matching lightweight symbol summaries.
+   */
+  abstract findSymbolSummaries(query: SymbolQuery): Promise<SymbolSummary[]>
+
+  /**
    * Returns aggregate statistics about the graph contents.
    * @returns The graph statistics.
    */
@@ -806,16 +897,34 @@ export abstract class GraphStore {
   abstract getAllFiles(): Promise<FileNode[]>
 
   /**
+   * Returns content-free metadata summaries for all persisted files.
+   * @returns An array of lightweight file summaries without raw content or descriptions.
+   */
+  abstract getAllFileSummaries(): Promise<FileSummary[]>
+
+  /**
    * Returns all document nodes in the store.
    * @returns An array of all document nodes.
    */
   abstract getAllDocuments(): Promise<DocumentNode[]>
 
   /**
+   * Returns content-free metadata summaries for all persisted documents.
+   * @returns An array of lightweight document summaries without raw content.
+   */
+  abstract getAllDocumentSummaries(): Promise<DocumentSummary[]>
+
+  /**
    * Returns all spec nodes in the store.
    * @returns An array of all spec nodes.
    */
   abstract getAllSpecs(): Promise<SpecNode[]>
+
+  /**
+   * Returns content-free metadata summaries for all persisted specs.
+   * @returns An array of lightweight spec summaries without full markdown content or descriptions.
+   */
+  abstract getAllSpecSummaries(): Promise<SpecSummary[]>
 
   /**
    * Full-text search across symbols (name and comment).
@@ -1064,8 +1173,8 @@ class CompatibilityIndexWriteSession implements IndexWriteSession {
     this.assertActive()
     this.finished = true
     if (this.metadata.replaceCodeGraph === true) {
-      for (const file of await this.store.getAllFiles()) this.removedFiles.add(file.path)
-      for (const document of await this.store.getAllDocuments()) {
+      for (const file of await this.store.getAllFileSummaries()) this.removedFiles.add(file.path)
+      for (const document of await this.store.getAllDocumentSummaries()) {
         this.removedDocuments.add(document.path)
       }
     }

@@ -46,7 +46,8 @@
         "SQLiteGraphDatabase.findIndexCoverage",
         "SQLiteGraphDatabase.readFreshnessLatches",
         "relationEndpointsExist",
-        "queryImpactFrontierDirection"
+        "queryImpactFrontierDirection",
+        "BulkStagingCommitOptions"
       ]
     },
     {

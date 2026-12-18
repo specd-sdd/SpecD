@@ -466,6 +466,22 @@
 - **THEN** derivation uses project and workspace configuration only
 - **AND** `getFilesByPaths`, `getDocumentsByPaths`, `getSpecsByIds`, or `getSymbolsByIds` is not invoked for path derivation
 
+### Requirement: Metadata-only and lightweight summary queries
+
+#### Scenario: Summary reads omit full content and preserve metadata
+
+- **GIVEN** a `GraphStore` containing persisted files with `content` and `description`, documents with `content`, and specs with `content`
+- **WHEN** `getAllFileSummaries()`, `getAllDocumentSummaries()`, and `getAllSpecSummaries()` are called
+- **THEN** each returned summary includes the required metadata fields (`path`/`specId`, `contentHash`, `workspace`, and file `language`/`category`/`namespace`/`namespaceSeparator`)
+- **AND** no summary object includes raw `content` text
+
+#### Scenario: Symbol summary queries preserve filtering and ordering without persistence-only text
+
+- **GIVEN** persisted symbols with populated `comment`, `declarationText`, `returnTypeText`, `throwsText`, and `selectionRange`
+- **WHEN** `findSymbolSummaries({ filePaths })` or `findSymbolSummaries({ filePath })` is called
+- **THEN** the returned projections match the same filter set and deterministic ordering (`line`, `column`, `id`) as `findSymbols`
+- **AND** each projection includes resolution fields (`id`, `name`, `kind`, `filePath`, `parentId`, line/column bounds, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) while omitting persistence-only text fields
+
 ### Requirement: Graph statistics
 
 #### Scenario: Statistics include all expected fields
@@ -699,6 +715,12 @@
 - **WHEN** endpoint validation, hierarchy lookup, or persistence fails during a bulk session
 - **THEN** no partial generation becomes readable
 - **AND** validation and lookup are not issued as one Store call per relation
+
+#### Scenario: Multi-chunk reference facts and observations merge atomically
+
+- **GIVEN** reference facts, observations, and specs are written across multiple bounded chunk calls in one bulk session
+- **WHEN** the session commits
+- **THEN** all chunks are persisted atomically as one complete generation equivalent to a single-chunk write
 
 ### Requirement: Symbol contract and file description persistence
 

@@ -1,0 +1,50 @@
+- op: added
+  description: 'Add verification scenarios for metadata-only and lightweight summary queries'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Exact batch node retrieval$'
+  content: |
+    ### Requirement: Metadata-only and lightweight summary queries
+
+    #### Scenario: Summary reads omit full content and preserve metadata
+
+    - **GIVEN** a `GraphStore` containing persisted files with `content` and `description`, documents with `content`, and specs with `content`
+    - **WHEN** `getAllFileSummaries()`, `getAllDocumentSummaries()`, and `getAllSpecSummaries()` are called
+    - **THEN** each returned summary includes the required metadata fields (`path`/`specId`, `contentHash`, `workspace`, and file `language`/`category`/`namespace`/`namespaceSeparator`)
+    - **AND** no summary object includes raw `content` text
+
+    #### Scenario: Symbol summary queries preserve filtering and ordering without persistence-only text
+
+    - **GIVEN** persisted symbols with populated `comment`, `declarationText`, `returnTypeText`, `throwsText`, and `selectionRange`
+    - **WHEN** `findSymbolSummaries({ filePaths })` or `findSymbolSummaries({ filePath })` is called
+    - **THEN** the returned projections match the same filter set and deterministic ordering (`line`, `column`, `id`) as `findSymbols`
+    - **AND** each projection includes resolution fields (`id`, `name`, `kind`, `filePath`, `parentId`, line/column bounds, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) while omitting persistence-only text fields
+
+- op: modified
+  description: 'Add bounded-memory chunk staging verification to Single-session bulk indexing'
+  selector:
+    type: section
+    matches: '^Requirement: Single-session bulk indexing$'
+  content: |
+    #### Scenario: Bulk indexing commits one complete generation
+
+    - **GIVEN** files, documents, specs, symbols, semantic facts, observations, and relations span multiple bounded chunks
+    - **WHEN** a bulk indexing session succeeds
+    - **THEN** it begins once, commits once, and rebuilds semantic and source-content search indexes once
+    - **AND** equivalent relations are deduplicated across chunks
+
+    #### Scenario: Bulk failure is not partially visible
+
+    - **WHEN** endpoint validation, hierarchy lookup, or persistence fails during a bulk session
+    - **THEN** no partial generation becomes readable
+    - **AND** validation and lookup are not issued as one Store call per relation
+
+    #### Scenario: Multi-chunk reference facts and observations merge atomically
+
+    - **GIVEN** reference facts, observations, and specs are written across multiple bounded chunk calls in one bulk session
+    - **WHEN** the session commits
+    - **THEN** all chunks are persisted atomically as one complete generation equivalent to a single-chunk write
