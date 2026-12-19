@@ -3,6 +3,7 @@ import { SearchCodeGraph } from '../../../src/application/use-cases/search-code-
 import { createFileNode } from '../../../src/domain/value-objects/file-node.js'
 import { createSymbolNode } from '../../../src/domain/value-objects/symbol-node.js'
 import {
+  assignQualifiedNames,
   createLogicalSymbol,
   createPublicBinding,
   SymbolSpace,
@@ -738,7 +739,7 @@ describe('SearchCodeGraph', () => {
     })
     await store.upsertFile(fileNode('core:src/change.ts', 'core'), [change], [])
     await store.replaceReferenceFacts({
-      logicalSymbols: [owner, member],
+      logicalSymbols: assignQualifiedNames([owner, member]),
       declarations: [
         declaration(owner.id, 'core:src/edit.ts', 'EditChange', SymbolKind.Class),
         declaration(member.id, 'core:src/edit.ts', 'execute', SymbolKind.Method),
@@ -822,7 +823,7 @@ describe('SearchCodeGraph', () => {
       memberSemantics: { kind: 'method', dispatch: 'instance' },
     })
     await store.replaceReferenceFacts({
-      logicalSymbols: [firstOwner, secondOwner, first, second],
+      logicalSymbols: assignQualifiedNames([firstOwner, secondOwner, first, second]),
       declarations: [firstOwner, secondOwner, first, second].map((symbol, index) =>
         declaration(symbol.id, 'core:src/owners.ts', symbol.name, SymbolKind.Method, index + 1),
       ),
@@ -870,7 +871,7 @@ describe('SearchCodeGraph', () => {
     })
     await store.upsertFile(fileNode('app:src/other.php', 'app'), [other], [])
     await store.replaceReferenceFacts({
-      logicalSymbols: [owner, member],
+      logicalSymbols: assignQualifiedNames([owner, member]),
       declarations: [
         declaration(owner.id, 'app:src/ArchiveChange.php', 'ArchiveChange', SymbolKind.Class),
         declaration(member.id, 'app:src/ArchiveChange.php', 'execute', SymbolKind.Method),

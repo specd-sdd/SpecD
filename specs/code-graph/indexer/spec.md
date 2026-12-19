@@ -53,13 +53,19 @@ Spec indexing SHALL read implementation links through the canonical `SpecReposit
 
 A file-only implementation link SHALL produce `COVERS_FILE` when its canonical workspace-prefixed file target exists in that generation. A symbol-qualified implementation link SHALL produce `COVERS_SYMBOL` only when the shared symbol resolver returns exactly one logical symbol for that link anchored to the linked file. The relation target MUST be that logical symbol identity rather than a declaration-occurrence ID.
 
-The anchored file's declarations and its public bindings SHALL both be visible to that resolution. A name that the file re-exports MUST match the public binding on that file. Qualified-member parsing MUST NOT move a link to a different file. Coverage projection MUST run after the adapter's re-export bindings for that generation are stored. Exact `SymbolNode.name` equality MUST NOT be the identity proof.
+The anchored file's declarations and its public bindings SHALL both be visible to that resolution. A name that the file re-exports MUST match the public binding on that file. Qualified-member parsing MUST NOT move a link to a different file. Coverage projection MUST run after re-export bindings and all other reference facts for that generation have been normalized for persistence. Exact `SymbolNode.name` equality MUST NOT be the identity proof.
 
 Coverage projection SHALL have access to the current or persisted semantic state required for resolution even when no code file was analyzed in the current run. A persisted implementation-only change MUST therefore be able to add, remove, or replace coverage during an otherwise incremental run.
 
 When a code file or its declarations change, coverage for affected specs SHALL be reprojected from canonical persisted implementation state against the refreshed logical-symbol generation. The indexer MUST NOT preserve an obsolete physical-symbol relation as a substitute for reprojection.
 
 An unresolved or ambiguous symbol-qualified link MUST NOT create a guessed `COVERS_SYMBOL` relation and MUST NOT be silently converted into `COVERS_FILE`. The index result SHALL expose a stable per-link diagnostic identifying the spec, linked file, symbol name, and unresolved or ambiguous reason while allowing unrelated inputs to complete.
+
+Coverage resolution for newly derived code generations SHALL consume the same normalized logical symbols, declaration mappings, public/local bindings, provenance and actual indexed coverage facts that the write session will persist. Local import targets SHALL be enriched and dangling/invalid reference facts normalized before resolution. File membership SHALL reflect final indexed file nodes. The session reader SHALL use compact physical evidence for unresolved diagnostic classification, without retaining complete physical nodes solely for coverage.
+
+The indexer SHALL deduplicate anchored symbol requests and resolve bounded batches through the shared semantic resolver. A duplicate request SHALL retain the association with each original implementation link, preserving per-link diagnostics and distinct spec edges. Missing file targets SHALL be classified without symbol queries. Physical declaration evidence SHALL be queried only as required for failure classification.
+
+Coverage replacements SHALL be scoped by reprojected spec IDs, including zero-edge replacements. Deleted specs SHALL lose their coverage. Coverage for an unaffected spec and unrelated dependency relations SHALL survive. If a changed semantic generation may affect previously indexed specs outside selected workspaces, the indexer SHALL reproject their authoritative implementation links through configured repositories, including previously unresolved links. It MUST NOT update unselected spec nodes or their artifact observations solely for derived coverage. If an affected spec's authoritative implementation state is unavailable and unaffectedness cannot be proven, the run MUST report an actionable failure before committing a semantically inconsistent generation. Full and partial runs evaluated against the same effective semantic generation and authoritative implementation links SHALL produce equivalent coverage and diagnostics. Partial indexing retains the source analysis of unselected files unless the existing indexing plan explicitly schedules them for reanalysis.
 
 ### Requirement: Discovery fingerprint uses effective config
 
@@ -307,6 +313,7 @@ Implementations MAY spill intermediate indexing artifacts to disk instead of ret
 - 7-50%: Pass 1 — file analysis and symbol registration (updates per file)
 - 50-80%: Pass 2 — import resolution and relation building from stored facts (updates per file)
 - 80-83%: Spec discovery
+- 83%: Resolving spec coverage (updates per completed unique request batch)
 - 83-95%: Bulk loading (updates per table and relation batch)
 - 100%: Done
 
@@ -435,7 +442,7 @@ The indexer SHALL persist a coverage outcome for every discovered or considered 
 
 Every persisted source file SHALL retain the indexed textual content used for analysis. Every emitted symbol SHALL carry its parser-derived complete construct range and declared-name selection range through chunking, semantic reconstruction, backend persistence, and structured query results without recomputing ranges from neighboring symbols.
 
-Relation construction SHALL build reusable declaration, logical-symbol, import, and public-binding lookup indexes once per indexing session. Resolving an individual call, dependency, import, or re-export MUST NOT scan the complete logical declaration or symbol collection. Persistence SHALL retain bounded chunk and batch writes so the work of building relations grows with the processed relation facts rather than multiplying them by the full graph size. Adapter-emitted reference facts SHALL be stored before spec-coverage projection.
+Relation construction SHALL build reusable declaration, logical-symbol, import, and public-binding lookup indexes once per indexing session. Resolving an individual call, dependency, import, or re-export MUST NOT scan the complete logical declaration or symbol collection. Persistence SHALL retain bounded chunk and batch writes so the work of building relations grows with the processed relation facts rather than multiplying them by the full graph size. Adapter-emitted reference facts SHALL be normalized into the effective generation before spec-coverage projection and persisted atomically with its coverage relations. Retained reference facts and per-file coverage outside the selected workspace scope SHALL remain present in a complete replacement snapshot.
 
 ### Requirement: Classification-aware logical identity construction
 
@@ -447,7 +454,9 @@ Logical declaration groups SHALL be assembled from explicit language-provided gr
 
 When package derivation fingerprint or backend schema is incompatible, project indexing SHALL perform a visible destructive full rebuild through provider-owned recreation, rotate storage generation, and report the rebuild reason. Ordinary read paths MUST NOT perform this repair or serve a silently empty graph.
 
-Recreation applies when the run replaces the whole graph, that is, when every stored workspace is indexed. A run that indexes only some stored workspaces SHALL clear and regenerate only those workspaces and MUST NOT recreate storage or alter the others. A caller that supplies an already-open provider cannot have it recreated; indexing then performs an in-place logical rebuild that clears the derived graph and reports the same reason.
+Recreation applies when the run replaces the whole graph, that is, when every stored workspace is indexed. A run that indexes only some stored workspaces SHALL clear and regenerate only those workspaces and MUST NOT recreate storage or alter unselected workspaces' source/spec nodes and freshness observations solely because of the mismatch. Derived semantic facts and coverage MAY be refreshed where required to preserve cross-workspace correctness. A caller that supplies an already-open provider cannot have it recreated; indexing then performs an in-place logical rebuild that clears the derived graph and reports the same reason.
+
+The derivation fingerprint SHALL include the coverage normalization semantics so a generation produced by earlier resolution semantics is reconsidered through the existing mismatch policy before it can enter the committed-reader fast path. Whole-graph, selected-workspace and root fingerprint construction SHALL consistently incorporate the semantics marker.
 
 ### Requirement: Indexed-input observation capture
 
@@ -505,6 +514,18 @@ The indexer SHALL orchestrate symbol contract persistence and return-driven typi
 - **Pass 2 (ordered cross-file resolution)**: before chunked relation building begins, run a cross-file pass that resolves all adapter-emitted principal return-type references to `returnPrincipalLogicalId` (and persists them onto the declarations), then during relation resolution resolve call-initialized bindings and call chains (bounded at depth 3 per routine) before resolving member calls on typed receivers and `throw factory()` calls. All `RETURNS` and `THROWS` relations SHALL flow through the shared resolution pipeline.
 - **Incremental equivalence**: `collectAffectedFileClosure` SHALL include `RETURNS` and `THROWS` via `SYMBOL_DEPENDENCY_RELATION_TYPES` and SHALL map persisted inference `resolution_steps` (including rejections) back to caller files (via `local_binding` `fromId` or symbol-to-file owner lookup). Adding, removing, or modifying a callee's return contract or moving a returned/thrown type SHALL produce the exact same persisted graph state on incremental indexing as on a clean full rebuild.
 
+### Requirement: Committed semantic reader for spec-only indexing
+
+When the indexing plan proves that the committed code generation is compatible, established and unchanged by the run, the indexer SHALL resolve spec implementation coverage directly against that generation. Force, derivation rebuild, pending file or coverage-inventory changes and semantic reanalysis SHALL disqualify this path. An empty index or the absence of a semantic-refresh flag alone MUST NOT be treated as proof of reuse. Independent spec freshness changes MUST NOT force code hydration when the code generation is proven valid.
+
+The direct path SHALL use lightweight file membership and bounded semantic/physical evidence lookup, MUST NOT hydrate the complete persisted reference facts or retained symbols solely for coverage, and MUST NOT write a replacement reference-fact snapshot. Coverage-only writes SHALL be committed against the same logical generation under writer exclusion or an equivalent generation guard. A true unchanged run SHALL perform no coverage projection or replacement.
+
+### Requirement: Spec coverage resolution metrics
+
+The index result SHALL include `phaseMetrics.specCoverageResolution` with `durationMs`, `count`, `totalReferences` and `uniqueReferences`. Duration SHALL include reader preparation, query construction, resolution, classification and edge construction. Total references SHALL count symbol-qualified implementation occurrences considered, including absent-file references. Unique references and count SHALL count distinct eligible semantic requests submitted. File-only links are excluded. Skipped projection SHALL record zero counts and duration. An executed projection with no eligible symbol requests SHALL emit completed 0/0 progress and record its actual duration. Debug logging SHALL expose these metrics without writing progress into structured stdout.
+
+The progress phase SHALL begin before heavy coverage work, report completed unique requests against the total eligible requests as bounded batches complete and preserve monotonic progression into bulk loading.
+
 ## Constraints
 
 - The `GraphStore` must be opened before calling the use case — the indexer does not manage store lifecycle
@@ -557,3 +578,4 @@ await store.close()
 - [`core:list-workspaces`](../../core/list-workspaces/spec.md) — orchestrated workspace and repository source for indexing
 - [`code-graph:document-model`](../document-model/spec.md) — document-node identity and textual fallback semantics
 - [`core:get-spec-metadata`](../../core/get-spec-metadata/spec.md) — self-healing metadata materialization and semantic fingerprint for incremental spec indexing
+- [`code-graph:resolve-symbol-reference`](../resolve-symbol-reference/spec.md) — shared semantic resolution contract for implementation coverage.

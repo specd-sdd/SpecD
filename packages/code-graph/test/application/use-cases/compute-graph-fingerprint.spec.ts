@@ -12,8 +12,10 @@ import {
   computeWorkspaceFingerprint,
   computeRootFingerprint,
   PATH_SEMANTICS_MARKER,
+  COVERAGE_RESOLUTION_SEMANTICS_MARKER,
 } from '../../../src/application/use-cases/_shared/compute-graph-fingerprint.js'
 import { type ProjectWorkspace } from '@specd/core'
+import { resolveEffectiveGraphConfig } from '../../../src/application/use-cases/_shared/resolve-effective-graph-config.js'
 import { type ProjectGraphConfig } from '../../../src/domain/value-objects/index-options.js'
 import { type ResolutionManifestSource } from '../../../src/application/ports/resolution-manifest-source.js'
 import { CODE_GRAPH_VERSION } from '../../../src/index.js'
@@ -696,6 +698,64 @@ describe('Fingerprint path semantics', () => {
     expect(
       sourceText.match(/pathSemantics: PATH_SEMANTICS_MARKER/g)?.length,
     ).toBeGreaterThanOrEqual(3)
+  })
+
+  it('detects a legacy fingerprint whose only semantic difference is the coverage marker', () => {
+    const projectRoot = resolve('repo')
+    const workspace = fpWorkspace(join(projectRoot, 'app'))
+    const graphConfig: ProjectGraphConfig = {}
+    const effective = resolveEffectiveGraphConfig(projectRoot, [workspace], graphConfig)
+    const ws = effective.workspaces.get(workspace.name)!
+    const normalized = {
+      name: workspace.name,
+      codeRoot: 'app',
+      allowedPaths: ws.allowedPaths ? [...ws.allowedPaths] : [],
+      globalExcludePaths: [...ws.globalExcludePaths],
+      workspaceExcludePaths: [...ws.workspaceExcludePaths],
+      testPaths: { project: [...ws.projectTestPaths], workspace: [...ws.workspaceTestPaths] },
+      ignorePaths: { project: [...ws.projectIgnorePaths], workspace: [...ws.workspaceIgnorePaths] },
+      respectGitignore: ws.respectGitignore,
+      maxFileBytes: ws.maxFileBytes ?? effective.rootMaxFileBytes,
+      largeFilePaths: {
+        project: [...ws.projectLargeFilePaths],
+        workspace: [...ws.workspaceLargeFilePaths],
+      },
+      package: ws.package ?? null,
+      resolutionInputs: [],
+    }
+    const hash = (payload: unknown) =>
+      createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+    const prior = {
+      v: '1.0.0',
+      g: { pathSemantics: PATH_SEMANTICS_MARKER },
+      w: [normalized],
+    }
+    const currentPayload = {
+      ...prior,
+      g: { ...prior.g, coverageResolutionSemantics: COVERAGE_RESOLUTION_SEMANTICS_MARKER },
+    }
+    const current = computeWorkspaceFingerprint(
+      '1.0.0',
+      projectRoot,
+      workspace,
+      [workspace],
+      graphConfig,
+    )
+    expect(current).toBe(hash(currentPayload))
+    expect(current).not.toBe(hash(prior))
+    const root = computeRootFingerprint('1.0.0', projectRoot, [workspace], graphConfig)
+    expect(
+      detectFingerprintMismatch(
+        new Map([
+          [workspace.name, hash(prior)],
+          ['root', root],
+        ]),
+        '1.0.0',
+        projectRoot,
+        [workspace],
+        graphConfig,
+      ),
+    ).toBe(true)
   })
 
   it('Given a stored fingerprint computed without the marker, then a mismatch is detected', () => {

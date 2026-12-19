@@ -412,6 +412,16 @@ Indexed-input observations, freshness latches, VCS evidence, and compact unchang
 - **`symbol_fts` virtual table**: extend `symbol_fts` to `(id UNINDEXED, search_text, declaration_text, comment, return_type_supplement, throws_supplement, tokenize = 'porter')`, populated in `rebuildFtsIndexesInTransaction` and queried with weighted `bm25(symbol_fts, ...)` where `search_text` weight > `declaration_text` weight > `comment` weight = `return_type_supplement` weight = `throws_supplement` weight.
 - **Recovery**: opening a schema v16 (or older) database SHALL trigger the existing `GRAPH_STORAGE_RECOVERY_REQUIRED` incompatible-schema recovery and reindex path.
 
+### Requirement: SQLite scoped coverage staging
+
+The SQLite worker-backed bulk indexing session SHALL stage coverage replacement source scopes separately from reference-fact and spec-node removals, using bounded TEMP staging tied to the existing session ID. On a scoped replacement commit, the same SQLite transaction SHALL replace old coverage of the staged source IDs, insert the deduplicated staged coverage after final-generation endpoint validation, and prune retained coverage with deleted source or target endpoints. Coverage outside the scope whose validity is preserved SHALL remain queryable. Coverage-only indexing SHALL preserve existing reference facts and unrelated relations. Empty staged coverage for a scoped source SHALL remove its old coverage; an empty scope SHALL not implicitly clear all coverage.
+
+Rollback, invalid session, worker failure before commit and storage error SHALL retain the prior committed generation, including previous coverage. The legacy whole-reference-fact replacement operation SHALL preserve its existing documented behavior for callers not opting into scoped replacement.
+
+### Requirement: SQLite semantic reader conformance
+
+The SQLite semantic-reference queries SHALL expose the same normalized fields, matching behavior and deterministic tuple ordering as the shared `SymbolReferenceReader` contract. They SHALL preserve existing first-requested-ID ordering where required and cannot substitute locale-dependent comparison or native byte collation for the canonical returned-row comparison. Complete exact physical-symbol queries SHALL remain supported. No permanent schema change is required for scoped replacement of existing relation rows.
+
 ## Constraints
 
 - `SQLiteGraphStore` is an infrastructure adapter, not part of the abstract

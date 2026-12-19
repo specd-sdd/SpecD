@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SessionReferenceStore } from '../../../src/application/services/session-reference-store.js'
-import { InMemoryIndexSession } from '../../../src/application/use-cases/in-memory-index-session.js'
+import {
+  assertReferenceReaderConformance,
+  referenceReaderFixture,
+} from '../../domain/ports/symbol-reference-reader.contract.js'
 import { SQLiteGraphStore } from '../../../src/infrastructure/sqlite/sqlite-graph-store.js'
 import {
   SymbolSpace,
@@ -23,6 +26,12 @@ describe('SessionReferenceStore', () => {
   afterEach(async () => {
     await sqliteStore.close()
     if (tempDir !== '') rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('matches committed lookup and resolution across all semantic queries', async () => {
+    const facts = referenceReaderFixture()
+    await sqliteStore.replaceReferenceFacts(facts)
+    await assertReferenceReaderConformance(new SessionReferenceStore(facts), sqliteStore)
   })
 
   it('Given a symbol lacking stored qualifiedName, session and SQLite lookup reject derived spelling and match stored spelling equally', async () => {
@@ -48,26 +57,18 @@ describe('SessionReferenceStore', () => {
       // qualifiedName intentionally undefined
     }
 
-    const session = new InMemoryIndexSession()
-    session.hydrateReferenceFacts({
+    const facts = {
       logicalSymbols: [parentSymbol, memberSymbolWithoutQualifiedName],
       declarations: [],
       publicBindings: [],
       localBindings: [],
       steps: [],
       coverage: [],
-    })
+    }
 
-    await sqliteStore.replaceReferenceFacts({
-      logicalSymbols: [parentSymbol, memberSymbolWithoutQualifiedName],
-      declarations: [],
-      publicBindings: [],
-      localBindings: [],
-      steps: [],
-      coverage: [],
-    })
+    await sqliteStore.replaceReferenceFacts(facts)
 
-    const sessionStore = new SessionReferenceStore(session)
+    const sessionStore = new SessionReferenceStore(facts)
 
     // 1. Explicitly stored spelling matches on both
     const storedQuery = ['App.Services.UserService']

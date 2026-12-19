@@ -3,8 +3,15 @@ import {
   type LogicalDeclaration,
   type LogicalSymbolLookup,
   type PublicBindingLookup,
-  type GraphStore,
-} from '../../domain/ports/graph-store.js'
+  type ExactPhysicalSymbolReader,
+  type SymbolReferenceReader,
+} from '../../domain/ports/symbol-reference-reader.js'
+import { ExactPhysicalReaderRequiredError } from '../../domain/errors/exact-physical-reader-required-error.js'
+import {
+  compareCodeUnits,
+  compareLogicalSymbols,
+  compareResolutionSteps,
+} from '../../domain/services/reference-fact-order.js'
 import { splitWorkspaceIdentity } from '../../domain/services/split-workspace-identity.js'
 import { isExactLaneQuery, qualifiedLookupText } from '../../domain/services/exact-lane-query.js'
 import { type AdapterRegistryPort } from '../../domain/ports/adapter-registry-port.js'
@@ -35,6 +42,15 @@ import {
 
 const MAX_PATH_DEPTH = 32
 
+/** Semantic requests never require exact physical nodes. */
+export type SemanticSymbolReferenceInput = Omit<
+  ResolveSymbolReferenceInput,
+  'declarationSymbolId' | 'position'
+> & {
+  readonly declarationSymbolId?: never
+  readonly position?: never
+}
+
 /** Resolves structured symbol references using backend-neutral indexed facts. */
 export class ResolveSymbolReference {
   /**
@@ -43,14 +59,16 @@ export class ResolveSymbolReference {
    * @param getHealth - Returns one current graph-health snapshot per batch.
    * @param assessResources - Optionally proves freshness for exact addressed resources.
    * @param registry - Shared adapter registry used to parse anchored member text.
+   * @param requireGenerationCoverage - Coverage is authoritative for the effective indexed generation even without an external freshness assessor.
    */
   constructor(
-    private readonly store: GraphStore,
+    private readonly store: SymbolReferenceReader,
     private readonly getHealth: () => Promise<ResolutionHealth>,
     private readonly assessResources?: (
       resources: readonly IndexedResourceKey[],
     ) => Promise<readonly IndexedResourceFreshnessResult[]>,
     private readonly registry?: AdapterRegistryPort,
+    private readonly requireGenerationCoverage = false,
   ) {}
 
   /**
@@ -61,6 +79,17 @@ export class ResolveSymbolReference {
   async execute(input: ResolveSymbolReferenceInput): Promise<SymbolResolutionResult> {
     const [result] = await this.executeBatch([input])
     return result!
+  }
+
+  /**
+   * Resolves semantic requests against an indexed semantic generation.
+   * @param inputs - Requests without a physical declaration selector.
+   * @returns Ordered resolution outcomes.
+   */
+  executeSemanticBatch(
+    inputs: readonly SemanticSymbolReferenceInput[],
+  ): Promise<readonly SymbolResolutionResult[]> {
+    return this.executeBatch(inputs)
   }
 
   /**
@@ -92,6 +121,11 @@ export class ResolveSymbolReference {
       }
     })
 
+    const physicalReader = isExactPhysicalReader(this.store) ? this.store : undefined
+    if (exactInputs.length > 0 && physicalReader === undefined) {
+      throw new ExactPhysicalReaderRequiredError()
+    }
+
     const exactDeclarationSymbolIds = [
       ...new Set(
         exactInputs
@@ -117,10 +151,25 @@ export class ResolveSymbolReference {
         }),
       ),
     ]
-    const publicLookups = requests
-      .filter((input) => input.publicSurface !== undefined)
-      .map(toPublicLookup)
-    const localLookups = requests.filter((input) => input.filePath !== undefined).map(toLocalLookup)
+    const publicLookups = [
+      ...new Map(
+        requests
+          .filter((input) => input.publicSurface !== undefined)
+          .map(toPublicLookup)
+          .map((lookup) => [lookupKey(lookup.surface, lookup.exportedName, lookup.space), lookup]),
+      ).values(),
+    ]
+    const localLookups = [
+      ...new Map(
+        requests
+          .filter((input) => input.filePath !== undefined)
+          .map(toLocalLookup)
+          .map((lookup) => [
+            lookupKey(lookup.filePath, lookup.localName, lookup.scopeId, lookup.space),
+            lookup,
+          ]),
+      ).values(),
+    ]
 
     const [
       exactSymbolsById,
@@ -132,10 +181,10 @@ export class ResolveSymbolReference {
     ] = await Promise.all([
       exactDeclarationSymbolIds.length === 0
         ? []
-        : this.store.getSymbolsByIds(exactDeclarationSymbolIds),
+        : physicalReader!.getSymbolsByIds(exactDeclarationSymbolIds),
       positionFilePaths.length === 0
         ? []
-        : this.store.findSymbols({ filePaths: positionFilePaths }),
+        : physicalReader!.findSymbols({ filePaths: positionFilePaths }),
       this.store.findLogicalSymbols(logicalLookups),
       publicLookups.length === 0 ? [] : this.store.findPublicBindings(publicLookups),
       localLookups.length === 0 ? [] : this.store.findLocalBindings(localLookups),
@@ -144,22 +193,24 @@ export class ResolveSymbolReference {
         : this.store.findLogicalSymbolsByQualifiedNames(qualifiedNames),
     ])
 
+    const physicalById = new Map(exactSymbolsById.map((symbol) => [symbol.id, symbol]))
+    const physicalByPosition = groupBy(positionSymbols, (symbol) =>
+      lookupKey(symbol.filePath, symbol.line, symbol.column),
+    )
     const exactMatchesByRequestIndex = new Map<number, SymbolNode[]>()
     for (const { index, input } of exactInputs) {
       if (input.declarationSymbolId !== undefined) {
-        const found = exactSymbolsById.find((s) => s.id === input.declarationSymbolId)
+        const found = physicalById.get(input.declarationSymbolId)
         exactMatchesByRequestIndex.set(
           index,
           found && (input.kind === undefined || found.kind === input.kind) ? [found] : [],
         )
       } else if (input.position !== undefined && input.filePath !== undefined) {
-        const matches = positionSymbols.filter(
-          (s) =>
-            s.filePath === input.filePath &&
-            s.line === input.position!.line &&
-            s.column === input.position!.column &&
-            (input.kind === undefined || s.kind === input.kind),
-        )
+        const matches = (
+          physicalByPosition.get(
+            lookupKey(input.filePath, input.position.line, input.position.column),
+          ) ?? []
+        ).filter((symbol) => input.kind === undefined || symbol.kind === input.kind)
         exactMatchesByRequestIndex.set(index, matches)
       }
     }
@@ -193,6 +244,13 @@ export class ResolveSymbolReference {
     ]
     const steps = await loadResolutionSteps(this.store, pathSources)
 
+    const stepsBySource = groupBy(steps, (step) => step.fromId)
+    const hierarchyPaths = new Map<string, ReadonlyMap<string, readonly ResolutionStep[]>>()
+    for (const ownerId of new Set(
+      requests.flatMap((request) => (request.ownerId === undefined ? [] : [request.ownerId])),
+    )) {
+      hierarchyPaths.set(ownerId, tracePaths(ownerId, stepsBySource))
+    }
     const targetIds = new Set<string>(steps.map((step) => step.toId))
     for (const binding of [...publicBindings, ...localBindings]) {
       if (binding.targetId !== undefined) targetIds.add(binding.targetId)
@@ -203,7 +261,7 @@ export class ResolveSymbolReference {
     const hierarchyLookups = deduplicateLogicalLookups(
       requests.flatMap((request) => {
         if (request.ownerId === undefined) return []
-        return [...tracePaths(request.ownerId, steps).keys()].map(
+        return [...hierarchyPaths.get(request.ownerId)!.keys()].map(
           (ownerId): LogicalSymbolLookup => ({
             workspace: request.workspace,
             surface: undefined,
@@ -227,13 +285,39 @@ export class ResolveSymbolReference {
     ])
     const declarations = await this.store.findDeclarations(allTargets.map((target) => target.id))
     const declarationMap = groupDeclarations(declarations)
+    const logicalByName = groupBy(logicalSymbols, (target) =>
+      lookupKey(target.workspace, target.name),
+    )
+    const logicalBySurfaceName = groupBy(logicalSymbols, (target) =>
+      lookupKey(target.workspace, target.surface, target.name),
+    )
+    const logicalByOwnerName = groupBy(logicalSymbols, (target) =>
+      lookupKey(target.workspace, target.ownerId, target.name),
+    )
+    const publicByName = groupBy(publicBindings, (binding) =>
+      lookupKey(binding.surface, binding.exportedName),
+    )
+    const localByName = groupBy(localBindings, (binding) =>
+      lookupKey(binding.filePath, binding.localName),
+    )
+    const targetById = new Map(allTargets.map((target) => [target.id, target]))
+    const membersByOwnerName = groupBy(hierarchyTargets, (target) =>
+      lookupKey(target.ownerId, target.name),
+    )
+    const targetsByQualifiedName = groupBy(qualifiedTargets, (target) =>
+      lookupKey(target.qualifiedName),
+    )
+    const bindingPaths = new Map<string, readonly ResolutionStep[]>()
     const resourceFiles = [
       ...requests.flatMap((request) => {
         const addressedResource = request.filePath ?? request.publicSurface
         return addressedResource === undefined ? [] : [addressedResource]
       }),
       ...declarations.map((declaration) => declaration.declaration.location.filePath),
-      ...exactInputs.flatMap(({ input }) => (input.filePath !== undefined ? [input.filePath] : [])),
+      ...exactInputs.flatMap(({ input }) => {
+        const addressed = input.filePath ?? input.publicSurface
+        return addressed === undefined ? [] : [addressed]
+      }),
       ...uniquelyMatchedSymbols.map((s) => s.filePath),
     ]
     const allRequestsForResources = [...requests, ...exactInputs.map(({ input }) => input)]
@@ -244,6 +328,7 @@ export class ResolveSymbolReference {
         ? []
         : this.assessResources(resources),
     ])
+    const coverageByFile = new Map(coverage.map((entry) => [entry.filePath, entry]))
     const freshnessMap = new Map(
       resourceFreshness.map((result) => [resourceKey(result.workspace, result.resourceId), result]),
     )
@@ -267,11 +352,44 @@ export class ResolveSymbolReference {
 
     for (const { index, input } of exactInputs) {
       const matches = exactMatchesByRequestIndex.get(index) ?? []
+      const addressedResource = input.filePath ?? input.publicSurface
+      const requiredFiles = new Set(matches.map((symbol) => symbol.filePath))
+      if (addressedResource !== undefined) requiredFiles.add(addressedResource)
+      const evidenceIssue = [...requiredFiles]
+        .sort(compareCodeUnits)
+        .map((filePath) =>
+          fileEvidenceIssue(
+            filePath,
+            input.workspace,
+            coverageByFile,
+            freshnessMap,
+            this.assessResources !== undefined,
+            this.requireGenerationCoverage,
+          ),
+        )
+        .find((issue) => issue !== null)
+      if (evidenceIssue !== undefined) {
+        results[index] = {
+          request: input,
+          status: 'unresolved',
+          reasonCode: evidenceIssue,
+          health,
+          resolvedTarget: null,
+          target: null,
+          candidates: [],
+          path: [],
+        }
+        continue
+      }
       if (matches.length === 0) {
-        const addressedResource = input.filePath
         const targetedFreshness =
           addressedResource !== undefined
-            ? freshnessMap.get(resourceKey(input.workspace, addressedResource))
+            ? freshnessMap.get(
+                resourceKey(
+                  workspaceFromFilePath(addressedResource, input.workspace),
+                  addressedResource,
+                ),
+              )
             : undefined
         const targetedCurrent = targetedFreshness?.state === FreshnessState.Current
         const targetedReason = targetedFreshness?.reasons[0]
@@ -280,7 +398,11 @@ export class ResolveSymbolReference {
             ? (targetedReason ?? 'RESOURCE_FRESHNESS_UNKNOWN')
             : !targetedCurrent && health.fresh !== true
               ? (health.reasonCodes[0] ?? 'GRAPH_FRESHNESS_UNKNOWN')
-              : health.complete !== true
+              : health.complete !== true &&
+                  !(
+                    addressedResource !== undefined &&
+                    coverageByFile.get(addressedResource)?.status === IndexCoverageStatus.Indexed
+                  )
                 ? (health.reasonCodes[0] ?? 'GRAPH_COVERAGE_INCOMPLETE')
                 : null
         if (graphReason !== null) {
@@ -319,65 +441,6 @@ export class ResolveSymbolReference {
         }
       } else {
         const symbolNode = matches[0]!
-        if (this.assessResources !== undefined) {
-          const workspace = workspaceFromFilePath(symbolNode.filePath, input.workspace)
-          const freshness = freshnessMap.get(resourceKey(workspace, symbolNode.filePath))
-          if (freshness === undefined) {
-            results[index] = {
-              request: input,
-              status: 'unresolved',
-              reasonCode: 'RESOURCE_FRESHNESS_UNKNOWN',
-              health,
-              resolvedTarget: null,
-              target: null,
-              candidates: [],
-              path: [],
-            }
-            continue
-          }
-          if (freshness.state !== FreshnessState.Current) {
-            results[index] = {
-              request: input,
-              status: 'unresolved',
-              reasonCode: freshness.reasons[0] ?? 'RESOURCE_FRESHNESS_UNKNOWN',
-              health,
-              resolvedTarget: null,
-              target: null,
-              candidates: [],
-              path: [],
-            }
-            continue
-          }
-          const fileCoverage = coverage.find((entry) => entry.filePath === symbolNode.filePath)
-          if (fileCoverage === undefined) {
-            results[index] = {
-              request: input,
-              status: 'unresolved',
-              reasonCode: 'COVERAGE_UNKNOWN',
-              health,
-              resolvedTarget: null,
-              target: null,
-              candidates: [],
-              path: [],
-            }
-            continue
-          }
-          if (fileCoverage.status !== IndexCoverageStatus.Indexed) {
-            results[index] = {
-              request: input,
-              status: 'unresolved',
-              reasonCode:
-                fileCoverage.reason ??
-                `COVERAGE_${fileCoverage.status.replace('-', '_').toUpperCase()}`,
-              health,
-              resolvedTarget: null,
-              target: null,
-              candidates: [],
-              path: [],
-            }
-            continue
-          }
-        }
 
         const mapped = mappedExactDeclBySymbolId.get(symbolNode.id)
         const logicalSymbol = mapped
@@ -423,21 +486,33 @@ export class ResolveSymbolReference {
       results[index] = resolvePrepared(this.registry, {
         request: input,
         health,
-        logicalSymbols,
-        publicBindings,
-        localBindings,
-        allTargets,
+        logicalByName,
+        logicalBySurfaceName,
+        logicalByOwnerName,
+        publicByName,
+        localByName,
+        targetById,
+        membersByOwnerName,
+        targetsByQualifiedName,
         declarationMap,
-        steps,
-        coverage,
+        stepsBySource,
+        hierarchyPaths,
+        bindingPaths,
+        coverageByFile,
         targetedFreshness: (() => {
           const addressedResource = input.filePath ?? input.publicSurface
           return addressedResource === undefined
             ? undefined
-            : freshnessMap.get(resourceKey(input.workspace, addressedResource))
+            : freshnessMap.get(
+                resourceKey(
+                  workspaceFromFilePath(addressedResource, input.workspace),
+                  addressedResource,
+                ),
+              )
         })(),
         resourceFreshness: freshnessMap,
         freshnessAssessmentEnabled: this.assessResources !== undefined,
+        requireGenerationCoverage: this.requireGenerationCoverage,
       })
     }
 
@@ -449,16 +524,32 @@ export class ResolveSymbolReference {
 interface PreparedResolution {
   readonly request: ResolveSymbolReferenceInput
   readonly health: ResolutionHealth
-  readonly logicalSymbols: readonly LogicalSymbol[]
-  readonly publicBindings: Awaited<ReturnType<GraphStore['findPublicBindings']>>
-  readonly localBindings: Awaited<ReturnType<GraphStore['findLocalBindings']>>
-  readonly allTargets: readonly LogicalSymbol[]
+  readonly logicalByName: ReadonlyMap<string, readonly LogicalSymbol[]>
+  readonly logicalBySurfaceName: ReadonlyMap<string, readonly LogicalSymbol[]>
+  readonly logicalByOwnerName: ReadonlyMap<string, readonly LogicalSymbol[]>
+  readonly publicByName: ReadonlyMap<
+    string,
+    Awaited<ReturnType<SymbolReferenceReader['findPublicBindings']>>
+  >
+  readonly localByName: ReadonlyMap<
+    string,
+    Awaited<ReturnType<SymbolReferenceReader['findLocalBindings']>>
+  >
+  readonly targetById: ReadonlyMap<string, LogicalSymbol>
+  readonly membersByOwnerName: ReadonlyMap<string, readonly LogicalSymbol[]>
+  readonly targetsByQualifiedName: ReadonlyMap<string, readonly LogicalSymbol[]>
   readonly declarationMap: ReadonlyMap<string, readonly DeclarationOccurrence[]>
-  readonly steps: readonly ResolutionStep[]
-  readonly coverage: Awaited<ReturnType<GraphStore['findIndexCoverage']>>
+  readonly stepsBySource: ReadonlyMap<string, readonly ResolutionStep[]>
+  readonly hierarchyPaths: ReadonlyMap<string, ReadonlyMap<string, readonly ResolutionStep[]>>
+  readonly bindingPaths: Map<string, readonly ResolutionStep[]>
+  readonly coverageByFile: ReadonlyMap<
+    string,
+    Awaited<ReturnType<SymbolReferenceReader['findIndexCoverage']>>[number]
+  >
   readonly targetedFreshness: IndexedResourceFreshnessResult | undefined
   readonly resourceFreshness: ReadonlyMap<string, IndexedResourceFreshnessResult>
   readonly freshnessAssessmentEnabled: boolean
+  readonly requireGenerationCoverage: boolean
 }
 
 /**
@@ -474,7 +565,7 @@ function resolvePrepared(
   const qualified = resolveQualifiedMember(registry, prepared)
   if (qualified !== undefined) return qualified
   const { request } = prepared
-  const exact = prepared.logicalSymbols.filter(
+  const exact = logicalCandidates(prepared, toLogicalLookup(request)).filter(
     (target) =>
       (request.filePath !== undefined ||
         request.ownerId !== undefined ||
@@ -487,7 +578,9 @@ function resolvePrepared(
     return outcomeFromTargets(prepared, exact, [])
   }
 
-  const publicBindings = prepared.publicBindings.filter(
+  const publicBindings = (
+    prepared.publicByName.get(lookupKey(request.publicSurface, request.requested)) ?? []
+  ).filter(
     (binding) =>
       binding.surface === request.publicSurface &&
       binding.exportedName === request.requested &&
@@ -499,7 +592,9 @@ function resolvePrepared(
     return outcomeFromCandidates(prepared, publicCandidates, publicBinding)
   }
 
-  const localBindings = prepared.localBindings.filter(
+  const localBindings = (
+    prepared.localByName.get(lookupKey(request.filePath, request.requested)) ?? []
+  ).filter(
     (binding) =>
       binding.filePath === request.filePath &&
       binding.localName === request.requested &&
@@ -612,27 +707,56 @@ function candidateEvidenceIssue(
   if (
     prepared.request.buildContext !== undefined &&
     files.some(
-      (filePath) =>
-        !prepared.coverage
-          .find((entry) => entry.filePath === filePath)
-          ?.capabilities.includes('buildContext'),
+      (filePath) => !prepared.coverageByFile.get(filePath)?.capabilities.includes('buildContext'),
     )
   ) {
     return 'BUILD_CONTEXT_UNSUPPORTED'
   }
-  if (!prepared.freshnessAssessmentEnabled) return null
-  for (const filePath of files) {
-    const workspace = workspaceFromFilePath(filePath, prepared.request.workspace)
-    const freshness = prepared.resourceFreshness.get(resourceKey(workspace, filePath))
-    if (freshness === undefined) return 'RESOURCE_FRESHNESS_UNKNOWN'
-    if (freshness.state !== FreshnessState.Current) {
-      return freshness.reasons[0] ?? 'RESOURCE_FRESHNESS_UNKNOWN'
-    }
-    const coverage = prepared.coverage.find((entry) => entry.filePath === filePath)
-    if (coverage === undefined) return 'COVERAGE_UNKNOWN'
-    if (coverage.status !== IndexCoverageStatus.Indexed) {
-      return coverage.reason ?? `COVERAGE_${coverage.status.replace('-', '_').toUpperCase()}`
-    }
+  const addressed = prepared.request.filePath ?? prepared.request.publicSurface
+  const requiredFiles =
+    addressed === undefined ? files : [...new Set([addressed, ...files])].sort(compareCodeUnits)
+  for (const filePath of requiredFiles) {
+    const issue = fileEvidenceIssue(
+      filePath,
+      prepared.request.workspace,
+      prepared.coverageByFile,
+      prepared.resourceFreshness,
+      prepared.freshnessAssessmentEnabled,
+      prepared.requireGenerationCoverage,
+    )
+    if (issue !== null) return issue
+  }
+  return null
+}
+
+/**
+ * Rejects stale or incomplete evidence on an addressed or contributing file.
+ * @param filePath - Canonical file identity.
+ * @param workspace - Fallback workspace for an unprefixed resource.
+ * @param coverageByFile - Actual indexed coverage rows.
+ * @param freshness - Resource freshness evidence for this batch.
+ * @param assessFreshness - Whether exact freshness evidence is required.
+ * @param requireCoverage - Whether generation coverage is authoritative.
+ * @returns Stable reason code or null when the available evidence is valid.
+ */
+function fileEvidenceIssue(
+  filePath: string,
+  workspace: string,
+  coverageByFile: PreparedResolution['coverageByFile'],
+  freshness: PreparedResolution['resourceFreshness'],
+  assessFreshness: boolean,
+  requireCoverage: boolean,
+): string | null {
+  if (assessFreshness) {
+    const result = freshness.get(resourceKey(workspaceFromFilePath(filePath, workspace), filePath))
+    if (result === undefined) return 'RESOURCE_FRESHNESS_UNKNOWN'
+    if (result.state !== FreshnessState.Current)
+      return result.reasons[0] ?? 'RESOURCE_FRESHNESS_UNKNOWN'
+  }
+  const coverage = coverageByFile.get(filePath)
+  if (coverage === undefined) return assessFreshness || requireCoverage ? 'COVERAGE_UNKNOWN' : null
+  if (coverage.status !== IndexCoverageStatus.Indexed) {
+    return coverage.reason ?? `COVERAGE_${coverage.status.replace('-', '_').toUpperCase()}`
   }
   return null
 }
@@ -691,9 +815,7 @@ function absenceOutcome(prepared: PreparedResolution): SymbolResolutionResult {
   const targetedReason = prepared.targetedFreshness?.reasons[0]
   const addressed = prepared.request.filePath ?? prepared.request.publicSurface
   const addressedCoverage =
-    addressed === undefined
-      ? undefined
-      : prepared.coverage.find((entry) => entry.filePath === addressed)
+    addressed === undefined ? undefined : prepared.coverageByFile.get(addressed)
   // Coverage gaps elsewhere in the graph do not weaken absence in a resource that is
   // itself current and fully indexed.
   const addressedProven = addressedCoverage?.status === IndexCoverageStatus.Indexed
@@ -706,6 +828,18 @@ function absenceOutcome(prepared: PreparedResolution): SymbolResolutionResult {
           ? (prepared.health.reasonCodes[0] ?? 'GRAPH_COVERAGE_INCOMPLETE')
           : null
   if (graphReason !== null) return unresolved(prepared, graphReason)
+
+  if (addressed !== undefined) {
+    const issue = fileEvidenceIssue(
+      addressed,
+      prepared.request.workspace,
+      prepared.coverageByFile,
+      prepared.resourceFreshness,
+      prepared.freshnessAssessmentEnabled,
+      prepared.requireGenerationCoverage,
+    )
+    if (issue !== null) return unresolved(prepared, issue)
+  }
 
   if (prepared.request.logicalId !== undefined) {
     return {
@@ -724,7 +858,7 @@ function absenceOutcome(prepared: PreparedResolution): SymbolResolutionResult {
   if (addressedResource === undefined) {
     return unresolved(prepared, 'REFERENCE_UNPROVEN')
   }
-  const coverage = prepared.coverage.find((entry) => entry.filePath === addressedResource)
+  const coverage = prepared.coverageByFile.get(addressedResource)
   if (coverage === undefined) return unresolved(prepared, 'COVERAGE_UNKNOWN')
   if (coverage.status !== IndexCoverageStatus.Indexed) {
     return unresolved(
@@ -782,9 +916,9 @@ function candidatesFromBindingTargets(
   const candidates: ResolutionCandidate[] = []
   for (const binding of bindings) {
     if (binding.targetId === undefined) continue
-    const target = prepared.allTargets.find((entry) => entry.id === binding.targetId)
+    const target = prepared.targetById.get(binding.targetId)
     if (target === undefined) continue
-    candidates.push(candidateFor(prepared, target, tracePath(binding.id, prepared.steps)))
+    candidates.push(candidateFor(prepared, target, bindingPath(prepared, binding.id)))
   }
   return candidates.sort(compareCandidates)
 }
@@ -797,10 +931,15 @@ function candidatesFromBindingTargets(
 function hierarchyCandidatesForRequest(prepared: PreparedResolution): ResolutionCandidate[] {
   const ownerId = prepared.request.ownerId
   if (ownerId === undefined) return []
-  const pathsByOwner = tracePaths(ownerId, prepared.steps)
-  const matches = prepared.allTargets.flatMap((target) => {
+  const pathsByOwner =
+    prepared.hierarchyPaths.get(ownerId) ?? new Map<string, readonly ResolutionStep[]>()
+  const matchingMembers = [...pathsByOwner.keys()].flatMap(
+    (owner) => prepared.membersByOwnerName.get(lookupKey(owner, prepared.request.requested)) ?? [],
+  )
+  const matches = matchingMembers.flatMap((target) => {
     if (
       target.ownerId === undefined ||
+      target.workspace !== prepared.request.workspace ||
       target.name !== prepared.request.requested ||
       (prepared.request.symbolSpace !== undefined &&
         target.space !== prepared.request.symbolSpace) ||
@@ -859,25 +998,19 @@ function preferEarlierBase<T extends { readonly path: readonly ResolutionStep[] 
 /**
  * Traces one deterministic shortest path from an owner to every reachable ancestor.
  * @param startId - Owner identity where hierarchy traversal starts.
- * @param steps - Available resolution edges.
+ * @param bySource - Indexed resolution edges.
  * @returns Shortest path keyed by reached owner identity.
  */
 function tracePaths(
   startId: string,
-  steps: readonly ResolutionStep[],
+  bySource: ReadonlyMap<string, readonly ResolutionStep[]>,
 ): ReadonlyMap<string, readonly ResolutionStep[]> {
-  const bySource = new Map<string, ResolutionStep[]>()
-  for (const step of steps) {
-    const entries = bySource.get(step.fromId) ?? []
-    entries.push(step)
-    bySource.set(step.fromId, entries)
-  }
   const paths = new Map<string, readonly ResolutionStep[]>()
   let frontier: Array<{ id: string; path: readonly ResolutionStep[] }> = [{ id: startId, path: [] }]
   const visited = new Set<string>([startId])
   for (let depth = 0; depth < MAX_PATH_DEPTH && frontier.length > 0; depth += 1) {
     const next: Array<{ id: string; path: readonly ResolutionStep[] }> = []
-    for (const entry of [...frontier].sort((left, right) => left.id.localeCompare(right.id))) {
+    for (const entry of [...frontier].sort((left, right) => compareCodeUnits(left.id, right.id))) {
       for (const step of [...(bySource.get(entry.id) ?? [])].sort(compareSteps)) {
         if (visited.has(step.toId)) continue
         visited.add(step.toId)
@@ -894,16 +1027,13 @@ function tracePaths(
 /**
  * Traces a bounded, cycle-safe resolution path.
  * @param startId - Logical or binding identifier where traversal starts.
- * @param steps - Available resolution edges.
+ * @param bySource - Indexed resolution edges.
  * @returns Reachable provenance steps.
  */
-function tracePath(startId: string, steps: readonly ResolutionStep[]): ResolutionStep[] {
-  const bySource = new Map<string, ResolutionStep[]>()
-  for (const step of steps) {
-    const entries = bySource.get(step.fromId) ?? []
-    entries.push(step)
-    bySource.set(step.fromId, entries)
-  }
+function tracePath(
+  startId: string,
+  bySource: ReadonlyMap<string, readonly ResolutionStep[]>,
+): ResolutionStep[] {
   const path: ResolutionStep[] = []
   const visited = new Set<string>([startId])
   let frontier = [startId]
@@ -929,7 +1059,7 @@ function tracePath(startId: string, steps: readonly ResolutionStep[]): Resolutio
  * @returns Deterministically ordered reachable steps.
  */
 async function loadResolutionSteps(
-  store: GraphStore,
+  store: SymbolReferenceReader,
   sourceIds: readonly string[],
 ): Promise<ResolutionStep[]> {
   const visited = new Set<string>()
@@ -1031,12 +1161,12 @@ function resolveQualifiedMember(
     if (anchored === undefined && prepared.health.fresh === false) {
       return unresolved(prepared, prepared.health.reasonCodes[0] ?? 'GRAPH_STALE')
     }
-    const matches = prepared.allTargets.filter((target) => {
-      const stored = target.qualifiedName
-      if (stored !== spelling) return false
-      if (anchored !== undefined) return symbolVisibleIn(prepared, target, anchored)
-      return request.workspace.length === 0 || target.workspace === request.workspace
-    })
+    const matches = (prepared.targetsByQualifiedName.get(lookupKey(spelling)) ?? []).filter(
+      (target) => {
+        if (anchored !== undefined) return symbolVisibleIn(prepared, target, anchored)
+        return request.workspace.length === 0 || target.workspace === request.workspace
+      },
+    )
     if (matches.length === 0) return unresolved(prepared, 'REFERENCE_UNPROVEN')
     return outcomeFromTargets(prepared, matches, [])
   }
@@ -1058,12 +1188,13 @@ function resolveQualifiedMember(
     }
   }
   const names = parsed.candidates[0]!.segments.map((segment) => segment.name)
+  const ownTargets = requestQualifiedTargets(prepared)
+  const qualifiedMembers = groupBy(ownTargets, (target) => lookupKey(target.ownerId, target.name))
   let ownerIds: Array<string | undefined> = [undefined]
   for (const name of names.slice(0, -1)) {
     const next: string[] = []
     for (const ownerId of ownerIds) {
-      for (const target of prepared.allTargets) {
-        if (target.name !== name || target.ownerId !== ownerId) continue
+      for (const target of qualifiedMembers.get(lookupKey(ownerId, name)) ?? []) {
         if (!symbolVisibleIn(prepared, target, anchored)) continue
         next.push(target.id)
       }
@@ -1071,15 +1202,15 @@ function resolveQualifiedMember(
     ownerIds = [...new Set(next)]
   }
   const memberName = names.at(-1)!
-  const members = prepared.allTargets.filter(
-    (target) =>
-      target.name === memberName &&
-      target.ownerId !== undefined &&
-      ownerIds.includes(target.ownerId) &&
-      (request.memberSemantics === undefined ||
-        sameMemberSemantics(target.memberSemantics, request.memberSemantics)) &&
-      symbolVisibleIn(prepared, target, anchored),
-  )
+  const members = ownerIds
+    .flatMap((ownerId) => qualifiedMembers.get(lookupKey(ownerId, memberName)) ?? [])
+    .filter(
+      (target) =>
+        target.ownerId !== undefined &&
+        (request.memberSemantics === undefined ||
+          sameMemberSemantics(target.memberSemantics, request.memberSemantics)) &&
+        symbolVisibleIn(prepared, target, anchored),
+    )
   if (members.length === 0) return unresolved(prepared, 'REFERENCE_UNPROVEN')
   return outcomeFromTargets(prepared, members, [])
 }
@@ -1228,10 +1359,12 @@ function groupDeclarations(
     grouped.set(item.logicalSymbolId, values)
   }
   for (const values of grouped.values()) {
-    values.sort((left, right) =>
-      `${left.location.filePath}:${left.location.line}:${left.location.column}`.localeCompare(
-        `${right.location.filePath}:${right.location.line}:${right.location.column}`,
-      ),
+    values.sort(
+      (left, right) =>
+        compareCodeUnits(left.location.filePath, right.location.filePath) ||
+        left.location.line - right.location.line ||
+        left.location.column - right.location.column ||
+        compareCodeUnits(left.symbolId, right.symbolId),
     )
   }
   return grouped
@@ -1290,27 +1423,7 @@ function deduplicateCandidates(candidates: readonly ResolutionCandidate[]): Reso
  * @returns Locale comparison result.
  */
 function compareTargets(left: LogicalSymbol, right: LogicalSymbol): number {
-  return [
-    left.workspace,
-    left.surface,
-    left.ownerId ?? '',
-    left.space,
-    left.name,
-    memberSemanticsKey(left.memberSemantics),
-    left.id,
-  ]
-    .join('\u0000')
-    .localeCompare(
-      [
-        right.workspace,
-        right.surface,
-        right.ownerId ?? '',
-        right.space,
-        right.name,
-        memberSemanticsKey(right.memberSemantics),
-        right.id,
-      ].join('\u0000'),
-    )
+  return compareLogicalSymbols(left, right)
 }
 
 /**
@@ -1358,30 +1471,13 @@ function sameMemberSemantics(
 }
 
 /**
- * Builds a stable sort key for member semantics.
- * @param semantics - Member semantics to encode. Absent semantics sort first.
- * @returns A delimiter-joined key.
- */
-function memberSemanticsKey(semantics: MemberSemantics | undefined): string {
-  if (semantics === undefined) return ''
-  return [
-    semantics.kind,
-    semantics.dispatch ?? '',
-    semantics.accessor ?? '',
-    semantics.nativeKind ?? '',
-  ].join('\u0000')
-}
-
-/**
  * Compares resolution steps by stable edge identity.
  * @param left - First resolution step.
  * @param right - Second resolution step.
  * @returns Locale comparison result.
  */
 function compareSteps(left: ResolutionStep, right: ResolutionStep): number {
-  return `${left.fromId}\u0000${left.kind}\u0000${left.toId}`.localeCompare(
-    `${right.fromId}\u0000${right.kind}\u0000${right.toId}`,
-  )
+  return compareResolutionSteps(left, right)
 }
 
 /**
@@ -1417,4 +1513,120 @@ function validateRequest(input: ResolveSymbolReferenceInput): string | null {
  */
 function isExactDeclarationRequest(input: ResolveSymbolReferenceInput): boolean {
   return input.declarationSymbolId !== undefined || input.position !== undefined
+}
+
+/**
+ * Tests the physical declaration query capability without coercing the semantic reader.
+ * @param reader - Reader supplied to the resolver.
+ * @returns Whether exact physical reads are available.
+ */
+function isExactPhysicalReader(
+  reader: SymbolReferenceReader,
+): reader is SymbolReferenceReader & ExactPhysicalSymbolReader {
+  return (
+    'getSymbolsByIds' in reader &&
+    typeof reader.getSymbolsByIds === 'function' &&
+    'findSymbols' in reader &&
+    typeof reader.findSymbols === 'function'
+  )
+}
+
+/**
+ * Encodes a collision-free lookup tuple.
+ * @param parts - Structured lookup fields.
+ * @returns Group key.
+ */
+function lookupKey(...parts: Array<string | number | undefined>): string {
+  return JSON.stringify(parts)
+}
+
+/**
+ * Builds an index over fact rows.
+ * @param rows - Fact rows.
+ * @param identify - Key selector.
+ * @returns Indexed fact groups.
+ */
+function groupBy<T>(rows: readonly T[], identify: (row: T) => string): Map<string, T[]> {
+  const result = new Map<string, T[]>()
+  for (const row of rows) {
+    const key = identify(row)
+    const group = result.get(key)
+    if (group === undefined) result.set(key, [row])
+    else group.push(row)
+  }
+  return result
+}
+
+/**
+ * Obtains bounded binding provenance once per starting identity.
+ * @param prepared - Prepared batch facts.
+ * @param id - Binding identifier.
+ * @returns Reachable steps.
+ */
+function bindingPath(prepared: PreparedResolution, id: string): readonly ResolutionStep[] {
+  const cached = prepared.bindingPaths.get(id)
+  if (cached !== undefined) return cached
+  const path = tracePath(id, prepared.stepsBySource)
+  prepared.bindingPaths.set(id, path)
+  return path
+}
+
+/**
+ * Reconstructs the candidate universe for a native qualified request from its own lookups.
+ * @param prepared - Prepared batch and request.
+ * @returns Matching logical symbols and targets reachable through its own binding routes.
+ */
+function requestQualifiedTargets(prepared: PreparedResolution): LogicalSymbol[] {
+  const { request } = prepared
+  const own: LogicalSymbol[] = []
+  for (const lookup of expandedLookups(request)) {
+    for (const target of logicalCandidates(prepared, lookup)) {
+      if (
+        (lookup.surface === undefined || lookup.surface === target.surface) &&
+        (lookup.space === undefined || lookup.space === target.space) &&
+        (lookup.ownerId === undefined || lookup.ownerId === target.ownerId) &&
+        (lookup.memberKind === undefined || lookup.memberKind === target.memberSemantics?.kind) &&
+        (lookup.memberDispatch === undefined ||
+          lookup.memberDispatch === target.memberSemantics?.dispatch) &&
+        (lookup.memberAccessor === undefined ||
+          lookup.memberAccessor === target.memberSemantics?.accessor) &&
+        (lookup.nativeKind === undefined ||
+          lookup.nativeKind === target.memberSemantics?.nativeKind)
+      )
+        own.push(target)
+    }
+  }
+  const bindings = [
+    ...(prepared.publicByName.get(lookupKey(request.publicSurface, request.requested)) ?? []),
+    ...(prepared.localByName.get(lookupKey(request.filePath, request.requested)) ?? []).filter(
+      (binding) => request.scopeId === undefined || binding.scopeId === request.scopeId,
+    ),
+  ].filter((binding) => request.symbolSpace === undefined || binding.space === request.symbolSpace)
+  for (const binding of bindings) {
+    const ids = [...bindingPath(prepared, binding.id).map((step) => step.toId), binding.targetId]
+    for (const id of ids) {
+      const target = id === undefined ? undefined : prepared.targetById.get(id)
+      if (target !== undefined) own.push(target)
+    }
+  }
+  return deduplicateTargets(own)
+}
+
+/**
+ * Selects the narrowest available identity bucket for a logical lookup.
+ * @param prepared - Indexed batch state.
+ * @param lookup - Structured reference lookup.
+ * @returns Candidate rows for the selector.
+ */
+function logicalCandidates(
+  prepared: PreparedResolution,
+  lookup: LogicalSymbolLookup,
+): readonly LogicalSymbol[] {
+  const candidates =
+    lookup.surface !== undefined
+      ? prepared.logicalBySurfaceName.get(lookupKey(lookup.workspace, lookup.surface, lookup.name))
+      : lookup.ownerId !== undefined
+        ? prepared.logicalByOwnerName.get(lookupKey(lookup.workspace, lookup.ownerId, lookup.name))
+        : prepared.logicalByName.get(lookupKey(lookup.workspace, lookup.name))
+  return candidates ?? []
 }

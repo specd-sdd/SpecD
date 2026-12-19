@@ -222,6 +222,7 @@ export {
   type WorkspaceIndexBreakdown,
   type IndexPhaseMetric,
   type IndexPhaseMetrics,
+  type SpecCoverageResolutionMetric,
   type IndexCoverageDiagnosticReason,
   type IndexCoverageDiagnostic,
   type IndexRunCoverageSummary,
@@ -389,3 +390,15 @@ export { acquireGraphIndexLock, getGraphIndexLockPath } from './infrastructure/i
 
 /** Installed version of `@specd/code-graph`. */
 export const CODE_GRAPH_VERSION: string = readInstalledCodeGraphVersion()
+
+export {
+  SymbolReferenceReader,
+  type ExactPhysicalSymbolReader,
+  type LogicalDeclaration,
+  type LogicalSymbolLookup,
+  type PublicBindingLookup,
+  type LocalBindingLookup,
+} from './domain/ports/symbol-reference-reader.js'
+export { ExactPhysicalReaderRequiredError } from './domain/errors/exact-physical-reader-required-error.js'
+export { ScopedCoverageUnsupportedError } from './domain/errors/scoped-coverage-unsupported-error.js'
+export { CoverageImplementationStateUnavailableError } from './domain/errors/coverage-implementation-state-unavailable-error.js'

@@ -101,14 +101,17 @@ describe('CLI guide-sdk command', () => {
     })
 
     it('reports the withheld generated topics and how to reveal them', async () => {
+      const apiListing = await createGuideSdkEngine().listGuides({
+        scope: { generated: true },
+        pagination: { page: 1, pageSize: 5000 },
+      })
       const getStdout = captureStdout()
 
       await makeSdkProgram().parseAsync(['guide-sdk', '--format', 'json'], { from: 'user' })
 
       const envelope = parseListing(getStdout(), 'json')
-      // 22 hand-written SDK documents; the catalog also holds 1506 generated topics.
       expect(envelope.pagination?.total).toBe(22)
-      expect(envelope.hiddenByDefault?.generatedApiTopics).toBe(1506)
+      expect(envelope.hiddenByDefault?.generatedApiTopics).toBe(apiListing.pagination.total)
       expect(envelope.hiddenByDefault?.revealWith).toBe('specd guide-sdk --scope api')
     })
 
@@ -352,6 +355,10 @@ describe('CLI guide-sdk command', () => {
     })
 
     it('lists generated API topics only for --scope api', async () => {
+      const apiListing = await createGuideSdkEngine().listGuides({
+        scope: { generated: true },
+        pagination: { page: 1, pageSize: 5000 },
+      })
       const getStdout = captureStdout()
 
       await makeSdkProgram().parseAsync(
@@ -364,7 +371,7 @@ describe('CLI guide-sdk command', () => {
       expect(entries).toHaveLength(10)
       expect(entries.every((e) => String(e.topic).includes('/'))).toBe(true)
       // `--scope api` selects generated topics across every collection, not one.
-      expect(envelope.pagination?.total).toBe(1506)
+      expect(envelope.pagination?.total).toBe(apiListing.pagination.total)
       expect((envelope.collections ?? []).map((c) => c.collection).sort()).toEqual([
         'code-graph',
         'core',
@@ -375,6 +382,9 @@ describe('CLI guide-sdk command', () => {
     })
 
     it('includes hand-written and generated topics for --scope all', async () => {
+      const allListing = await createGuideSdkEngine().listGuides({
+        pagination: { page: 1, pageSize: 5000 },
+      })
       const getStdout = captureStdout()
 
       await makeSdkProgram().parseAsync(
@@ -383,7 +393,7 @@ describe('CLI guide-sdk command', () => {
       )
 
       const envelope = parseListing(getStdout(), 'json')
-      expect(envelope.pagination?.total).toBe(1528)
+      expect(envelope.pagination?.total).toBe(allListing.pagination.total)
       expect(envelope.hiddenByDefault).toBeUndefined()
     })
 
@@ -454,6 +464,14 @@ describe('CLI guide-sdk command', () => {
     })
 
     it('delimits each collection and reports the page position in text format', async () => {
+      const apiListing = await createGuideSdkEngine().listGuides({
+        scope: { generated: true },
+        pagination: { page: 1, pageSize: 725 },
+      })
+      const byCollection = new Map(apiListing.collections.map((c) => [c.collection, c]))
+      const codeGraph = byCollection.get('code-graph')!
+      const core = byCollection.get('core')!
+      const sdk = byCollection.get('sdk')!
       const getStdout = captureStdout()
 
       await makeSdkProgram().parseAsync(
@@ -463,10 +481,12 @@ describe('CLI guide-sdk command', () => {
 
       const out = getStdout()
       // Each collection is introduced by its own header instead of one run of entries.
-      expect(out).toContain('── code-graph · 251 topics · page 1 ──')
-      expect(out).toContain('── core · 567 topics · pages 1-2 ──')
-      expect(out).not.toContain('── sdk · 660 topics')
-      expect(out).toContain('page 1 of 3 · 725 of 1506 topics')
+      expect(out).toContain(`── code-graph · ${codeGraph.total} topics · page 1 ──`)
+      expect(out).toContain(`── core · ${core.total} topics · pages 1-2 ──`)
+      expect(out).not.toContain(`── sdk · ${sdk.total} topics`)
+      expect(out).toContain(
+        `page 1 of ${apiListing.pagination.totalPages} · 725 of ${apiListing.pagination.total} topics`,
+      )
     })
 
     it('omits the page position when the result fits in a single page', async () => {
@@ -532,13 +552,19 @@ describe('CLI guide-sdk command', () => {
     })
 
     it('states in the catalog index that API topics exist and how to reveal them', async () => {
+      const apiListing = await createGuideSdkEngine().listGuides({
+        scope: { generated: true },
+        pagination: { page: 1, pageSize: 5000 },
+      })
       const text = captureStdout()
       await makeSdkProgram().parseAsync(
         ['guide-sdk', '--meta', '--page-size', '3', '--format', 'text'],
         { from: 'user' },
       )
       const out = text()
-      expect(out).toContain('hiddenByDefault: 1506 generated API topics withheld')
+      expect(out).toContain(
+        `hiddenByDefault: ${apiListing.pagination.total} generated API topics withheld`,
+      )
       expect(out).toContain('reveal with specd guide-sdk --scope api')
 
       const structured = captureStdout()
@@ -547,7 +573,7 @@ describe('CLI guide-sdk command', () => {
         { from: 'user' },
       )
       expect(parseListing(structured(), 'json').hiddenByDefault).toEqual({
-        generatedApiTopics: 1506,
+        generatedApiTopics: apiListing.pagination.total,
         revealWith: 'specd guide-sdk --scope api',
       })
     })

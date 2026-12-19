@@ -1,0 +1,35 @@
+- op: added
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+  content: |
+    ### Requirement: Coverage resolution telemetry presentation
+
+    Text mode SHALL render the indexer's `Resolving spec coverage` progress before bulk loading, including completed eligible unique requests and their total. The result summary SHALL display `specCoverageResolution` duration, total symbol references and unique eligible resolution requests. JSON and TOON SHALL expose the same additive metric fields through `IndexResult.phaseMetrics` and remain progress-free. Existing phase metrics, counts, diagnostics and exit behavior SHALL remain intact. A worker-silent warning during the coverage phase SHALL attribute the wait to that phase without naming a previously processed file or recommending file exclusions.
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: CLI reference documentation$'
+  content: |
+    The `specd graph` command group SHALL be fully documented in `docs/cli/graph.md`. The reference MUST cover all six subcommands: `index`, `search`, `hotspots`, `stats`, `impact`, and `why`.
+
+    For `graph index`, the documentation MUST include:
+
+    - Full command signature with all flags
+    - Description of `--exclude-path` flag: repeatable, gitignore-syntax, project-relative, merges into the global exclusion layer on top of config's `graph.excludePaths`
+    - Description of `--config` and `--path` behavior, including that they are mutually exclusive
+    - Description of bootstrap mode and no-config fallback as setup/bootstrap mechanisms rather than the normal configured mode
+    - Description of `graph.excludePaths` and `graph.respectGitignore` workspace config fields and their effect on indexing
+    - Description of the project-relative interpretation of every graph path and pattern at project and workspace level, of the non-overridable global exclusion layer, and a pointer to `graph why` for diagnosing a path
+    - Description of `graph.maxFileBytes` and `graph.largeFilePaths` (project and workspace scope, the 256 KiB default, `0` disabling the limit, how workspace values combine with the project ones) and of the size-skip summary and hint
+    - Description of the failure causes and diagnostics printed by `graph index`
+    - Description of text-mode `importDiagnostics` presentation (failure total excluding external packages, reasons, samples, external-package and adapter notes, incremental-run scoping) and that structured modes expose the full object
+    - Description of phase-aware `worker-silent` warnings: file blame and exclude/size hints only while file processing is the current phase
+    - Description of the `Resolving spec coverage` progress phase, total and unique symbol-reference counts, duration, and committed-reader incremental behavior.
+    - The built-in default exclusion list (applied when `graph.excludePaths` is not configured)
+    - Replace semantics: specifying `graph.excludePaths` replaces built-in defaults
+    - Example showing how to re-include a subdirectory of an otherwise-excluded dir using negation, with project-relative patterns
+    - Example showing how to index a specific large file by listing it in `graph.largeFilePaths`
+
+    For each other subcommand (`search`, `hotspots`, `stats`, `impact`, `why`), the documentation MUST include: command signature, flag descriptions, at least one usage example, and the graph CLI context model (`--config`, `--path`, bootstrap-only fallback semantics) when the command supports those flags.

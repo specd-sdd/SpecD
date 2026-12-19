@@ -476,6 +476,17 @@ describe('runIndexProjectGraph', () => {
     ])
   })
 
+  it('passes through the coverage projection metric unchanged', async () => {
+    const metric = { count: 2, durationMs: 5, totalReferences: 4, uniqueReferences: 2 }
+    indexExecute.mockResolvedValueOnce({ phaseMetrics: { specCoverageResolution: metric } })
+    const onProgress = vi.fn()
+
+    const result = await runIndexProjectGraph(ctx, { onProgress })
+
+    expect(result.phaseMetrics.specCoverageResolution).toEqual(metric)
+    expect(indexExecute).toHaveBeenCalledWith(expect.objectContaining({ onProgress }))
+  })
+
   it('exports new worker errors and lifecycle types from SDK root', async () => {
     const sdk = await import('../../src/index.js')
     expect(sdk.GraphIndexWorkerError).toBeDefined()

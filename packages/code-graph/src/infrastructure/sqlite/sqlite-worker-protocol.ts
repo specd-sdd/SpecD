@@ -379,6 +379,8 @@ export interface SQLiteWorkerOperationMap {
     payload: { sessionId: string; observations: IndexedInputObservation[] }
     result: void
   }
+  /** Stages spec sources whose coverage is replaced at commit. */
+  stageBulkCoverageReplacement: { payload: { sessionId: string; specIds: string[] }; result: void }
   /** Stages bulk file removals into active session. */
   stageBulkRemovals: {
     payload: {

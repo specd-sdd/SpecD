@@ -18,6 +18,9 @@ import { resolveEffectiveGraphConfig } from './resolve-effective-graph-config.js
  */
 export const PATH_SEMANTICS_MARKER = 'project-relative-v1'
 
+/** Derivation marker for coverage resolution over normalized facts. */
+export const COVERAGE_RESOLUTION_SEMANTICS_MARKER = 'normalized-coverage-v1'
+
 /** Visible full-rebuild reason when the derivation fingerprint differs. */
 export const FULL_REBUILD_FINGERPRINT_REASON =
   'Graph derivation fingerprint mismatch — code-graph version, workspace configuration, or resolution manifest content changed'
@@ -145,6 +148,7 @@ export function computeGraphFingerprint(input: GraphFingerprintInput): string {
     w: normalized,
     g: {
       pathSemantics: PATH_SEMANTICS_MARKER,
+      coverageResolutionSemantics: COVERAGE_RESOLUTION_SEMANTICS_MARKER,
       includePaths: effectiveGraphConfig.includePaths,
       globalExcludePaths: effectiveGraphConfig.globalExcludePaths,
       syntheticSpecExcludePaths: effectiveGraphConfig.syntheticSpecExcludePaths,
@@ -210,7 +214,10 @@ export function computeWorkspaceFingerprint(
   }
   const payload = JSON.stringify({
     v: codeGraphVersion,
-    g: { pathSemantics: PATH_SEMANTICS_MARKER },
+    g: {
+      pathSemantics: PATH_SEMANTICS_MARKER,
+      coverageResolutionSemantics: COVERAGE_RESOLUTION_SEMANTICS_MARKER,
+    },
     w: [normalized],
   })
   return createHash('sha256').update(payload).digest('hex')
@@ -239,7 +246,10 @@ export function computeRootFingerprint(
   const effectiveGraphConfig = resolveEffectiveGraphConfig(projectRoot, workspaces, graphConfig)
   const payload = JSON.stringify({
     v: codeGraphVersion,
-    g: { pathSemantics: PATH_SEMANTICS_MARKER },
+    g: {
+      pathSemantics: PATH_SEMANTICS_MARKER,
+      coverageResolutionSemantics: COVERAGE_RESOLUTION_SEMANTICS_MARKER,
+    },
     root: {
       includePaths: effectiveGraphConfig.includePaths,
       excludePaths: effectiveGraphConfig.rootExcludePaths,

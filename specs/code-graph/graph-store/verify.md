@@ -759,3 +759,35 @@
 - **GIVEN** a file whose `description` contains a unique token `"quantum-ledger"` that appears in no symbol name, comment, or contract
 - **WHEN** symbol search runs for `"quantum-ledger"`
 - **THEN** no symbol from that file is returned by symbol search
+
+### Requirement: Shared semantic reference reader
+
+#### Scenario: Common query contract returns equivalent rows
+
+- **GIVEN** one normalized snapshot with logical identities, qualified names, multiple public/local bindings, provenance, declaration forms, omitted targets and indexed/unsupported/partial coverage
+- **WHEN** each semantic query is exercised against the in-memory and persisted readers using duplicates, unknown IDs, optional axes, empty inputs and Unicode names
+- **THEN** the complete ordered results are deeply equal, including declaration defaults and real coverage
+- **AND** first-requested-ID order is preserved for queries whose contract requires it
+- **AND** exact physical queries on the committed graph are unaffected
+
+### Requirement: Atomic scoped implementation coverage replacement
+
+#### Scenario: Coverage-only replacement can remove every link
+
+- **GIVEN** a committed graph with two specs covering files and logical symbols and dependency relations into and out of them
+- **WHEN** a session stages duplicate replacement IDs for one spec and zero edges for it without writing reference facts
+- **THEN** only that spec's outgoing coverage disappears and all unrelated valid edges, nodes and reference facts remain
+
+#### Scenario: Scope and endpoint validation are atomic
+
+- **GIVEN** a prior generation with existing coverage, plus an invalid endpoint in a replacement request
+- **WHEN** the session stages removals and replacements and commits
+- **THEN** only valid final-generation endpoints receive coverage
+- **AND** a failure before publication keeps the prior generation unchanged
+
+#### Scenario: Unsupported writer rejects before mutation
+
+- **GIVEN** a compatibility writer that cannot atomically publish scoped coverage together with other staged writes
+- **WHEN** scoped replacement is requested
+- **THEN** it rejects before changing the previously committed graph
+- **AND** callers that do not request scoped replacement retain their existing contract

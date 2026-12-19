@@ -1,171 +1,173 @@
-import { describe, expect, it } from 'vitest'
-import { createSymbolNode } from '../../../src/domain/value-objects/symbol-node.js'
-import { SymbolKind } from '../../../src/domain/value-objects/symbol-kind.js'
+import { describe, expect, it, vi } from 'vitest'
 import { RelationType } from '../../../src/domain/value-objects/relation-type.js'
+import {
+  SymbolSpace,
+  type SymbolResolutionResult,
+  type ResolveSymbolReferenceInput,
+} from '../../../src/domain/value-objects/symbol-reference.js'
 import { projectSpecCoverage } from '../../../src/application/services/project-spec-coverage.js'
 
+function result(
+  request: ResolveSymbolReferenceInput,
+  status: SymbolResolutionResult['status'],
+): SymbolResolutionResult {
+  const target =
+    status === 'resolved'
+      ? {
+          workspace: request.workspace,
+          id: 'logical:run',
+          name: request.requested,
+          surface: request.filePath!,
+          space: SymbolSpace.Value,
+          ownerId: undefined,
+          memberSemantics: undefined,
+        }
+      : null
+  return {
+    request,
+    status,
+    target,
+    reasonCode: status === 'resolved' ? null : 'TEST',
+    health: { fresh: true, complete: true, reasonCodes: [] },
+    resolvedTarget:
+      target === null
+        ? null
+        : { kind: 'logical-target', logicalSymbol: target, declarations: [], path: [] },
+    candidates: [],
+    path: [],
+  }
+}
+
 describe('projectSpecCoverage', () => {
-  it('projects file and uniquely resolved logical-symbol coverage', async () => {
-    const filePath = 'code-graph:src/service.ts'
-    const symbol = createSymbolNode({
-      name: 'run',
-      kind: SymbolKind.Function,
-      filePath,
-      line: 1,
-      column: 0,
-    })
+  const file = 'code-graph:src/service.ts'
+  const missing = 'code-graph:src/missing.ts'
 
-    const result = await projectSpecCoverage({
+  it('deduplicates requests, maps success to distinct spec edges, and avoids physical lookup on success', async () => {
+    const resolveSymbolsBatch = vi.fn(async (requests: readonly ResolveSymbolReferenceInput[]) =>
+      requests.map((request) => result(request, 'resolved')),
+    )
+    const readPhysicalEvidence = vi.fn(async () => [])
+    const progress = vi.fn()
+    const projected = await projectSpecCoverage({
       specs: [
+        { specId: 'ws:a', implementation: [{ file }, { file, symbols: ['run', 'run'] }] },
         {
-          specId: 'code-graph:coverage',
-          implementation: [{ file: filePath }, { file: filePath, symbols: ['run'] }],
-        },
-      ],
-      indexedFilePaths: new Set([filePath]),
-      symbolsByFile: () => [symbol],
-      logicalIdByDeclarationSymbolId: new Map([[symbol.id, 'logical:run']]),
-    })
-
-    expect(result.diagnostics).toEqual([])
-    expect(result.relations).toEqual([
-      expect.objectContaining({
-        source: 'code-graph:coverage',
-        target: filePath,
-        type: RelationType.CoversFile,
-      }),
-      expect.objectContaining({
-        source: 'code-graph:coverage',
-        target: 'logical:run',
-        type: RelationType.CoversSymbol,
-      }),
-    ])
-  })
-
-  it('reports missing files, missing symbols, and ambiguous logical targets without fallback', async () => {
-    const filePath = 'code-graph:src/service.ts'
-    const first = createSymbolNode({
-      name: 'duplicate',
-      kind: SymbolKind.Function,
-      filePath,
-      line: 1,
-      column: 0,
-    })
-    const second = createSymbolNode({
-      name: 'duplicate',
-      kind: SymbolKind.Function,
-      filePath,
-      line: 2,
-      column: 0,
-    })
-
-    const result = await projectSpecCoverage({
-      specs: [
-        {
-          specId: 'code-graph:coverage',
+          specId: 'ws:b',
           implementation: [
-            { file: 'code-graph:src/missing.ts' },
-            { file: filePath, symbols: ['absent', 'duplicate'] },
+            { file, symbols: ['run'] },
+            { file: missing, symbols: ['run'] },
           ],
         },
       ],
-      indexedFilePaths: new Set([filePath]),
-      symbolsByFile: () => [first, second],
-      logicalIdByDeclarationSymbolId: new Map([
-        [first.id, 'logical:first'],
-        [second.id, 'logical:second'],
-      ]),
+      indexedFilePaths: new Set([file]),
+      resolveSymbolsBatch,
+      readPhysicalEvidence,
+      onProgress: progress,
     })
-
-    expect(result.relations).toEqual([])
-    expect(result.diagnostics).toEqual([
-      {
-        specId: 'code-graph:coverage',
-        filePath: 'code-graph:src/missing.ts',
-        reason: 'FILE_NOT_INDEXED',
-      },
-      {
-        specId: 'code-graph:coverage',
-        filePath,
-        symbolName: 'absent',
-        reason: 'SYMBOL_NOT_FOUND',
-      },
-      {
-        specId: 'code-graph:coverage',
-        filePath,
-        symbolName: 'duplicate',
-        reason: 'SYMBOL_AMBIGUOUS',
-      },
+    expect(projected.totalReferences).toBe(4)
+    expect(projected.uniqueReferences).toBe(1)
+    expect(resolveSymbolsBatch).toHaveBeenCalledTimes(1)
+    expect(resolveSymbolsBatch.mock.calls[0]?.[0]).toHaveLength(1)
+    expect(readPhysicalEvidence).not.toHaveBeenCalled()
+    expect(progress.mock.calls).toEqual([
+      [0, 1],
+      [1, 1],
+    ])
+    expect(projected.relations).toEqual([
+      expect.objectContaining({ type: RelationType.CoversFile, target: file, source: 'ws:a' }),
+      expect.objectContaining({
+        type: RelationType.CoversSymbol,
+        target: 'logical:run',
+        source: 'ws:a',
+      }),
+      expect.objectContaining({
+        type: RelationType.CoversSymbol,
+        target: 'logical:run',
+        source: 'ws:b',
+      }),
+    ])
+    expect(projected.diagnostics).toEqual([
+      { specId: 'ws:b', filePath: missing, symbolName: 'run', reason: 'FILE_NOT_INDEXED' },
     ])
   })
 
-  it('emits coverage relations without a stale flag and reports absent symbols as SYMBOL_NOT_FOUND', async () => {
-    const filePath = 'code-graph:src/service.ts'
-    const present = createSymbolNode({
-      name: 'present',
-      kind: SymbolKind.Function,
-      filePath,
-      line: 1,
-      column: 0,
-    })
-
-    const result = await projectSpecCoverage({
+  it('distinguishes missing and ambiguous references from physical-only evidence, preserving occurrences', async () => {
+    const resolveSymbolsBatch = vi.fn(async (requests: readonly ResolveSymbolReferenceInput[]) =>
+      requests.map((request) =>
+        result(request, request.requested === 'duplicate' ? 'ambiguous' : 'missing'),
+      ),
+    )
+    const readPhysicalEvidence = vi.fn(async () => [
+      { filePath: file, id: 'p', name: '<anonymous>', logicalId: undefined },
+    ])
+    const projected = await projectSpecCoverage({
       specs: [
         {
-          specId: 'code-graph:coverage',
-          implementation: [{ file: filePath, symbols: ['present', 'gone'] }],
+          specId: 'ws:a',
+          implementation: [{ file, symbols: ['duplicate', 'absent', '<anonymous>', 'absent'] }],
         },
       ],
-      indexedFilePaths: new Set([filePath]),
-      symbolsByFile: () => [present],
-      logicalIdByDeclarationSymbolId: new Map([[present.id, 'logical:present']]),
+      indexedFilePaths: new Set([file]),
+      resolveSymbolsBatch,
+      readPhysicalEvidence,
     })
-
-    const symbolRelations = result.relations.filter((relation) => relation.type === 'COVERS_SYMBOL')
-    expect(symbolRelations).toHaveLength(1)
-    for (const relation of result.relations) {
-      expect(relation.metadata ?? {}).not.toHaveProperty('stale')
-    }
-    expect(result.diagnostics).toEqual([
-      {
-        specId: 'code-graph:coverage',
-        filePath,
-        symbolName: 'gone',
-        reason: 'SYMBOL_NOT_FOUND',
-      },
+    expect(projected.relations).toEqual([])
+    expect(readPhysicalEvidence).toHaveBeenCalledExactlyOnceWith([file])
+    expect(projected.diagnostics.map(({ symbolName, reason }) => [symbolName, reason])).toEqual([
+      ['<anonymous>', 'COVERAGE_NOT_APPLICABLE'],
+      ['absent', 'SYMBOL_NOT_FOUND'],
+      ['absent', 'SYMBOL_NOT_FOUND'],
+      ['duplicate', 'SYMBOL_AMBIGUOUS'],
     ])
   })
 
-  it('classifies a matched physical-only declaration as coverage not applicable', async () => {
-    const filePath = 'code-graph:src/service.ts'
-    const physicalOnly = createSymbolNode({
-      name: '<anonymous>',
-      kind: SymbolKind.Function,
-      filePath,
-      line: 3,
-      column: 2,
-    })
-
-    const result = await projectSpecCoverage({
+  it('uses bounded batches and reports zero-reference projection', async () => {
+    const resolveSymbolsBatch = vi.fn(async (requests: readonly ResolveSymbolReferenceInput[]) =>
+      requests.map((request) => result(request, 'resolved')),
+    )
+    const progress = vi.fn()
+    const readPhysicalEvidence = vi.fn(async () => [])
+    const projected = await projectSpecCoverage({
       specs: [
         {
-          specId: 'code-graph:coverage',
-          implementation: [{ file: filePath, symbols: ['<anonymous>'] }],
+          specId: 'ws:a',
+          implementation: [{ file, symbols: Array.from({ length: 600 }, (_, i) => `symbol${i}`) }],
         },
       ],
-      indexedFilePaths: new Set([filePath]),
-      symbolsByFile: () => [physicalOnly],
-      logicalIdByDeclarationSymbolId: new Map(),
+      indexedFilePaths: new Set([file]),
+      resolveSymbolsBatch,
+      readPhysicalEvidence,
+      onProgress: progress,
     })
-
-    expect(result.relations).toEqual([])
-    expect(result.diagnostics).toEqual([
-      {
-        specId: 'code-graph:coverage',
-        filePath,
-        symbolName: '<anonymous>',
-        reason: 'COVERAGE_NOT_APPLICABLE',
-      },
+    expect(projected.uniqueReferences).toBe(600)
+    expect(resolveSymbolsBatch.mock.calls.map(([requests]) => requests.length)).toEqual([
+      256, 256, 88,
     ])
+    expect(progress.mock.calls).toEqual([
+      [0, 600],
+      [256, 600],
+      [512, 600],
+      [600, 600],
+    ])
+    progress.mockClear()
+    await projectSpecCoverage({
+      specs: [{ specId: 'ws:a', implementation: [{ file }] }],
+      indexedFilePaths: new Set([file]),
+      resolveSymbolsBatch,
+      readPhysicalEvidence,
+      onProgress: progress,
+    })
+    expect(progress.mock.calls).toEqual([[0, 0]])
+  })
+
+  it('rejects a malformed batch result rather than guessing coverage', async () => {
+    await expect(
+      projectSpecCoverage({
+        specs: [{ specId: 'ws:a', implementation: [{ file, symbols: ['run'] }] }],
+        indexedFilePaths: new Set([file]),
+        resolveSymbolsBatch: async () => [],
+        readPhysicalEvidence: async () => [],
+      }),
+    ).rejects.toThrow('different number of results')
   })
 })

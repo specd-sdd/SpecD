@@ -32,6 +32,7 @@ export {
   type WorkspaceIndexBreakdown,
   type IndexPhaseMetric,
   type IndexPhaseMetrics,
+  type SpecCoverageResolutionMetric,
   type IndexCoverageDiagnosticReason,
   type IndexCoverageDiagnostic,
   type IndexRunCoverageSummary,

@@ -643,7 +643,12 @@ parentPort.on('message', (msg) => {
     })
     const session = store.beginBulkIndexSession()
     await session.writeFiles([file])
+    await session.replaceSpecCoverage!([])
+    await session.replaceSpecCoverage!(['core:a', 'core:b'])
     await session.commit()
+    await expect(session.replaceSpecCoverage!(['core:a'])).rejects.toBeInstanceOf(
+      BulkSessionStateError,
+    )
 
     expect((await store.getFile(file.path))?.path).toBe(file.path)
     await store.close()

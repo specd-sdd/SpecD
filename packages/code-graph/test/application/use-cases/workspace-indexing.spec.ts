@@ -225,14 +225,14 @@ describe('Workspace indexing', () => {
       store.findIndexCoverage(['ws:src/code.ts', 'ws:README.txt', 'ws:asset.bin']),
     ).resolves.toEqual([
       expect.objectContaining({
-        filePath: 'ws:asset.bin',
-        status: 'unsupported',
-        reason: 'non-text-content',
-      }),
-      expect.objectContaining({
         filePath: 'ws:README.txt',
         status: 'unsupported',
         reason: 'no-language-adapter',
+      }),
+      expect.objectContaining({
+        filePath: 'ws:asset.bin',
+        status: 'unsupported',
+        reason: 'non-text-content',
       }),
       expect.objectContaining({
         filePath: 'ws:src/code.ts',
@@ -262,6 +262,43 @@ describe('Workspace indexing', () => {
     expect(rebuildFtsIndexes).not.toHaveBeenCalled()
     expect(replaceReferenceFacts).not.toHaveBeenCalled()
     await expect(store.findPublicBindings(publicBindingQuery)).resolves.toEqual(bindingsBeforeNoop)
+  })
+
+  it('removes coverage-only targets that disappear without hydrating code on a subsequent unchanged run', async () => {
+    const wsDir = createWorkspaceDir(tempDir, 'ws', {
+      'src/code.ts': 'export const value = 1',
+      'asset.bin': new Uint8Array([0, 1, 2, 3]),
+    })
+    const indexer = createIndexer(store, registry)
+    const options: IndexOptions = {
+      projectRoot: tempDir,
+      vcsRoot: tempDir,
+      workspaces: [
+        {
+          name: 'ws',
+          prefix: null,
+          codeRoot: wsDir,
+          specRepo: makeMockRepo(),
+          ownership: 'owned',
+          isExternal: false,
+        },
+      ],
+      graphConfig: { includePaths: [], workspaces: new Map() },
+    }
+    await indexer.execute(options)
+    expect(await store.findIndexCoverage(['ws:asset.bin'])).toHaveLength(1)
+    rmSync(join(wsDir, 'asset.bin'))
+    await indexer.execute(options)
+    expect(await store.findIndexCoverage(['ws:asset.bin'])).toEqual([])
+    const hydrate = vi.spyOn(store, 'getAllReferenceFacts')
+    const unchanged = await indexer.execute(options)
+    expect(hydrate).not.toHaveBeenCalled()
+    expect(unchanged.phaseMetrics.specCoverageResolution).toEqual({
+      count: 0,
+      durationMs: 0,
+      totalReferences: 0,
+      uniqueReferences: 0,
+    })
   })
 
   it('re-extracts only a changed file and its transitive affected closure', async () => {

@@ -1278,9 +1278,15 @@ A silence watchdog monitors child worker activity: if 10 seconds elapse without 
 a warning is emitted to `stderr` in text mode. When the latest progress phase is still file
 processing (`Analyzing files` or `Resolving imports`), the warning names the last announced
 file and may suggest `graph.excludePaths` or a lower `graph.maxFileBytes`. When the phase is
-not file processing (for example `Indexing specs` or `Bulk loading`), the warning names that
+not file processing (for example `Indexing specs`, `Resolving spec coverage` or `Bulk loading`), the warning names that
 phase instead and does not blame a stale file or suggest file-size remediation. Warnings
 repeat at most every 10 seconds while silent.
+`Resolving spec coverage` reports completed and total unique eligible symbol requests before
+bulk loading. Its `phaseMetrics.specCoverageResolution` metric includes the duration of the
+whole projection, `totalReferences` for all symbol-qualified link occurrences (including absent
+files), and `count` / `uniqueReferences` for distinct eligible requests. Text mode renders both
+counts and elapsed time, and JSON and TOON preserve all fields. Spec-only incremental runs reuse
+a verified unchanged committed code generation without full semantic hydration.
 Successful text output may also append an `import diagnostics` summary from
 `importDiagnostics`: unresolved failure total (excluding external `package-unknown` imports),
 counts by reason, bounded samples, optional external-package and adapter notes, and a note

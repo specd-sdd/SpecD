@@ -204,7 +204,9 @@ JSON/TOON output schema:
     graphFingerprint: string
     fullRebuild: boolean
     fullRebuildReason: string | null
-    phaseMetrics: Record<string, { count: number, durationMs: number }>
+    phaseMetrics: Record<string, { count: number, durationMs: number }> & {
+      specCoverageResolution: { count: number, durationMs: number, totalReferences: number, uniqueReferences: number }
+    }
     coverage: { total: number, byStatus: Record<string, number>, reasons: string[] }
     coverageDiagnostics: Array<{ specId, filePath, symbolName?, reason }>
   }
@@ -405,6 +407,13 @@ export function formatTextIndexResult(result: RunIndexProjectGraphResult): strin
   lines.push('  phases:')
   const phaseMetrics = Object.entries(result.phaseMetrics) as Array<[string, IndexPhaseMetric]>
   for (const [phase, metric] of phaseMetrics) {
+    if (phase === 'specCoverageResolution') {
+      const coverageMetric = result.phaseMetrics.specCoverageResolution
+      lines.push(
+        `    ${phase}: ${String(coverageMetric.totalReferences)} references, ${String(coverageMetric.uniqueReferences)} unique, ${String(Math.round(coverageMetric.durationMs))}ms`,
+      )
+      continue
+    }
     lines.push(
       `    ${phase}: ${String(metric.count)} item(s), ${String(Math.round(metric.durationMs))}ms`,
     )

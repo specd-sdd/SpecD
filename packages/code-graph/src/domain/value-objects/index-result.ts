@@ -31,6 +31,14 @@ export interface IndexPhaseMetric {
   readonly durationMs: number
 }
 
+/** Coverage projection counts and elapsed time. */
+export interface SpecCoverageResolutionMetric extends IndexPhaseMetric {
+  /** All symbol-qualified link occurrences, including missing-file links. */
+  readonly totalReferences: number
+  /** Distinct eligible semantic requests submitted to the resolver. */
+  readonly uniqueReferences: number
+}
+
 /** Named semantic and persistence phase metrics for performance diagnostics. */
 export interface IndexPhaseMetrics {
   readonly importResolution: IndexPhaseMetric
@@ -40,6 +48,7 @@ export interface IndexPhaseMetrics {
   readonly hierarchyOverrides: IndexPhaseMetric
   readonly persistence: IndexPhaseMetric
   readonly searchIndexRebuild: IndexPhaseMetric
+  readonly specCoverageResolution: SpecCoverageResolutionMetric
 }
 
 /** Stable reason why one persisted implementation link could not become coverage. */

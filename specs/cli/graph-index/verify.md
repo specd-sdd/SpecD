@@ -293,8 +293,8 @@
 
 #### Scenario: graph section present in CLI reference
 
-- **WHEN** `docs/cli/cli-reference.md` is inspected
-- **THEN** a `## graph` section exists covering `index`, `search`, `hotspots`, `stats`, `impact`, and `why`
+- **WHEN** `docs/cli/graph.md` is inspected
+- **THEN** the graph command documentation covers `index`, `search`, `hotspots`, `stats`, `impact`, and `why` in their respective sections
 
 #### Scenario: graph index flags documented
 
@@ -316,6 +316,12 @@
 - **WHEN** the `graph index` documentation is read
 - **THEN** text-mode `importDiagnostics` presentation and structured-object exposure are described
 - **AND** phase-aware `worker-silent` warnings are described so file blame applies only during file processing
+
+#### Scenario: Coverage phase and counts are documented
+
+- **GIVEN** graph command documentation
+- **WHEN** a reader checks graph index telemetry
+- **THEN** the new coverage progress phase, metric counts and duration, and committed-reader incremental behavior are explained
 
 ### Requirement: Indexing behaviour
 
@@ -444,3 +450,23 @@
 - **WHEN** `graph index` runs in text and structured modes
 - **THEN** SDK/provider repair performs the rebuild
 - **AND** output includes stable full-rebuild flag, reason, and coverage/error counts
+
+### Requirement: Coverage resolution telemetry presentation
+
+#### Scenario: Text progress and metric counts describe coverage
+
+- **GIVEN** an isolated index emits coverage progress and a result with distinct total and unique counts
+- **WHEN** the text command displays progress and summary
+- **THEN** coverage is shown before bulk loading and duration and both reference counts appear
+
+#### Scenario: Coverage silence has correct attribution
+
+- **GIVEN** a prior file activity event followed by coverage phase progress and a worker silence event
+- **WHEN** the CLI renders the warning
+- **THEN** the warning identifies coverage resolution and elapsed silence without file-specific blame or exclusion hints
+
+#### Scenario: Structured results preserve coverage metrics without progress
+
+- **GIVEN** equivalent index results in JSON and TOON modes
+- **WHEN** they are serialized
+- **THEN** the new phase metric retains count, duration and total/unique references and stdout contains only structured data

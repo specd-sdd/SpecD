@@ -33,7 +33,9 @@
         "FileSummary",
         "DocumentSummary",
         "SpecSummary",
-        "SymbolSummary"
+        "SymbolSummary",
+        "IndexWriteSession",
+        "CompatibilityIndexWriteSession"
       ]
     },
     {
@@ -147,40 +149,81 @@
     },
     {
       "file": "code-graph:src/public.ts"
+    },
+    {
+      "file": "code-graph:src/domain/ports/symbol-reference-reader.ts",
+      "symbols": [
+        "SymbolReferenceReader",
+        "ExactPhysicalSymbolReader",
+        "LogicalDeclaration",
+        "LogicalSymbolLookup",
+        "PublicBindingLookup",
+        "LocalBindingLookup"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/services/reference-fact-order.ts",
+      "symbols": [
+        "normalizeLogicalSymbol",
+        "normalizeLogicalDeclaration",
+        "normalizePublicBinding",
+        "normalizeLocalBinding",
+        "compareCodeUnits",
+        "compareLogicalSymbols",
+        "compareLogicalDeclarations",
+        "compareDeclarationsWithinTarget",
+        "comparePublicBindings",
+        "compareLocalBindings",
+        "compareResolutionSteps",
+        "compareIndexCoverage"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/errors/scoped-coverage-unsupported-error.ts",
+      "symbols": ["ScopedCoverageUnsupportedError"]
+    },
+    {
+      "file": "code-graph:test/domain/ports/symbol-reference-reader.contract.ts"
+    },
+    {
+      "file": "code-graph:test/application/services/session-reference-store.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/errors/index.ts"
     }
   ],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Backend-neutral GraphStore port: atomic upserts/generations, symbol contracts, exact batches, filtered impact, freshness, indexed search.",
+      "value": "Backend-neutral GraphStore: atomic generations, staged bulk writes, metadata-only summaries, exact batches, contracts, freshness, search.",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:c74bedc575a14adc0fd20e3c37982d4eb4f6341dc03884cb3b305a5f438242ad",
-          "lastModified": "2026-11-30T18:30:41.525Z"
+          "hash": "sha256:6eb6f13c8ee7a7a66df2e99a79819ae47662060bab3c939d037cda57fed74870",
+          "lastModified": "2026-12-18T13:51:35.386Z"
         },
         "verify.md": {
-          "hash": "sha256:0033f9b8c0653f0d5cc921f17f39771f4cc414bbd9e93fc6fcd83871eb1e82cf",
-          "lastModified": "2026-11-30T18:32:44.823Z"
+          "hash": "sha256:07b561a91a385bd914b48e7ea9debe0055f4a7218bb1be66c18dfa7a4b527015",
+          "lastModified": "2026-12-18T14:01:09.631Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# Graph Store\n\n## Rules\n- Abstract `GraphStore(storagePath)` in `domain/ports/`; concrete infrastructure owns schema/layout/backend.\n- Persist Files (canonical + project-relative paths, content, category `source|test|ignored`, `description`; never `embedding`), Symbols (incl. seven optional contract fields: `declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap` + cleaned `comment`), logical symbols/declarations/bindings, Specs, Documents, relation families (`IMPORTS`, `DEFINES`, `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `EXPORTS`, `DEPENDS_ON`, `COVERS_FILE`, `COVERS_SYMBOL`, `EXTENDS`, `IMPLEMENTS`, `OVERRIDES`, `RETURNS`, `THROWS`), observations, coverage, statistics, VCS ref, fingerprint, generation.\n- Incremental indexing matches `contentHash` before updates. `COVERS_SYMBOL` targets current logical symbol IDs only; never stale flag; reject missing spec/logical endpoints; never declaration IDs as logical targets; unresolved → `SYMBOL_NOT_FOUND` diagnostic, not persisted.\n- `open()` explicit, non-destructive; corruption/incompatibility → typed recoverable error. `close()` idempotent, closed after partial failure.\n- `recreate()` requires closed store, replaces persistence, rotates generation, stays closed. `clear()` requires healthy open store; removes every logical artifact/index/fact/observation/latch/fingerprint/ref affecting reindex; preserves generation.\n- Providers cache generation at open; detect external replacement before reads.\n- `upsertFile(file,symbols,relations)` atomically replaces file slice; failure preserves prior. `addRelations` additive (cross-file). `removeFile` atomically removes file, symbols, endpoint relations. Category defaults `source`. Writes persist `description` + symbol contract fields.\n- Query contract: single/batch/all nodes; dependency/hierarchy/import/coverage reads; `findSymbols` by name/kind/file/comment/category (`caseSensitive` default false); exact project-relative file lookup. `findSymbols`+`filePath` → deterministic order: construct start line, column, then `id`.\n- `getCallers`/`getCallees` cover `SYMBOL_DEPENDENCY_RELATION_TYPES` (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`). `getIncomingSymbolDependencies()` replaces `getSymbolCallers()`; each row: `symbol` (with contract fields), `dependentSymbolId`, `dependentLogicalId?`, `dependentFilePath`. Store joins only; hotspot service owns risk-unit dedupe/cross-workspace aggregation.\n- `RETURNS`/`THROWS` share endpoint validation with `CALLS`/`CONSTRUCTS`/`USES_TYPE` (physical symbol → physical symbol or `public_bindings`) via `SYMBOL_DEPENDENCY_RELATION_TYPES` from `code-graph:symbol-model`.\n- Exact batches `getSymbolsByIds`, `getFilesByPaths`, `getDocumentsByPaths`, `getSpecsByIds`: arbitrary order, dedupe first occurrence, omit missing, preserve request order, empty avoids work, no call per identity. Reads return `description` + contract fields; no new outline/detail APIs.\n- Batch incoming/outgoing symbol relations: IDs+types; support dependency/hierarchy families; deterministic source/type/target order; dedupe; omit unknown; empty avoids work; logical batch not per ID/type.\n- Batch logical/declaration boundary: declarations by logical IDs, mappings by declaration IDs, logical/declaration nodes; fields explicitly distinguish identity domains; unmapped declaration omitted from mappings but still physical-retrievable.\n- Filtered-impact input: result types, kinds, workspace inclusion/exclusion, category admission, target, direction, resource, depth. Categories default source; exclusions win; empty inclusion admits all; depth zero supports coverage. Backend applies type/kind/category/workspace predicates physically — never unrestricted candidates for TypeScript filtering. Worker/batch protocols preserve filters.\n- Persist structured reference facts: workspace, surface, simple name, symbol space, owner, `MemberSemantics`, declarations, public/local bindings, provenance, coverage. Distinct bindings/routes remain distinct.\n- Member lookup = equality over workspace/surface/name/space/owner/`MemberSemantics`; no `memberForm`; no canonical-ID parsing. Owned logical symbols persist `qualified_name`; equality lookup returns all matches; no FTS/alias table.\n- Public bindings addressable by surface/exported name/space/target (cross-workspace target OK).\n- Reverse coverage batches canonical file paths or logical-symbol IDs; deterministic source/type/target order; empty avoids work; logical coverage retains declaration evidence metadata; physical declaration ID MUST NOT match as logical.\n- Search symbols/specs/documents: exact canonical identity → exact primary/alternate name → structured component → prefix/suffix/substring identity → body-only relevance. Shared lexical expansion preserves originals; splits whitespace, `:`, `/`, `_`, `.`, `-`, CamelCase/PascalCase; more matched identity tokens rank higher. Filters before limits; generic FTS remains. Snippets include 1-based line ranges. `rebuildFtsIndexes()` for explicit maintenance.\n- Symbol FTS indexes `declarationText`, `returnTypeSupplement`, `throwsSupplement` + name/binding/`comment` (no double-count tokens already in `declarationText`). `FileNode.description` NOT in symbol FTS. Primary-identity/name tiers beat textual bm25.\n- Source-content candidate query over persisted `FileNode.content`: normalized/raw/expanded terms, category limit, filters/exclusions, snippet preference. Substring index ≥3 chars; bounded fallback shorter. Never return all files for app scanning; merge/provenance/suppression/ranking/grouping/limits stay application-owned. Persist complete construct/selection ranges.\n- Deterministic complete reference-fact snapshot + batched direct-affected-file query for incremental hydration without per-symbol/relation calls.\n- Statistics: node counts, per-`RelationType` counts, languages, last index time/ref, fingerprint.\n- Spec upsert/removal atomically replaces spec-owned `DEPENDS_ON`/coverage.\n- `IndexedInputObservation`: workspace/resource/input/logical locator/hash/stamps or revision/stale flag. Batch compare-and-set prevents pre-reindex assessments mutating new evidence. Per-workspace/global `knownStaleSinceLastIndex` latches monotonic; only successful index clears; unknown never persists stale.\n- Bulk index: one session, bounded chunks for every node/fact/observation/relation family, batched endpoint/hierarchy validation, dedupe relations across chunks, one atomic commit, one search rebuild; failure exposes no partial generation.\n- Incompatible schema rejects reads; authorized repair recreates, rotates generation, fully rebuilds graph/search. No incremental migration required.\n\n## Constraints\n- Abstract class, not interface; backend-neutral contract.\n- Closed operations raise `StoreNotOpenError`.\n- File-level and logical-generation mutations atomic.\n- No prescribed engine, schema, tables, worker messages, filenames, or caller-managed deletion.\n- Errors: `SpecdCodeGraphError` → `SpecdError` from `@specd/core` (`code-graph:symbol-model`).",
+      "value": "# Graph Store\n\n## Rules\n- Abstract `GraphStore(storagePath)` in `domain/ports/`; concrete infrastructure owns schema/layout/backend.\n- Persist Files (canonical + project-relative paths, content, category `source|test|ignored`, `description`; never `embedding`), Symbols (incl. seven optional contract fields: `declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap` + cleaned `comment`), logical symbols/declarations/bindings, Specs, Documents, relation families (`IMPORTS`, `DEFINES`, `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `EXPORTS`, `DEPENDS_ON`, `COVERS_FILE`, `COVERS_SYMBOL`, `EXTENDS`, `IMPLEMENTS`, `OVERRIDES`, `RETURNS`, `THROWS`), observations, coverage, statistics, VCS ref, fingerprint, generation.\n- Incremental indexing matches `contentHash` before updates. `COVERS_SYMBOL` targets current logical symbol IDs only; never stale flag; reject missing spec/logical endpoints; never declaration IDs as logical targets; unresolved → `SYMBOL_NOT_FOUND` diagnostic, not persisted.\n- `open()` explicit, non-destructive; corruption/incompatibility → typed recoverable error. `close()` idempotent, closed after partial failure.\n- `recreate()` requires closed store, replaces persistence, rotates generation, stays closed. `clear()` requires healthy open store; removes every logical artifact/index/fact/observation/latch/fingerprint/ref affecting reindex; preserves generation.\n- Providers cache generation at open; detect external replacement before reads.\n- `upsertFile(file,symbols,relations)` atomically replaces file slice; failure preserves prior. `addRelations` additive (cross-file). `removeFile` atomically removes file, symbols, endpoint relations. Category defaults `source`. Writes persist `description` + symbol contract fields.\n- Query contract: single/batch/all nodes; dependency/hierarchy/import/coverage reads; `findSymbols` by name/kind/file/comment/category (`caseSensitive` default false); exact project-relative file lookup. `findSymbols`+`filePath` → deterministic order: construct start line, column, then `id`.\n- `getCallers`/`getCallees` cover `SYMBOL_DEPENDENCY_RELATION_TYPES` (`CALLS`, `CONSTRUCTS`, `USES_TYPE`, `RETURNS`, `THROWS`). `getIncomingSymbolDependencies()` replaces `getSymbolCallers()`; each row: `symbol` (with contract fields), `dependentSymbolId`, `dependentLogicalId?`, `dependentFilePath`. Store joins only; hotspot service owns risk-unit dedupe/cross-workspace aggregation.\n- `RETURNS`/`THROWS` share endpoint validation with `CALLS`/`CONSTRUCTS`/`USES_TYPE` (physical symbol → physical symbol or `public_bindings`) via `SYMBOL_DEPENDENCY_RELATION_TYPES` from `code-graph:symbol-model`.\n- Summary queries `getAllFileSummaries()` (`path`, `projectRelativePath`, `language`, `contentHash`, `workspace`, `category`, `namespace`, `namespaceSeparator`; omit content/description), `getAllDocumentSummaries()` (`path`, `projectRelativePath`, `contentHash`, `workspace`; omit content), `getAllSpecSummaries()` (`specId`, `path`, `title`, `contentHash`, `workspace`; omit content/full description), `findSymbolSummaries(filter)` (same criteria/order as `findSymbols`; `id`, `name`, `kind`, `filePath`, `parentId`, `line`, `column`, `endLine`, `endColumn`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`; omit comment, declaration/return/throws text, selectionRange, projectRelativePath). Summary reads preserve full-node filtering/order; no full contents or persistence-only symbol text.\n- Exact batches `getSymbolsByIds`, `getFilesByPaths`, `getDocumentsByPaths`, `getSpecsByIds`: arbitrary order, dedupe first occurrence, omit missing, preserve request order, empty avoids work, no call per identity; exact batch retrieval must not re-implement display-path derivation (config owns it). Full-node reads return `description` + contract fields; no new outline/detail APIs.\n- Batch incoming/outgoing symbol relations: IDs+types; support dependency/hierarchy families; deterministic source/type/target order; dedupe; omit unknown; empty avoids work; logical batch not per ID/type.\n- Batch logical/declaration boundary: declarations by logical IDs, mappings by declaration IDs, logical/declaration nodes; fields explicitly distinguish identity domains; unmapped declaration omitted from mappings but still physical-retrievable.\n- Filtered-impact input: result types, kinds, workspace inclusion/exclusion, category admission, target, direction, resource, depth. Categories default source; exclusions win; empty inclusion admits all; depth zero supports coverage. Backend applies type/kind/category/workspace predicates physically — never unrestricted candidates for TypeScript filtering. Worker/batch protocols preserve filters.\n- Persist structured reference facts: workspace, surface, simple name, symbol space, owner, `MemberSemantics`, declarations, public/local bindings, provenance, coverage. Distinct bindings/routes remain distinct.\n- Member lookup = equality over workspace/surface/name/space/owner/`MemberSemantics`; no `memberForm`; no canonical-ID parsing. Owned logical symbols persist `qualified_name`; equality lookup returns all matches; no FTS/alias table.\n- Public bindings addressable by surface/exported name/space/target (cross-workspace target OK).\n- Reverse coverage batches canonical file paths or logical-symbol IDs; deterministic source/type/target order; empty avoids work; logical coverage retains declaration evidence metadata; physical declaration ID MUST NOT match as logical.\n- Search symbols/specs/documents: exact canonical identity → exact primary/alternate name → structured component → prefix/suffix/substring identity → body-only relevance. Shared lexical expansion preserves originals; splits whitespace, `:`, `/`, `_`, `.`, `-`, CamelCase/PascalCase; more matched identity tokens rank higher. Filters before limits; generic FTS remains. Snippets include 1-based line ranges. `rebuildFtsIndexes()` for explicit maintenance.\n- Symbol FTS indexes `declarationText`, `returnTypeSupplement`, `throwsSupplement` + name/binding/`comment` (no double-count tokens already in `declarationText`). `FileNode.description` NOT in symbol FTS. Primary-identity/name tiers beat textual bm25.\n- Source-content candidate query over persisted `FileNode.content`: normalized/raw/expanded terms, category limit, filters/exclusions, snippet preference. Substring index ≥3 chars; bounded fallback shorter. Never return all files for app scanning; merge/provenance/suppression/ranking/grouping/limits stay application-owned. Persist complete construct/selection ranges.\n- Deterministic complete reference-fact snapshot + batched direct-affected-file query for incremental hydration without per-symbol/relation calls.\n- Statistics: node counts, per-`RelationType` counts, languages, last index time/ref, fingerprint.\n- Spec upsert/removal atomically replaces spec-owned `DEPENDS_ON`/coverage.\n- `IndexedInputObservation`: workspace/resource/input/logical locator/hash/stamps or revision/stale flag. Batch compare-and-set prevents pre-reindex assessments mutating new evidence. Per-workspace/global `knownStaleSinceLastIndex` latches monotonic; only successful index clears; unknown never persists stale.\n- Bulk index: one session, bounded chunks for every node/fact/observation/relation family, batched endpoint/hierarchy validation, dedupe relations across chunks, one atomic commit, one search rebuild after commit; failure exposes no partial generation. Stage incoming chunks; no full generation payloads/raw file/document/spec contents retained in host/worker JS heap across chunks. Post-commit index rebuild never materializes full corpus in JS memory.\n- Incompatible schema rejects reads; authorized repair recreates, rotates generation, fully rebuilds graph/search. No incremental migration required.\n\n## Constraints\n- Abstract class, not interface; backend-neutral contract.\n- Closed operations raise `StoreNotOpenError`.\n- File-level and logical-generation mutations atomic.\n- No prescribed engine, schema, tables, worker messages, filenames, or caller-managed deletion.\n- Errors: `SpecdCodeGraphError` → `SpecdError` from `@specd/core` (`code-graph:symbol-model`).",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:c74bedc575a14adc0fd20e3c37982d4eb4f6341dc03884cb3b305a5f438242ad",
-          "lastModified": "2026-11-30T18:30:41.525Z"
+          "hash": "sha256:6eb6f13c8ee7a7a66df2e99a79819ae47662060bab3c939d037cda57fed74870",
+          "lastModified": "2026-12-18T13:51:35.386Z"
         },
         "verify.md": {
-          "hash": "sha256:0033f9b8c0653f0d5cc921f17f39771f4cc414bbd9e93fc6fcd83871eb1e82cf",
-          "lastModified": "2026-11-30T18:32:44.823Z"
+          "hash": "sha256:07b561a91a385bd914b48e7ea9debe0055f4a7218bb1be66c18dfa7a4b527015",
+          "lastModified": "2026-12-18T14:01:09.631Z"
         }
       }
     }

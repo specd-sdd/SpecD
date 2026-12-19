@@ -1,0 +1,61 @@
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: CLI reference documentation$'
+  content: |
+    #### Scenario: graph section present in CLI reference
+
+    - **WHEN** `docs/cli/graph.md` is inspected
+    - **THEN** the graph command documentation covers `index`, `search`, `hotspots`, `stats`, `impact`, and `why` in their respective sections
+
+    #### Scenario: graph index flags documented
+
+    - **WHEN** the `### graph index` subsection is read
+    - **THEN** `--exclude-path`, `--force`, `--config`, `--path`, and `--format` are documented with descriptions
+    - **AND** project-global `graph.includePaths`, global `graph.excludePaths`, and workspace `graph.respectGitignore` / `graph.allowedPaths` behavior are explained
+    - **AND** the bootstrap-only nature of `--path` and no-config fallback is stated
+
+    #### Scenario: Size limit configuration is documented
+
+    - **GIVEN** the CLI reference
+    - **WHEN** the `graph index` documentation is read
+    - **THEN** it documents `graph.maxFileBytes` and `graph.largeFilePaths`, the 256 KiB default, `0` disabling the limit, and the project and workspace scope
+    - **AND** it includes an example that indexes a specific large file through `graph.largeFilePaths`
+    - **AND** it describes the size-skip summary and the failure causes
+
+    #### Scenario: Import diagnostics and phase-aware silence are documented
+
+    - **WHEN** the `graph index` documentation is read
+    - **THEN** text-mode `importDiagnostics` presentation and structured-object exposure are described
+    - **AND** phase-aware `worker-silent` warnings are described so file blame applies only during file processing
+
+    #### Scenario: Coverage phase and counts are documented
+
+    - **GIVEN** graph command documentation
+    - **WHEN** a reader checks graph index telemetry
+    - **THEN** the new coverage progress phase, metric counts and duration, and committed-reader incremental behavior are explained
+- op: added
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+  content: |
+    ### Requirement: Coverage resolution telemetry presentation
+
+    #### Scenario: Text progress and metric counts describe coverage
+
+    - **GIVEN** an isolated index emits coverage progress and a result with distinct total and unique counts
+    - **WHEN** the text command displays progress and summary
+    - **THEN** coverage is shown before bulk loading and duration and both reference counts appear
+
+    #### Scenario: Coverage silence has correct attribution
+
+    - **GIVEN** a prior file activity event followed by coverage phase progress and a worker silence event
+    - **WHEN** the CLI renders the warning
+    - **THEN** the warning identifies coverage resolution and elapsed silence without file-specific blame or exclusion hints
+
+    #### Scenario: Structured results preserve coverage metrics without progress
+
+    - **GIVEN** equivalent index results in JSON and TOON modes
+    - **WHEN** they are serialized
+    - **THEN** the new phase metric retains count, duration and total/unique references and stdout contains only structured data

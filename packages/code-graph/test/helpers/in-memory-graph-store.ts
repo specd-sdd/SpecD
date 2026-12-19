@@ -1,8 +1,23 @@
+import {
+  compareLogicalSymbols,
+  compareLogicalDeclarations,
+  compareDeclarationsWithinTarget,
+  comparePublicBindings,
+  compareLocalBindings,
+  compareResolutionSteps,
+  compareIndexCoverage,
+  normalizeLogicalSymbol,
+  normalizeLogicalDeclaration,
+  normalizePublicBinding,
+  normalizeLocalBinding,
+} from '../../src/domain/services/reference-fact-order.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   GraphStore,
+  type IndexWriteSession,
+  type IndexWriteSessionMetadata,
   type FileSummary,
   type DocumentSummary,
   type SpecSummary,
@@ -30,13 +45,13 @@ import {
   SYMBOL_DEPENDENCY_RELATION_TYPES,
 } from '../../src/domain/value-objects/relation-type.js'
 import { type SearchOptions } from '../../src/domain/value-objects/search-options.js'
+import { BulkSessionStateError } from '../../src/domain/errors/bulk-session-state-error.js'
 import { StoreNotOpenError } from '../../src/domain/errors/store-not-open-error.js'
 import { GraphStoreRecreateRequiresClosedError } from '../../src/domain/errors/graph-store-recreate-requires-closed-error.js'
 import { expandSearchQuery } from '../../src/domain/services/expand-search-query.js'
 import { expandSymbolName } from '../../src/domain/services/expand-symbol-name.js'
 import { matchesExclude } from '../../src/domain/services/matches-exclude.js'
 import {
-  deriveQualifiedName,
   type LocalBinding,
   type LogicalSymbol,
   type PublicBinding,
@@ -100,6 +115,29 @@ function matchesExpectedObservation(
     observation.generation === update.expectedGeneration &&
     observation.lastObservedRevision === update.expectedRevision
   )
+}
+
+/** Returns the compatibility writer's bound staging operations. */
+function sessionMethods(session: IndexWriteSession): IndexWriteSession {
+  return {
+    writeFiles: session.writeFiles.bind(session),
+    writeDocuments: session.writeDocuments.bind(session),
+    writeSymbols: session.writeSymbols.bind(session),
+    writeSpecs: session.writeSpecs.bind(session),
+    writeReferenceFacts: session.writeReferenceFacts.bind(session),
+    writeObservations: session.writeObservations.bind(session),
+    writeRelations: session.writeRelations.bind(session),
+    removeFiles: session.removeFiles.bind(session),
+    removeDocuments: session.removeDocuments.bind(session),
+    removeSpecs: session.removeSpecs.bind(session),
+    commit: session.commit.bind(session),
+    rollback: session.rollback.bind(session),
+  }
+}
+
+/** Returns true for implementation coverage edges. */
+function isImplementationCoverage(relation: Relation): boolean {
+  return relation.type === RelationType.CoversFile || relation.type === RelationType.CoversSymbol
 }
 
 export class InMemoryGraphStore extends GraphStore {
@@ -288,6 +326,119 @@ export class InMemoryGraphStore extends GraphStore {
     }
   }
 
+  /** Creates a shadow generation and publishes only after all staged operations succeed. */
+  override beginBulkIndexSession(metadata: IndexWriteSessionMetadata = {}): IndexWriteSession {
+    this.ensureOpen()
+    const shadow = new InMemoryGraphStore(this.storagePath)
+    shadow._isOpen = true
+    shadow.copyGraphStateFrom(this)
+    // Preserve failure-injection overrides and spies used by indexer tests while
+    // invoking them on the shadow state rather than mutating the committed state.
+    shadow.bulkLoad = this.bulkLoad
+    shadow.replaceReferenceFacts = this.replaceReferenceFacts
+    const session = GraphStore.prototype.beginBulkIndexSession.call(shadow, metadata)
+    const scoped = new Set<string>()
+    const updatedSpecs = new Set<string>()
+    const removedSpecs = new Set<string>()
+    const stagedCoverage: Relation[] = []
+    let scopedMode = false
+    let finished = false
+    const assertActive = (): void => {
+      if (finished) throw new BulkSessionStateError('Bulk index session is already finished')
+    }
+    return {
+      ...sessionMethods(session),
+      replaceSpecCoverage: async (specIds) => {
+        assertActive()
+        scopedMode = true
+        for (const id of specIds) scoped.add(id)
+      },
+      writeSpecs: async (specs) => {
+        assertActive()
+        await session.writeSpecs(specs)
+        for (const spec of specs) updatedSpecs.add(spec.specId)
+      },
+      removeSpecs: async (ids) => {
+        assertActive()
+        await session.removeSpecs(ids)
+        for (const id of ids) removedSpecs.add(id)
+      },
+      writeRelations: async (relations) => {
+        assertActive()
+        await session.writeRelations(relations)
+        stagedCoverage.push(...relations.filter(isImplementationCoverage))
+      },
+      commit: async () => {
+        assertActive()
+        finished = true
+        const retainedCoverage =
+          scopedMode && metadata.replaceCodeGraph !== true
+            ? shadow.relations.filter(
+                (relation) =>
+                  isImplementationCoverage(relation) &&
+                  !scoped.has(relation.source) &&
+                  !removedSpecs.has(relation.source),
+              )
+            : []
+        if (scopedMode) {
+          shadow.relations = shadow.relations.filter(
+            (relation) =>
+              !isImplementationCoverage(relation) &&
+              !(relation.type === RelationType.DependsOn && updatedSpecs.has(relation.source)),
+          )
+        }
+        await session.commit()
+        if (scopedMode) {
+          const validCoverage = [...retainedCoverage, ...stagedCoverage].filter(
+            (relation) =>
+              shadow.specs.has(relation.source) &&
+              (relation.type === RelationType.CoversFile
+                ? shadow.files.has(relation.target)
+                : shadow.logicalSymbols.has(relation.target)),
+          )
+          const unique = new Map(
+            validCoverage.map((relation) => [
+              JSON.stringify([relation.source, relation.target, relation.type]),
+              relation,
+            ]),
+          )
+          shadow.relations = [
+            ...shadow.relations.filter((relation) => !isImplementationCoverage(relation)),
+            ...unique.values(),
+          ]
+        }
+        this.ensureOpen()
+        this.copyGraphStateFrom(shadow)
+      },
+      rollback: async () => {
+        assertActive()
+        finished = true
+        await session.rollback()
+      },
+    }
+  }
+
+  /** Copies mutable generation containers without sharing their map/array state. */
+  private copyGraphStateFrom(source: InMemoryGraphStore): void {
+    this.files = new Map(source.files)
+    this.documents = new Map(source.documents)
+    this.symbols = new Map(source.symbols)
+    this.specs = new Map(source.specs)
+    this.relations = [...source.relations]
+    this.logicalSymbols = new Map(source.logicalSymbols)
+    this.declarationsByLogicalSymbol = new Map(source.declarationsByLogicalSymbol)
+    this.declarationsByPhysicalSymbol = new Map(source.declarationsByPhysicalSymbol)
+    this.publicBindings = new Map(source.publicBindings)
+    this.localBindings = new Map(source.localBindings)
+    this.resolutionStepsBySource = new Map(source.resolutionStepsBySource)
+    this.coverageByFilePath = new Map(source.coverageByFilePath)
+    this.indexedInputObservations = new Map(source.indexedInputObservations)
+    this.freshnessLatches = new Map(source.freshnessLatches)
+    this._lastIndexedAt = source._lastIndexedAt
+    this._lastIndexedRef = source._lastIndexedRef
+    this._graphFingerprint = source._graphFingerprint
+  }
+
   async getIndexedInputObservations(
     resources: readonly IndexedResourceKey[],
   ): Promise<readonly IndexedInputObservation[]> {
@@ -349,14 +500,20 @@ export class InMemoryGraphStore extends GraphStore {
         relation.type !== RelationType.CoversFile && relation.type !== RelationType.CoversSymbol,
     )
 
-    const logicalSymbols = new Map(facts.logicalSymbols.map((symbol) => [symbol.id, symbol]))
+    const logicalSymbols = new Map(
+      facts.logicalSymbols.map((symbol) => [symbol.id, normalizeLogicalSymbol(symbol)]),
+    )
     const declarationsByLogicalSymbol = new Map<string, LogicalDeclaration[]>()
     const declarationsByPhysicalSymbol = new Map<string, LogicalDeclaration>()
-    for (const declaration of facts.declarations) {
+    for (const rawDeclaration of facts.declarations) {
+      const declaration = normalizeLogicalDeclaration(rawDeclaration)
       const existing = declarationsByLogicalSymbol.get(declaration.logicalSymbolId) ?? []
       existing.push(declaration)
       declarationsByLogicalSymbol.set(declaration.logicalSymbolId, existing)
-      declarationsByPhysicalSymbol.set(declaration.declaration.symbolId, declaration)
+      const previous = declarationsByPhysicalSymbol.get(declaration.declaration.symbolId)
+      if (previous === undefined || compareLogicalDeclarations(declaration, previous) < 0) {
+        declarationsByPhysicalSymbol.set(declaration.declaration.symbolId, declaration)
+      }
     }
     const resolutionStepsBySource = new Map<string, ResolutionStep[]>()
     for (const step of facts.steps) {
@@ -368,8 +525,12 @@ export class InMemoryGraphStore extends GraphStore {
     this.logicalSymbols = logicalSymbols
     this.declarationsByLogicalSymbol = declarationsByLogicalSymbol
     this.declarationsByPhysicalSymbol = declarationsByPhysicalSymbol
-    this.publicBindings = new Map(facts.publicBindings.map((binding) => [binding.id, binding]))
-    this.localBindings = new Map(facts.localBindings.map((binding) => [binding.id, binding]))
+    this.publicBindings = new Map(
+      facts.publicBindings.map((binding) => [binding.id, normalizePublicBinding(binding)]),
+    )
+    this.localBindings = new Map(
+      facts.localBindings.map((binding) => [binding.id, normalizeLocalBinding(binding)]),
+    )
     this.resolutionStepsBySource = resolutionStepsBySource
     this.coverageByFilePath = new Map(
       facts.coverage.map((coverage) => [coverage.filePath, coverage]),
@@ -420,7 +581,7 @@ export class InMemoryGraphStore extends GraphStore {
     const names = new Set(qualifiedNames)
     return [...this.logicalSymbols.values()]
       .flatMap((symbol) => {
-        const spelling = symbol.qualifiedName ?? deriveQualifiedName(symbol, this.logicalSymbols)
+        const spelling = symbol.qualifiedName
         if (spelling === undefined || !names.has(spelling)) return []
         return [symbol.qualifiedName === spelling ? symbol : { ...symbol, qualifiedName: spelling }]
       })
@@ -496,19 +657,19 @@ export class InMemoryGraphStore extends GraphStore {
     return [...new Set(filePaths)]
       .map((filePath) => this.coverageByFilePath.get(filePath))
       .filter((coverage): coverage is IndexCoverage => coverage !== undefined)
-      .sort((left, right) => left.filePath.localeCompare(right.filePath))
+      .sort(compareIndexCoverage)
   }
 
   async getAllIndexCoverage(): Promise<IndexCoverage[]> {
     this.ensureOpen()
-    return [...this.coverageByFilePath.values()].sort((left, right) =>
-      left.filePath.localeCompare(right.filePath),
-    )
+    return [...this.coverageByFilePath.values()].sort(compareIndexCoverage)
   }
 
   async upsertSpec(spec: SpecNode, relations: Relation[]): Promise<void> {
     this.ensureOpen()
-    await this.removeSpec(spec.specId)
+    this.relations = this.relations.filter(
+      (relation) => relation.source !== spec.specId || relation.type !== RelationType.DependsOn,
+    )
     this.specs.set(spec.specId, spec)
     this.relations.push(...relations)
   }
@@ -1563,98 +1724,4 @@ function matchesLocalBindingLookup(binding: LocalBinding, lookup: LocalBindingLo
     (lookup.scopeId === undefined || binding.scopeId === lookup.scopeId) &&
     (lookup.space === undefined || binding.space === lookup.space)
   )
-}
-
-function compareLogicalSymbols(left: LogicalSymbol, right: LogicalSymbol): number {
-  return compareStrings(
-    [
-      left.workspace,
-      left.surface,
-      left.ownerId ?? '',
-      left.space,
-      left.name,
-      left.memberSemantics?.kind ?? '',
-      left.memberSemantics?.dispatch ?? '',
-      left.memberSemantics?.accessor ?? '',
-      left.memberSemantics?.nativeKind ?? '',
-      left.id,
-    ],
-    [
-      right.workspace,
-      right.surface,
-      right.ownerId ?? '',
-      right.space,
-      right.name,
-      right.memberSemantics?.kind ?? '',
-      right.memberSemantics?.dispatch ?? '',
-      right.memberSemantics?.accessor ?? '',
-      right.memberSemantics?.nativeKind ?? '',
-      right.id,
-    ],
-  )
-}
-
-function compareLogicalDeclarations(left: LogicalDeclaration, right: LogicalDeclaration): number {
-  return compareStrings(
-    [
-      left.logicalSymbolId,
-      left.declaration.location.filePath,
-      String(left.declaration.location.line),
-      String(left.declaration.location.column),
-      left.declaration.symbolId,
-    ],
-    [
-      right.logicalSymbolId,
-      right.declaration.location.filePath,
-      String(right.declaration.location.line),
-      String(right.declaration.location.column),
-      right.declaration.symbolId,
-    ],
-  )
-}
-
-function compareDeclarationsWithinTarget(
-  left: LogicalDeclaration,
-  right: LogicalDeclaration,
-): number {
-  return compareStrings(
-    [
-      left.declaration.location.filePath,
-      String(left.declaration.location.line),
-      String(left.declaration.location.column),
-      left.declaration.symbolId,
-    ],
-    [
-      right.declaration.location.filePath,
-      String(right.declaration.location.line),
-      String(right.declaration.location.column),
-      right.declaration.symbolId,
-    ],
-  )
-}
-
-function comparePublicBindings(left: PublicBinding, right: PublicBinding): number {
-  return compareStrings(
-    [left.surface, left.exportedName, left.space, left.targetId ?? '', left.id],
-    [right.surface, right.exportedName, right.space, right.targetId ?? '', right.id],
-  )
-}
-
-function compareLocalBindings(left: LocalBinding, right: LocalBinding): number {
-  return compareStrings(
-    [left.filePath, left.scopeId, left.localName, left.space, left.targetId ?? '', left.id],
-    [right.filePath, right.scopeId, right.localName, right.space, right.targetId ?? '', right.id],
-  )
-}
-
-function compareResolutionSteps(left: ResolutionStep, right: ResolutionStep): number {
-  return compareStrings([left.fromId, left.toId, left.kind], [right.fromId, right.toId, right.kind])
-}
-
-function compareStrings(left: readonly string[], right: readonly string[]): number {
-  for (let index = 0; index < left.length; index += 1) {
-    const comparison = left[index]!.localeCompare(right[index]!)
-    if (comparison !== 0) return comparison
-  }
-  return 0
 }

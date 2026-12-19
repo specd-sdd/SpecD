@@ -1,3 +1,16 @@
+import {
+  compareLogicalSymbols,
+  compareLogicalDeclarations,
+  compareDeclarationsWithinTarget,
+  comparePublicBindings,
+  compareLocalBindings,
+  compareResolutionSteps,
+  compareIndexCoverage,
+  normalizeLogicalSymbol,
+  normalizeLogicalDeclaration,
+  normalizePublicBinding,
+  normalizeLocalBinding,
+} from '../../domain/services/reference-fact-order.js'
 import { mkdirSync, rmSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -109,6 +122,7 @@ export interface BulkStagingCommitOptions {
   readonly clearGraphStaleLatch?: boolean
   readonly hasReferenceFacts?: boolean
   readonly hasObservations?: boolean
+  readonly hasScopedCoverageReplacement?: boolean
 }
 
 const BULK_STAGE_TABLES = [
@@ -1505,15 +1519,17 @@ export class SQLiteGraphDatabase {
   ): LogicalDeclaration[] {
     if (declarationSymbolIds.length === 0) return []
     const orderedIds = [...new Set(declarationSymbolIds)]
-    const rowsBySymbolId = new Map<string, LogicalDeclarationRow>()
+    const rowsBySymbolId = new Map<string, LogicalDeclaration>()
     for (const chunk of chunksOf(orderedIds, getSqliteInputChunkSize(0))) {
       const placeholders = chunk.map(() => '?').join(', ')
       const rows = this.statement(
         `SELECT logical_symbol_id, symbol_id, file_path, line, column_number, end_line, end_column, kind, occurrence_form FROM logical_declarations WHERE symbol_id IN (${placeholders})`,
       ).all(...chunk) as LogicalDeclarationRow[]
       for (const row of rows) {
-        if (!rowsBySymbolId.has(row.symbol_id)) {
-          rowsBySymbolId.set(row.symbol_id, row)
+        const declaration = this.mapLogicalDeclarationRow(row)
+        const existing = rowsBySymbolId.get(row.symbol_id)
+        if (existing === undefined || compareLogicalDeclarations(declaration, existing) < 0) {
+          rowsBySymbolId.set(row.symbol_id, declaration)
         }
       }
     }
@@ -1521,7 +1537,7 @@ export class SQLiteGraphDatabase {
     for (const id of orderedIds) {
       const row = rowsBySymbolId.get(id)
       if (row) {
-        result.push(this.mapLogicalDeclarationRow(row))
+        result.push(row)
       }
     }
     return result
@@ -2446,7 +2462,10 @@ export class SQLiteGraphDatabase {
   upsertSpec(spec: SpecNode, relations: Relation[]): void {
     const db = this.ensureOpen()
     db.transaction(() => {
-      this.deleteSpecLocalState(db, spec.specId)
+      db.prepare('DELETE FROM relations WHERE source = ? AND type = ?').run(
+        spec.specId,
+        RelationType.DependsOn,
+      )
       this.insertSpec(db, spec)
       this.insertRelations(db, relations)
     })()
@@ -2867,7 +2886,7 @@ export class SQLiteGraphDatabase {
         reason: row.reason ?? undefined,
         capabilities: JSON.parse(row.capabilities_json) as string[],
       }))
-      .sort((left, right) => left.filePath.localeCompare(right.filePath))
+      .sort(compareIndexCoverage)
   }
 
   /**
@@ -2879,13 +2898,15 @@ export class SQLiteGraphDatabase {
     const rows = this.statement(
       'SELECT file_path, content_hash, status, reason, capabilities_json FROM index_coverage ORDER BY file_path',
     ).all() as IndexCoverageRow[]
-    return rows.map((row) => ({
-      filePath: row.file_path,
-      contentHash: row.content_hash ?? undefined,
-      status: row.status as IndexCoverage['status'],
-      reason: row.reason ?? undefined,
-      capabilities: JSON.parse(row.capabilities_json) as string[],
-    }))
+    return rows
+      .map((row) => ({
+        filePath: row.file_path,
+        contentHash: row.content_hash ?? undefined,
+        status: row.status as IndexCoverage['status'],
+        reason: row.reason ?? undefined,
+        capabilities: JSON.parse(row.capabilities_json) as string[],
+      }))
+      .sort(compareIndexCoverage)
   }
 
   /**
@@ -2975,7 +2996,8 @@ export class SQLiteGraphDatabase {
     db.exec(`
       CREATE TEMP TABLE stage_removals (
         kind TEXT NOT NULL,
-        id TEXT NOT NULL
+        id TEXT NOT NULL,
+        PRIMARY KEY (kind, id)
       );
       CREATE TEMP TABLE stage_files (
         path TEXT NOT NULL,
@@ -3411,13 +3433,13 @@ export class SQLiteGraphDatabase {
 
   /**
    * Stages removals into `temp.stage_removals`.
-   * @param kind - Resource kind (`file`, `document`, or `spec`).
+   * @param kind - Resource or coverage source kind.
    * @param ids - Identifiers to remove on commit.
    */
-  stageBulkRemovals(kind: 'file' | 'document' | 'spec', ids: readonly string[]): void {
+  stageBulkRemovals(kind: 'file' | 'document' | 'spec' | 'coverage', ids: readonly string[]): void {
     if (ids.length === 0) return
     const db = this.ensureOpen()
-    const stmt = db.prepare('INSERT INTO temp.stage_removals (kind, id) VALUES (?, ?)')
+    const stmt = db.prepare('INSERT OR IGNORE INTO temp.stage_removals (kind, id) VALUES (?, ?)')
     db.transaction(() => {
       for (const id of ids) {
         stmt.run(kind, id)
@@ -3455,8 +3477,9 @@ export class SQLiteGraphDatabase {
           );
           DELETE FROM symbols WHERE file_path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
           DELETE FROM relations
-          WHERE source IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
-             OR target IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
+          WHERE (source IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
+             OR target IN (SELECT id FROM temp.stage_removals WHERE kind = 'file'))
+             ${options.hasScopedCoverageReplacement === true ? "AND type NOT IN ('COVERS_FILE', 'COVERS_SYMBOL')" : ''};
           DELETE FROM file_content_fts WHERE path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
           DELETE FROM files WHERE path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
 
@@ -3569,12 +3592,19 @@ export class SQLiteGraphDatabase {
             workspace = excluded.workspace
         `)
 
+        if (options.hasScopedCoverageReplacement === true) {
+          db.exec(`DELETE FROM relations
+            WHERE type = 'DEPENDS_ON' AND source IN (SELECT spec_id FROM temp.stage_specs)`)
+        }
+
         if (options.hasReferenceFacts === true) {
           onProgress?.('reference-facts')
-          db.prepare('DELETE FROM relations WHERE type IN (?, ?)').run(
-            RelationType.CoversFile,
-            RelationType.CoversSymbol,
-          )
+          if (options.hasScopedCoverageReplacement !== true) {
+            db.prepare('DELETE FROM relations WHERE type IN (?, ?)').run(
+              RelationType.CoversFile,
+              RelationType.CoversSymbol,
+            )
+          }
           db.exec(`
             DELETE FROM resolution_steps;
             DELETE FROM local_bindings;
@@ -3657,6 +3687,16 @@ export class SQLiteGraphDatabase {
         }
 
         onProgress?.('relations')
+        if (options.hasScopedCoverageReplacement === true) {
+          db.exec(`
+            DELETE FROM relations
+            WHERE type IN ('COVERS_FILE', 'COVERS_SYMBOL')
+              AND (source IN (SELECT id FROM temp.stage_removals WHERE kind = 'coverage')
+                OR NOT EXISTS (SELECT 1 FROM specs WHERE spec_id = relations.source)
+                OR (type = 'COVERS_FILE' AND NOT EXISTS (SELECT 1 FROM files WHERE path = relations.target))
+                OR (type = 'COVERS_SYMBOL' AND NOT EXISTS (SELECT 1 FROM logical_symbols WHERE id = relations.target)));
+          `)
+        }
         db.exec(`
           INSERT INTO relations (source, target, type, metadata_json)
           SELECT r.source, r.target, r.type, r.metadata_json
@@ -5058,7 +5098,7 @@ export class SQLiteGraphDatabase {
    * @returns The result of map logical symbol row.
    */
   private mapLogicalSymbolRow(row: LogicalSymbolRow): LogicalSymbol {
-    return {
+    return normalizeLogicalSymbol({
       id: row.id,
       workspace: row.workspace,
       surface: row.surface,
@@ -5069,7 +5109,7 @@ export class SQLiteGraphDatabase {
       ...(row.qualified_name == null || row.qualified_name === ''
         ? {}
         : { qualifiedName: row.qualified_name }),
-    }
+    })
   }
 
   /**
@@ -5079,7 +5119,7 @@ export class SQLiteGraphDatabase {
    * @returns The result of map logical declaration row.
    */
   private mapLogicalDeclarationRow(row: LogicalDeclarationRow): LogicalDeclaration {
-    return {
+    return normalizeLogicalDeclaration({
       logicalSymbolId: row.logical_symbol_id,
       declaration: {
         logicalId: row.logical_symbol_id,
@@ -5099,7 +5139,7 @@ export class SQLiteGraphDatabase {
           (row.occurrence_form as DeclarationOccurrenceForm) ??
           DeclarationOccurrenceForm.Definition,
       },
-    }
+    })
   }
 
   /**
@@ -5109,13 +5149,13 @@ export class SQLiteGraphDatabase {
    * @returns The result of map public binding row.
    */
   private mapPublicBindingRow(row: PublicBindingRow): PublicBinding {
-    return {
+    return normalizePublicBinding({
       id: row.id,
       surface: row.surface,
       exportedName: row.exported_name,
       space: row.space,
       targetId: row.target_id ?? undefined,
-    }
+    })
   }
 
   /**
@@ -5125,7 +5165,7 @@ export class SQLiteGraphDatabase {
    * @returns The result of map local binding row.
    */
   private mapLocalBindingRow(row: LocalBindingRow): LocalBinding {
-    return {
+    return normalizeLocalBinding({
       id: row.id,
       filePath: row.file_path,
       scopeId: row.scope_id,
@@ -5138,7 +5178,7 @@ export class SQLiteGraphDatabase {
         endLine: row.end_line,
         endColumn: row.end_column,
       },
-    }
+    })
   }
 
   /**
@@ -5203,21 +5243,6 @@ function toIndexedInputObservation(row: IndexedInputObservationRow): IndexedInpu
 }
 
 /**
- * Executes compare strings operation.
- *
- * @param left - Left parameter.
- * @param right - Right parameter.
- * @returns The result of compare strings.
- */
-function compareStrings(left: readonly string[], right: readonly string[]): number {
-  for (let index = 0; index < left.length; index += 1) {
-    const comparison = left[index]!.localeCompare(right[index]!)
-    if (comparison !== 0) return comparison
-  }
-  return 0
-}
-
-/**
  * Rebuilds member semantics from the four nullable columns.
  * @param row - Logical-symbol table row.
  * @returns Member semantics, or undefined when the kind column is empty.
@@ -5268,41 +5293,6 @@ function isMemberAccessorValue(value: string): value is NonNullable<MemberSemant
 }
 
 /**
- * Orders logical symbols by workspace, surface, owner, space, and name.
- * @param left - First logical symbol.
- * @param right - Second logical symbol.
- * @returns Locale comparison result.
- */
-function compareLogicalSymbols(left: LogicalSymbol, right: LogicalSymbol): number {
-  return compareStrings(
-    [
-      left.workspace,
-      left.surface,
-      left.ownerId ?? '',
-      left.space,
-      left.name,
-      left.memberSemantics?.kind ?? '',
-      left.memberSemantics?.dispatch ?? '',
-      left.memberSemantics?.accessor ?? '',
-      left.memberSemantics?.nativeKind ?? '',
-      left.id,
-    ],
-    [
-      right.workspace,
-      right.surface,
-      right.ownerId ?? '',
-      right.space,
-      right.name,
-      right.memberSemantics?.kind ?? '',
-      right.memberSemantics?.dispatch ?? '',
-      right.memberSemantics?.accessor ?? '',
-      right.memberSemantics?.nativeKind ?? '',
-      right.id,
-    ],
-  )
-}
-
-/**
  * Orders symbols deterministically by location and identifier.
  * @param left - First symbol.
  * @param right - Second symbol.
@@ -5315,89 +5305,6 @@ function compareSymbolNodes(left: SymbolNode, right: SymbolNode): number {
     left.column - right.column ||
     left.id.localeCompare(right.id)
   )
-}
-
-/**
- * Executes compare logical declarations operation.
- *
- * @param left - Left parameter.
- * @param right - Right parameter.
- * @returns The result of compare logical declarations.
- */
-function compareLogicalDeclarations(left: LogicalDeclaration, right: LogicalDeclaration): number {
-  return compareStrings(
-    [
-      left.logicalSymbolId,
-      left.declaration.location.filePath,
-      String(left.declaration.location.line),
-      String(left.declaration.location.column),
-      left.declaration.symbolId,
-    ],
-    [
-      right.logicalSymbolId,
-      right.declaration.location.filePath,
-      String(right.declaration.location.line),
-      String(right.declaration.location.column),
-      right.declaration.symbolId,
-    ],
-  )
-}
-
-/**
- * Sorts declaration occurrences within one logical target by filePath, line, column, symbolId.
- * @param left - First logical declaration to compare.
- * @param right - Second logical declaration to compare.
- * @returns Negative, zero, or positive ordering value.
- */
-function compareDeclarationsWithinTarget(
-  left: LogicalDeclaration,
-  right: LogicalDeclaration,
-): number {
-  return (
-    left.declaration.location.filePath.localeCompare(right.declaration.location.filePath) ||
-    left.declaration.location.line - right.declaration.location.line ||
-    left.declaration.location.column - right.declaration.location.column ||
-    left.declaration.symbolId.localeCompare(right.declaration.symbolId)
-  )
-}
-
-/**
- * Executes compare public bindings operation.
- *
- * @param left - Left parameter.
- * @param right - Right parameter.
- * @returns The result of compare public bindings.
- */
-function comparePublicBindings(left: PublicBinding, right: PublicBinding): number {
-  return compareStrings(
-    [left.surface, left.exportedName, left.space, left.targetId ?? '', left.id],
-    [right.surface, right.exportedName, right.space, right.targetId ?? '', right.id],
-  )
-}
-
-/**
- * Executes compare local bindings operation.
- *
- * @param left - Left parameter.
- * @param right - Right parameter.
- * @returns The result of compare local bindings.
- */
-function compareLocalBindings(left: LocalBinding, right: LocalBinding): number {
-  return compareStrings(
-    [left.filePath, left.scopeId, left.localName, left.space, left.targetId ?? '', left.id],
-    [right.filePath, right.scopeId, right.localName, right.space, right.targetId ?? '', right.id],
-  )
-}
-
-/**
- * Executes compare resolution steps operation.
- *
- * @param left - Left parameter.
- * @param right - Right parameter.
- * @returns The result of compare resolution steps.
- */
-function compareResolutionSteps(left: ResolutionStep, right: ResolutionStep): number {
-  return compareStrings([left.fromId, left.toId, left.kind], [right.fromId, right.toId, right.kind])
 }
 
 /**

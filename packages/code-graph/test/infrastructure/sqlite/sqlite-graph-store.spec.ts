@@ -676,9 +676,7 @@ describe('SQLiteGraphStore', () => {
         ['missing', false],
       ]),
     )
-    const expectedCoveragePaths = files
-      .map((file) => file.path)
-      .sort((left, right) => left.localeCompare(right))
+    const expectedCoveragePaths = files.map((file) => file.path).sort()
     expect(coverage.map((item) => item.filePath)).toEqual(expectedCoveragePaths)
     expect(
       (
@@ -1195,6 +1193,21 @@ describe('SQLiteGraphStore', () => {
     })
     await store.upsertFile(baseline, [baselineSymbol, baselineTarget], [baselineRelation])
 
+    const coveredSpec = createSpecNode({
+      specId: 'core:rollback-coverage',
+      path: 'rollback-coverage',
+      title: 'Rollback coverage',
+      contentHash: 'coverage',
+      workspace: 'core',
+    })
+    const priorCoverage = createRelation({
+      source: coveredSpec.specId,
+      target: baseline.path,
+      type: RelationType.CoversFile,
+    })
+    await store.upsertSpec(coveredSpec, [])
+    await store.addRelations([priorCoverage])
+
     const staged = createFileNode({
       path: baseline.path,
       projectRelativePath: baseline.projectRelativePath,
@@ -1212,6 +1225,7 @@ describe('SQLiteGraphStore', () => {
       memberSemantics: undefined,
     })
     const session = store.beginBulkIndexSession()
+    await session.replaceSpecCoverage!([coveredSpec.specId])
     await session.removeFiles([baseline.path])
     await session.writeFiles([staged])
     await session.writeReferenceFacts({
@@ -1224,6 +1238,7 @@ describe('SQLiteGraphStore', () => {
     })
 
     await expect(session.commit()).rejects.toThrow()
+    expect(await store.getCoveredFiles(coveredSpec.specId)).toEqual([priorCoverage])
     expect(await store.getFile(baseline.path)).toEqual(baseline)
     expect(await store.findSymbols({ filePath: baseline.path })).toEqual([
       baselineSymbol,

@@ -284,6 +284,27 @@
 - **WHEN** the same references are resolved
 - **THEN** statuses, reason codes, candidates, and provenance ordering match
 
+#### Scenario: Mixed batches agree with isolated requests
+
+- **GIVEN** a graph containing local imports, public bindings, shadowing, overloaded logical targets, qualified members, hierarchy paths and exact physical declarations
+- **WHEN** requests are resolved individually, in a mixed batch, with unrelated requests, duplicates, reordered or split into bounded chunks under the same evidence
+- **THEN** each result has the same ordered candidates, target, declaration evidence, path, status and reason
+- **AND** full physical selectors preserve their existing declaration result DTO backed by complete SymbolNode lookup evidence
+
+#### Scenario: Large batches prepare candidate and path indexes once
+
+- **GIVEN** high-cardinality shared candidate collections and repeated binding and owner starting points
+- **WHEN** a bounded batch is resolved
+- **THEN** instrumented lookup and traversal work grows with facts and matching candidates or reachable evidence
+- **AND** exact, qualified, scope and hierarchy resolution do not rebuild or scan entire batch collections for each request
+
+#### Scenario: Session and committed semantic reader resolve identical facts
+
+- **GIVEN** normalized declaration defaults, qualified names, multiple Unicode spellings and actual coverage facts with identical health and freshness evidence
+- **WHEN** both readers resolve the same semantic inputs
+- **THEN** results and provenance ordering are deeply equal
+- **AND** the semantic-only path does not request complete physical nodes
+
 ### Requirement: Package import bindings
 
 #### Scenario: Cross-workspace import resolves with provenance

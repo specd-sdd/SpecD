@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { type GraphStore, type ReferenceFactsWrite } from '../../../src/domain/ports/graph-store.js'
+import { GraphStore, type ReferenceFactsWrite } from '../../../src/domain/ports/graph-store.js'
 import { createDocumentNode } from '../../../src/domain/value-objects/document-node.js'
 import { createFileNode } from '../../../src/domain/value-objects/file-node.js'
 import { createSymbolNode } from '../../../src/domain/value-objects/symbol-node.js'
@@ -682,6 +682,270 @@ export function graphStoreContractTests(
 
         expect(await store.getFile(file.path)).toBeUndefined()
         await expect(session.commit()).rejects.toThrow('already finished')
+      })
+
+      it('selects a deterministic declaration mapping for legacy duplicate rows', async () => {
+        const logicalA = createLogicalSymbol({
+          workspace: 'core',
+          surface: 'core:src/duplicate.ts',
+          name: 'A',
+          space: SymbolSpace.Value,
+          ownerId: undefined,
+          memberSemantics: undefined,
+        })
+        const logicalB = createLogicalSymbol({
+          workspace: 'core',
+          surface: 'core:src/duplicate.ts',
+          name: 'B',
+          space: SymbolSpace.Value,
+          ownerId: undefined,
+          memberSemantics: undefined,
+        })
+        const declaration = {
+          symbolId: 'legacy:physical',
+          location: { filePath: 'core:src/duplicate.ts', line: 1, column: 0 },
+          kind: SymbolKind.Function,
+        }
+        await store.replaceReferenceFacts({
+          logicalSymbols: [logicalB, logicalA],
+          declarations: [
+            { logicalSymbolId: logicalB.id, declaration },
+            { logicalSymbolId: logicalA.id, declaration },
+          ],
+          publicBindings: [],
+          localBindings: [],
+          steps: [],
+          coverage: [],
+        })
+        const firstId = [logicalA.id, logicalB.id].sort()[0]
+        expect(await store.findLogicalDeclarationsByDeclarationIds([declaration.symbolId])).toEqual(
+          [expect.objectContaining({ logicalSymbolId: firstId })],
+        )
+        expect(await store.findDeclarations([logicalB.id, logicalA.id])).toHaveLength(2)
+      })
+
+      it('atomically replaces scoped coverage without rewriting semantic facts', async () => {
+        const file = createFileNode({
+          path: 'core:src/covered.ts',
+          projectRelativePath: 'src/covered.ts',
+          language: 'typescript',
+          contentHash: 'hash',
+          workspace: 'core',
+        })
+        const target = createLogicalSymbol({
+          workspace: 'core',
+          surface: file.path,
+          name: 'Covered',
+          space: SymbolSpace.Value,
+          ownerId: undefined,
+          memberSemantics: undefined,
+        })
+        const a = createSpecNode({
+          specId: 'core:a',
+          path: 'a',
+          title: 'A',
+          contentHash: 'a',
+          workspace: 'core',
+        })
+        const b = createSpecNode({
+          specId: 'core:b',
+          path: 'b',
+          title: 'B',
+          contentHash: 'b',
+          workspace: 'core',
+        })
+        const aFile = createRelation({
+          source: a.specId,
+          target: file.path,
+          type: RelationType.CoversFile,
+        })
+        const bSymbol = createRelation({
+          source: b.specId,
+          target: target.id,
+          type: RelationType.CoversSymbol,
+        })
+        const dependency = createRelation({
+          source: b.specId,
+          target: a.specId,
+          type: RelationType.DependsOn,
+        })
+        const facts: ReferenceFactsWrite = {
+          logicalSymbols: [target],
+          declarations: [],
+          publicBindings: [],
+          localBindings: [],
+          steps: [],
+          coverage: [],
+        }
+        await store.bulkLoad({ files: [file], symbols: [], specs: [a, b], relations: [] })
+        await store.replaceReferenceFacts(facts)
+        await store.addRelations([aFile, bSymbol, dependency])
+        const previousFacts = await store.getAllReferenceFacts()
+        const failed = store.beginBulkIndexSession()
+        await failed.replaceSpecCoverage!([a.specId])
+        await failed.rollback()
+        expect(await store.getCoveredFiles(a.specId)).toHaveLength(1)
+
+        const session = store.beginBulkIndexSession()
+        await session.replaceSpecCoverage!([a.specId])
+        await session.replaceSpecCoverage!([a.specId])
+        await session.writeSpecs([{ ...a, title: 'A updated' }])
+        expect(await store.getCoveredFiles(a.specId)).toHaveLength(1)
+        await session.commit()
+        expect(await store.getCoveredFiles(a.specId)).toEqual([])
+        expect(await store.getCoveredSymbols(b.specId)).toEqual([expect.objectContaining(bSymbol)])
+        expect(await store.getAllReferenceFacts()).toEqual(previousFacts)
+        expect(await store.getSpec(a.specId)).toEqual(
+          expect.objectContaining({ title: 'A updated' }),
+        )
+        expect(await store.getSpecDependencies(b.specId)).toEqual([
+          expect.objectContaining(dependency),
+        ])
+
+        const empty = store.beginBulkIndexSession()
+        await empty.replaceSpecCoverage!([])
+        await empty.writeReferenceFacts(facts)
+        await empty.commit()
+        expect(await store.getCoveredSymbols(b.specId)).toEqual([expect.objectContaining(bSymbol)])
+
+        const prune = store.beginBulkIndexSession()
+        await prune.replaceSpecCoverage!([])
+        await prune.writeReferenceFacts({ ...facts, logicalSymbols: [] })
+        await prune.commit()
+        expect(await store.getCoveredSymbols(b.specId)).toEqual([])
+      })
+
+      it('validates scoped coverage endpoints and preserves coverage of a retained file identity', async () => {
+        const file = createFileNode({
+          path: 'core:src/covered-endpoints.ts',
+          projectRelativePath: 'src/covered-endpoints.ts',
+          language: 'typescript',
+          contentHash: 'first',
+          workspace: 'core',
+        })
+        const physicalOnly = createSymbolNode({
+          name: 'PhysicalOnly',
+          kind: SymbolKind.Function,
+          filePath: file.path,
+          line: 1,
+          column: 0,
+        })
+        const logical = createLogicalSymbol({
+          workspace: 'core',
+          surface: file.path,
+          name: 'Logical',
+          space: SymbolSpace.Value,
+          ownerId: undefined,
+          memberSemantics: undefined,
+        })
+        const scopedSpec = createSpecNode({
+          specId: 'core:scoped',
+          path: 'scoped',
+          title: 'Scoped',
+          contentHash: 'scoped',
+          workspace: 'core',
+        })
+        const retainedSpec = createSpecNode({
+          specId: 'core:retained',
+          path: 'retained',
+          title: 'Retained',
+          contentHash: 'retained',
+          workspace: 'core',
+        })
+        const retainedCoverage = createRelation({
+          source: retainedSpec.specId,
+          target: file.path,
+          type: RelationType.CoversFile,
+        })
+        const validCoverage = createRelation({
+          source: scopedSpec.specId,
+          target: logical.id,
+          type: RelationType.CoversSymbol,
+        })
+        await store.bulkLoad({
+          files: [file],
+          symbols: [physicalOnly],
+          specs: [scopedSpec, retainedSpec],
+          relations: [],
+        })
+        await store.replaceReferenceFacts({
+          logicalSymbols: [logical],
+          declarations: [],
+          publicBindings: [],
+          localBindings: [],
+          steps: [],
+          coverage: [],
+        })
+        await store.addRelations([retainedCoverage])
+
+        const scoped = store.beginBulkIndexSession()
+        await scoped.replaceSpecCoverage!([scopedSpec.specId, 'core:missing-spec'])
+        await scoped.writeRelations([
+          validCoverage,
+          createRelation({
+            source: scopedSpec.specId,
+            target: physicalOnly.id,
+            type: RelationType.CoversSymbol,
+          }),
+          createRelation({
+            source: scopedSpec.specId,
+            target: 'logical:missing',
+            type: RelationType.CoversSymbol,
+          }),
+          createRelation({
+            source: 'core:missing-spec',
+            target: logical.id,
+            type: RelationType.CoversSymbol,
+          }),
+          createRelation({
+            source: scopedSpec.specId,
+            target: 'core:src/missing.ts',
+            type: RelationType.CoversFile,
+          }),
+        ])
+        await scoped.writeRelations([validCoverage])
+        await scoped.commit()
+        const statistics = await store.getStatistics()
+        expect(statistics.relationCounts[RelationType.CoversSymbol]).toBe(1)
+        expect(statistics.relationCounts[RelationType.CoversFile]).toBe(1)
+        expect(await store.getCoveredSymbols(scopedSpec.specId)).toEqual([
+          expect.objectContaining(validCoverage),
+        ])
+        expect(await store.getCoveredSymbols('core:missing-spec')).toEqual([])
+
+        // The intermediate removal of a file is not a deletion of its final identity.
+        const reprocess = store.beginBulkIndexSession()
+        await reprocess.replaceSpecCoverage!([scopedSpec.specId])
+        await reprocess.removeFiles([file.path])
+        await reprocess.writeFiles([{ ...file, contentHash: 'second' }])
+        await reprocess.writeRelations([validCoverage])
+        await reprocess.commit()
+        expect(await store.getFile(file.path)).toEqual(
+          expect.objectContaining({ contentHash: 'second' }),
+        )
+        expect(await store.getCoveredFiles(retainedSpec.specId)).toEqual([
+          expect.objectContaining(retainedCoverage),
+        ])
+        expect(await store.getCoveredSymbols(scopedSpec.specId)).toEqual([
+          expect.objectContaining(validCoverage),
+        ])
+      })
+
+      it('rejects scoped replacement on a compatibility writer before mutation', async () => {
+        const session = GraphStore.prototype.beginBulkIndexSession.call(store)
+        const spec = createSpecNode({
+          specId: 'core:staged',
+          path: 'staged',
+          title: 'Staged',
+          contentHash: 'staged',
+          workspace: 'core',
+        })
+        await session.writeSpecs([spec])
+        await expect(session.replaceSpecCoverage!([spec.specId])).rejects.toMatchObject({
+          code: 'SCOPED_COVERAGE_UNSUPPORTED',
+        })
+        await session.rollback()
+        expect(await store.getSpec(spec.specId)).toBeUndefined()
       })
 
       it('returns deterministic filtered pages of source-content candidates', async () => {
@@ -2364,6 +2628,36 @@ export function graphStoreContractTests(
         const dependents = await store.getSpecDependents('core:core/config')
         expect(dependents).toHaveLength(1)
         expect(dependents[0]!.source).toBe('core:core/change')
+
+        const coveredFile = createFileNode({
+          path: 'core:src/config.ts',
+          projectRelativePath: 'src/config.ts',
+          workspace: 'core',
+          language: 'typescript',
+          contentHash: 'config',
+        })
+        const coverage = createRelation({
+          source: spec1.specId,
+          target: coveredFile.path,
+          type: RelationType.CoversFile,
+        })
+        const outgoingDependency = createRelation({
+          source: spec1.specId,
+          target: spec2.specId,
+          type: RelationType.DependsOn,
+        })
+        await store.upsertFile(coveredFile, [], [])
+        await store.addRelations([coverage, outgoingDependency])
+        await store.upsertSpec(spec1, [])
+        expect(await store.getSpecDependents(spec1.specId)).toHaveLength(1)
+        expect(await store.getSpecDependencies(spec2.specId)).toHaveLength(1)
+        expect(await store.getSpecDependencies(spec1.specId)).toEqual([])
+        expect(await store.getCoveredFiles(spec1.specId)).toEqual([
+          expect.objectContaining(coverage),
+        ])
+        await store.removeSpec(spec1.specId)
+        expect(await store.getSpecDependencies(spec2.specId)).toEqual([])
+        expect(await store.getCoveredFiles(spec1.specId)).toEqual([])
       })
 
       it('persists and retrieves relation metadata', async () => {

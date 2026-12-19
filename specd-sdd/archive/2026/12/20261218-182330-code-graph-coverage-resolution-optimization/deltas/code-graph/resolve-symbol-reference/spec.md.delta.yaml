@@ -1,0 +1,17 @@
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Batch and backend-independent resolution$'
+  content: |
+    The capability SHALL provide batch resolution for multiple references under one
+    health snapshot and provider lifecycle. Implementations SHALL use indexed lookups and
+    cycle-safe bounded traversal rather than scan the complete graph once per reference.
+
+    Candidate ordering, provenance ordering, status, and reason codes SHALL be identical
+    across supported graph-store backends for equivalent graph contents.
+
+    The shared semantic resolution capability SHALL depend on `SymbolReferenceReader`, a backend-neutral semantic query contract. Committed and session-backed semantic readers SHALL expose equivalent normalized facts and canonical order. Exact physical-declaration selectors SHALL continue to use full physical-node lookup evidence backed by complete `SymbolNode` reads while preserving the established exact declaration result DTO. A semantic-only caller SHALL use the semantic entry point and MUST NOT synthesize partial physical nodes or use an unrelated generation to satisfy exact selectors.
+
+    Batch preparation SHALL index matching facts and provenance adjacency once per bounded batch and reuse evidence across requests. Candidate selection, qualified-member resolution, declaration/position matching, lexical/public lookup, freshness/coverage lookup, hierarchy walks and provenance paths MUST NOT scan whole batch collections for each request. Indexed operations may examine matching candidates and reachable evidence. Results SHALL equal individual requests over the same graph, health and freshness evidence, independent of unrelated requests, duplicates, request order and batch chunking. Preserve existing exact selector, adapter, precedence, member, freshness and ambiguity semantics.
+
+    Returned candidate and path ordering SHALL use shared deterministic, locale-independent comparisons, including numeric source coordinates and first-requested-ID order where specified by the port. Equivalent Unicode identifier and file path inputs SHALL produce equivalent evidence across supported readers.

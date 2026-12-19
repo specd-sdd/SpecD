@@ -9,6 +9,15 @@ import {
 } from 'node:fs'
 import { availableParallelism, totalmem } from 'node:os'
 import { createInterface } from 'node:readline'
+import {
+  compareCodeUnits,
+  normalizeLogicalSymbol,
+  normalizeLogicalDeclaration,
+  normalizePublicBinding,
+  normalizeLocalBinding,
+} from '../../domain/services/reference-fact-order.js'
+import { ScopedCoverageUnsupportedError } from '../../domain/errors/scoped-coverage-unsupported-error.js'
+import { CoverageImplementationStateUnavailableError } from '../../domain/errors/coverage-implementation-state-unavailable-error.js'
 import { GraphDerivationMismatchError } from '../../domain/errors/graph-derivation-mismatch-error.js'
 import { replacesWholeGraph } from '../../domain/services/replaces-whole-graph.js'
 import { join, parse, relative, resolve } from 'node:path'
@@ -31,7 +40,7 @@ import {
   type FileAnalysisDraft,
 } from '../../domain/value-objects/file-analysis.js'
 import { ResolveSymbolReference } from './resolve-symbol-reference.js'
-import { asGraphStore, SessionReferenceStore } from '../services/session-reference-store.js'
+import { SessionReferenceStore } from '../services/session-reference-store.js'
 import { type FileNode, createFileNode } from '../../domain/value-objects/file-node.js'
 import { explainFileCategory } from '../../domain/services/classify-file-category.js'
 import { buildPathSubject } from '../../domain/services/project-path-rules.js'
@@ -233,16 +242,26 @@ function summarizeCoverage(coverage: readonly IndexCoverage[]): IndexRunCoverage
  * Retains the complete reference-fact subgraph whose owning files are unchanged.
  * @param facts - Persisted semantic snapshot.
  * @param replacedPaths - Changed, dependent, or deleted file paths.
+ * @param retainedPhysicalIds - Physical IDs of unchanged symbols.
+ * @param retainedFilePaths - Canonical file identities that remain indexed.
  * @returns Snapshot safe to hydrate before re-extracting replaced paths.
  */
 function retainReferenceFactsOutsidePaths(
   facts: ReferenceFactsWrite,
   replacedPaths: ReadonlySet<string>,
+  retainedPhysicalIds: ReadonlySet<string>,
+  retainedFilePaths: ReadonlySet<string>,
 ): ReferenceFactsWrite {
   const declarations = facts.declarations.filter(
     (item) => !replacedPaths.has(item.declaration.location.filePath),
   )
   const logicalIds = new Set(declarations.map((item) => item.logicalSymbolId))
+  // Identity-only owners of retained members must survive even without a declaration.
+  const logicalById = new Map(facts.logicalSymbols.map((symbol) => [symbol.id, symbol]))
+  for (const logicalId of logicalIds) {
+    const ownerId = logicalById.get(logicalId)?.ownerId
+    if (ownerId !== undefined && logicalById.has(ownerId)) logicalIds.add(ownerId)
+  }
   const logicalSymbols = facts.logicalSymbols.filter((symbol) => logicalIds.has(symbol.id))
   const publicBindings = facts.publicBindings.filter(
     (binding) =>
@@ -259,12 +278,23 @@ function retainReferenceFactsOutsidePaths(
     ...publicBindings.map((binding) => binding.id),
     ...localBindings.map((binding) => binding.id),
   ])
+  const oldReferenceIds = new Set([
+    ...facts.logicalSymbols.map((symbol) => symbol.id),
+    ...facts.declarations.map((item) => item.declaration.symbolId),
+    ...facts.publicBindings.map((binding) => binding.id),
+    ...facts.localBindings.map((binding) => binding.id),
+    ...replacedPaths,
+  ])
   return {
     logicalSymbols,
     declarations,
     publicBindings,
     localBindings,
-    steps: facts.steps.filter((step) => retainedIds.has(step.fromId) && retainedIds.has(step.toId)),
+    steps: facts.steps.filter((step) => {
+      const retained = (id: string): boolean =>
+        retainedIds.has(id) || retainedPhysicalIds.has(id) || retainedFilePaths.has(id)
+      return retained(step.fromId) && (retained(step.toId) || !oldReferenceIds.has(step.toId))
+    }),
     coverage: facts.coverage.filter((coverage) => !replacedPaths.has(coverage.filePath)),
   }
 }
@@ -389,16 +419,6 @@ function readRelationsStageChunk(stageDir: string, filename: string): RelationsS
 }
 
 /**
- * Compares two strings by UTF-16 code units so that ordering does not depend on the host locale.
- * @param a - First string.
- * @param b - Second string.
- * @returns A negative number, zero, or a positive number.
- */
-function compareCodeUnits(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0
-}
-
-/**
  * Groups file paths into chunks where each chunk's total source size
  * does not exceed the byte budget.
  * @param files - Array of [workspace-prefixed path, absolute path] tuples.
@@ -513,6 +533,7 @@ export class IndexCodeGraph {
       hierarchyOverrides: { count: 0, durationMs: 0 },
       persistence: { count: 0, durationMs: 0 },
       searchIndexRebuild: { count: 0, durationMs: 0 },
+      specCoverageResolution: { count: 0, durationMs: 0, totalReferences: 0, uniqueReferences: 0 },
     }
     const onProgress = options.onProgress ?? noop
     const chunkBudget = options.chunkBytes ?? DEFAULT_CHUNK_BYTES
@@ -721,6 +742,9 @@ export class IndexCodeGraph {
 
       const existingFiles = await this.store.getAllFileSummaries()
       const existingDocuments = await this.store.getAllDocumentSummaries()
+      const existingSpecsReadStart = performance.now()
+      const existingSpecs = await this.store.getAllSpecSummaries()
+      const existingSpecsReadDuration = performance.now() - existingSpecsReadStart
       const existingFileByPath = new Map(existingFiles.map((file) => [file.path, file]))
       const existingArtifactHashes = new Map<string, string>()
       const indexedResourceKinds = new Map<string, IndexedResourceKind>()
@@ -732,10 +756,13 @@ export class IndexCodeGraph {
         existingArtifactHashes.set(document.path, document.contentHash)
         indexedResourceKinds.set(document.path, IndexedResourceKind.Document)
       }
-      const existingCoverage = await this.store.findIndexCoverage([
-        ...allDiscoveredPaths,
-        ...sizeSkipped.keys(),
-      ])
+      // Coverage-only source targets (unsupported/failed/oversized) have no FileNode.
+      // Compare their lightweight inventory as well, including deletions, without hydrating
+      // any logical symbols or complete reference facts on proven unchanged runs.
+      const allExistingCoverage = await this.store.getAllIndexCoverage()
+      const existingCoverage = allExistingCoverage.filter((row) =>
+        indexedWorkspaceNames.has(workspaceIdentityName(row.filePath)),
+      )
       for (const coverage of existingCoverage) {
         if (!coverageByFilePath.has(coverage.filePath)) {
           coverageByFilePath.set(coverage.filePath, coverage)
@@ -748,7 +775,12 @@ export class IndexCodeGraph {
       // A rebuild may replace the whole graph only when this run indexes every workspace the
       // store holds. A subset run clears and regenerates just its own workspaces.
       const runReplacesWholeGraph = replacesWholeGraph(
-        [...existingFiles, ...existingDocuments].map((entry) => entry.workspace),
+        [
+          ...[...existingFiles, ...existingDocuments, ...existingSpecs].map(
+            (entry) => entry.workspace,
+          ),
+          ...allExistingCoverage.map((row) => workspaceIdentityName(row.filePath)),
+        ],
         indexedWorkspaceNames,
       )
 
@@ -963,12 +995,28 @@ export class IndexCodeGraph {
         }
       }
 
+      const establishedGeneration =
+        stats.lastIndexedAt !== undefined && storedFingerprintMap.size > 0
+      const previousCoverageByPath = new Map(existingCoverage.map((row) => [row.filePath, row]))
+      const coverageInventoryChanged = [...sizeSkipped.keys()].some((path) => {
+        const previous = previousCoverageByPath.get(path)
+        return (
+          previous?.status !== IndexCoverageStatus.Unsupported ||
+          previous.reason !== 'file-too-large'
+        )
+      })
       const semanticRefreshRequired =
-        existingCoverage.length > 0 &&
-        (newFiles.length > 0 || changedFiles.length > 0 || deletedFiles.length > 0)
-      let persistedReferenceFacts = semanticRefreshRequired
-        ? await this.store.getAllReferenceFacts()
-        : undefined
+        fullRebuild ||
+        !establishedGeneration ||
+        coverageInventoryChanged ||
+        newFiles.length > 0 ||
+        changedFiles.length > 0 ||
+        deletedFiles.length > 0
+      const replacesWholeGeneration = fullRebuild && runReplacesWholeGraph
+      const persistedReferenceFacts =
+        semanticRefreshRequired && establishedGeneration && !replacesWholeGeneration
+          ? await this.store.getAllReferenceFacts()
+          : undefined
       // Native stores enforce relation endpoint integrity, so an import whose target did not
       // exist at the previous generation cannot be recovered from persisted relations alone.
       // Reconsider every existing code file only when additions may satisfy such imports.
@@ -993,6 +1041,12 @@ export class IndexCodeGraph {
       const filesToProcess = [...new Set([...newFiles, ...changedFiles, ...filesToReprocess])]
       const contentChangedPaths = new Set([...newFiles, ...changedFiles])
       // ── Cleanup (6%) ──
+      if (fullRebuild && !runReplacesWholeGraph) {
+        for (const existing of [...existingFiles, ...existingDocuments]) {
+          if (indexedWorkspaceNames.has(existing.workspace))
+            fingerprintInvalidatedPaths.add(existing.path)
+        }
+      }
       const toRemove = [
         ...new Set([
           ...fingerprintInvalidatedPaths,
@@ -1050,11 +1104,14 @@ export class IndexCodeGraph {
       activeSession = session
       const hydratedPaths = new Set<string>()
       if (persistedReferenceFacts !== undefined) {
-        const replacedPaths = new Set([...filesToProcess, ...deletedFiles])
+        const replacedPaths = new Set([...filesToProcess, ...toRemove])
         const retainedFiles = existingFiles.filter((file) => !replacedPaths.has(file.path))
-        const retainedSymbols = await this.store.findSymbolSummaries({
-          filePaths: retainedFiles.map((file) => file.path),
-        })
+        const retainedSymbols =
+          retainedFiles.length === 0
+            ? []
+            : await this.store.findSymbolSummaries({
+                filePaths: retainedFiles.map((file) => file.path),
+              })
         const symbolsByFile = new Map<string, SymbolSummary[]>()
         for (const symbol of retainedSymbols) {
           const symbols = symbolsByFile.get(symbol.filePath) ?? []
@@ -1066,7 +1123,12 @@ export class IndexCodeGraph {
           hydratedPaths.add(file.path)
         }
         session.hydrateReferenceFacts(
-          retainReferenceFactsOutsidePaths(persistedReferenceFacts, replacedPaths),
+          retainReferenceFactsOutsidePaths(
+            persistedReferenceFacts,
+            replacedPaths,
+            new Set(retainedSymbols.map((symbol) => symbol.id)),
+            new Set(retainedFiles.map((file) => file.path)),
+          ),
         )
       }
 
@@ -1371,6 +1433,7 @@ export class IndexCodeGraph {
       }> = []
       const pass2ChunkFiles: string[] = []
       let stagedFileCount = 0
+      const stagedFilePaths = new Set<string>()
       let stagedSymbolCount = 0
       let stagedRelationCount = 0
       const seenOverrideKeys = new Set<string>()
@@ -1949,6 +2012,7 @@ export class IndexCodeGraph {
             filename: analysisStageFile,
             hasReturnPrincipals: chunkHasReturnPrincipals,
           })
+          for (const file of chunkFiles) stagedFilePaths.add(file.path)
           stagedFileCount += chunkFiles.length
           stagedFileCount += chunkDocuments.length
           stagedSymbolCount += chunkSymbols.length
@@ -1960,7 +2024,7 @@ export class IndexCodeGraph {
       }
       // Populate session with existing symbols from unchanged files not already hydrated
       const processedPaths = new Set(filesToProcess)
-      const unhydratedPaths = allDiscoveredPaths.filter(
+      const unhydratedPaths = (semanticRefreshRequired ? allDiscoveredPaths : []).filter(
         (prefixedPath) => !processedPaths.has(prefixedPath) && !hydratedPaths.has(prefixedPath),
       )
       if (unhydratedPaths.length > 0) {
@@ -2401,10 +2465,8 @@ export class IndexCodeGraph {
       const preparedSpecs: PreparedSpecProjection[] = []
       const obsoleteSpecIds = new Set<string>()
 
-      const getAllSpecsStart = performance.now()
-      const existingSpecs = await this.store.getAllSpecSummaries()
       const existingSpecMap = new Map(existingSpecs.map((s) => [s.specId, s]))
-      specGetAllSpecsDuration = performance.now() - getAllSpecsStart
+      specGetAllSpecsDuration = existingSpecsReadDuration
 
       // 1. Discovery & Global ID set (for relation resolution)
       const knownSpecIds = new Set(existingSpecs.map((s) => s.specId))
@@ -2515,13 +2577,20 @@ export class IndexCodeGraph {
               }
             }
 
+            let persistedStateObserved = false
             if (ws.specRepo.specsPath !== undefined) {
               const specName = repoSpec.name.toString()
               const repositorySpecName =
                 ws.prefix !== null && specName.startsWith(`${ws.prefix}/`)
                   ? specName.slice(ws.prefix.length + 1)
                   : specName
-              for (const filename of repoSpec.filenames) {
+              // The repository deliberately omits spec-lock.json from ordinary artifact names.
+              // Indexing freshness must still track the authoritative implementation sidecar.
+              for (const filename of new Set([
+                ...repoSpec.filenames,
+                'spec-lock.json',
+                'metadata.json',
+              ])) {
                 const absoluteInput = join(ws.specRepo.specsPath, repositorySpecName, filename)
                 if (!existsSync(absoluteInput)) continue
                 const inputLocator = relative(options.projectRoot, absoluteInput).replaceAll(
@@ -2530,6 +2599,7 @@ export class IndexCodeGraph {
                 )
                 if (inputLocator === '..' || inputLocator.startsWith('../')) continue
                 const inputStat = statSync(absoluteInput)
+                if (filename === 'spec-lock.json') persistedStateObserved = true
                 specObservations.push({
                   workspace: ws.name,
                   resourceKind: IndexedResourceKind.Spec,
@@ -2546,6 +2616,21 @@ export class IndexCodeGraph {
             }
 
             const persisted = await ws.specRepo.readPersistedState(repoSpec)
+            if (persisted && !persistedStateObserved) {
+              // Repository-owned state may have no filesystem locator inside the project.
+              // Retain its revision under the logical repository locator instead of rereading it.
+              specObservations.push({
+                workspace: ws.name,
+                resourceKind: IndexedResourceKind.Spec,
+                resourceId: specId,
+                inputKind: IndexedInputKind.Repository,
+                inputLocator: `${repoSpec.name.toString()}/spec-lock.json`,
+                indexedContentHash: persisted.originalHash,
+                lastObservedRevision: persisted.originalHash,
+                generation: serializeFingerprintMap(currentFingerprintMap),
+                stale: false,
+              })
+            }
             const dependsOn = persisted?.dependsOn ?? []
             const implementation = persisted?.implementation ?? []
             const persistedStateObservation = await this.store
@@ -2584,10 +2669,6 @@ export class IndexCodeGraph {
               continue
             }
 
-            if (existing) {
-              specIdsToRemove.push(specId)
-            }
-
             // Create relations
             for (const depId of dependsOn) {
               if (knownSpecIds.has(depId)) {
@@ -2605,8 +2686,12 @@ export class IndexCodeGraph {
             specsIndexed++
             if (wsBreakdown) wsBreakdown.specsIndexed++
           } catch (err) {
+            const specId = `${ws.name}:${repoSpec.name.toString()}`
+            if (semanticRefreshRequired && existingSpecMap.has(specId)) {
+              throw new CoverageImplementationStateUnavailableError(specId)
+            }
             errors.push({
-              filePath: `${ws.name}:${repoSpec.name.toString()}`,
+              filePath: specId,
               message: String(err),
             })
           }
@@ -2622,60 +2707,182 @@ export class IndexCodeGraph {
       progress(83, 'Indexing specs', `${String(specsProcessed)}/${String(totalSpecsToProcess)}`)
 
       const coverageProjectionRequired =
-        fullRebuild ||
         semanticRefreshRequired ||
         preparedSpecs.some((prepared) => prepared.changed) ||
-        existingCoverage.length === 0
-      if (coverageProjectionRequired && persistedReferenceFacts === undefined) {
-        persistedReferenceFacts = await this.store.getAllReferenceFacts()
-        const replacedPaths = new Set([...filesToProcess, ...deletedFiles])
-        const retainedFiles = existingFiles.filter(
-          (file) => !replacedPaths.has(file.path) && !hydratedPaths.has(file.path),
+        obsoleteSpecIds.size > 0
+      const coverageStart = performance.now()
+      if (coverageProjectionRequired) progress(83, 'Resolving spec coverage')
+      const projectionSpecs = preparedSpecs.map((prepared) => ({
+        specId: prepared.specNode.specId,
+        implementation: prepared.implementation,
+      }))
+      const removedPaths = new Set(toRemove)
+      const indexedFilePaths = new Set(
+        replacesWholeGeneration
+          ? []
+          : existingFiles
+              .filter((file) => !removedPaths.has(file.path) && !processedPaths.has(file.path))
+              .map((file) => file.path),
+      )
+      for (const filePath of stagedFilePaths) indexedFilePaths.add(filePath)
+      let referenceFacts: ReferenceFactsWrite | undefined
+      const logicalIdByDeclaration = new Map<string, string>()
+      if (semanticRefreshRequired) {
+        const logicalSymbols = session.getLogicalSymbols().map(normalizeLogicalSymbol)
+        const logicalIds = new Set(logicalSymbols.map((symbol) => symbol.id))
+        const publicBindings = session.getPublicBindings().map((binding) =>
+          normalizePublicBinding({
+            ...binding,
+            targetId:
+              binding.targetId !== undefined && logicalIds.has(binding.targetId)
+                ? binding.targetId
+                : undefined,
+          }),
         )
-        if (retainedFiles.length > 0) {
-          const retainedSymbols = await this.store.findSymbolSummaries({
-            filePaths: retainedFiles.map((file) => file.path),
-          })
-          const symbolsByFile = new Map<string, SymbolSummary[]>()
-          for (const symbol of retainedSymbols) {
-            const symbols = symbolsByFile.get(symbol.filePath) ?? []
-            symbols.push(symbol)
-            symbolsByFile.set(symbol.filePath, symbols)
-          }
-          for (const file of retainedFiles) {
-            session.hydratePersistedFile(file, symbolsByFile.get(file.path) ?? [])
-            hydratedPaths.add(file.path)
+        for (const [logicalId, declarations] of session.getDeclarationsByLogicalId()) {
+          for (const declaration of declarations) {
+            logicalIdByDeclaration.set(declaration.symbolId, logicalId)
           }
         }
-        session.hydrateReferenceFacts(
-          retainReferenceFactsOutsidePaths(persistedReferenceFacts, replacedPaths),
-        )
+        const localBindings = session.getLocalBindings().map((binding) => {
+          // An import local binding takes its target from the import resolved in pass 2.
+          const importedSymbolId = importedSymbolByLocalName.get(
+            `${binding.filePath}\0${binding.localName}`,
+          )
+          const targetId =
+            binding.targetId ??
+            (importedSymbolId === undefined
+              ? undefined
+              : logicalIdByDeclaration.get(importedSymbolId))
+          return normalizeLocalBinding({
+            ...binding,
+            targetId: targetId !== undefined && logicalIds.has(targetId) ? targetId : undefined,
+          })
+        })
+        importedSymbolByLocalName.clear()
+        const knownReferenceIds = new Set([
+          ...logicalIds,
+          ...publicBindings.map((binding) => binding.id),
+          ...localBindings.map((binding) => binding.id),
+        ])
+        referenceFacts = {
+          logicalSymbols,
+          declarations: [...session.getDeclarationsByLogicalId()].flatMap(
+            ([logicalSymbolId, declarations]) =>
+              declarations.map((declaration) =>
+                normalizeLogicalDeclaration({ logicalSymbolId, declaration }),
+              ),
+          ),
+          publicBindings,
+          localBindings,
+          steps: session.getResolutionSteps().filter((step) => {
+            // Keep file-mappable fromIds (logical/public/local ids, physical symbols, or file paths).
+            // toId may be a logical id, physical symbol id, or unresolved type name for rejection reasons.
+            return (
+              knownReferenceIds.has(step.fromId) ||
+              session.findSymbolById(step.fromId) !== undefined ||
+              session.getAllFilePaths().has(step.fromId)
+            )
+          }),
+          coverage: [
+            ...(persistedReferenceFacts?.coverage ?? []).filter(
+              (row) => !indexedWorkspaceNames.has(workspaceIdentityName(row.filePath)),
+            ),
+            ...[...allDiscoveredPaths, ...sizeSkipped.keys()].map(
+              (filePath): IndexCoverage =>
+                coverageByFilePath.get(filePath) ?? {
+                  filePath,
+                  contentHash: fileHashes.get(filePath) ?? existingArtifactHashes.get(filePath),
+                  status: IndexCoverageStatus.Partial,
+                  reason: 'coverage-not-recorded',
+                  capabilities: [],
+                },
+            ),
+          ],
+        }
+
+        const preparedIds = new Set(projectionSpecs.map((spec) => spec.specId))
+        const configuredByName = new Map(configured.map((workspace) => [workspace.name, workspace]))
+        for (const existing of existingSpecs) {
+          if (preparedIds.has(existing.specId) || obsoleteSpecIds.has(existing.specId)) continue
+          // The semantic generation may change the result of an unresolved cross-workspace link.
+          // Read its authoritative implementation state without modifying its indexed spec node.
+          const workspace = configuredByName.get(existing.workspace)
+          try {
+            const spec = await workspace?.specRepo.get(SpecPath.parse(existing.path))
+            if (!workspace || !spec)
+              throw new CoverageImplementationStateUnavailableError(existing.specId)
+            const persisted = await workspace.specRepo.readPersistedState(spec)
+            projectionSpecs.push({
+              specId: existing.specId,
+              implementation: persisted?.implementation ?? [],
+            })
+          } catch {
+            throw new CoverageImplementationStateUnavailableError(existing.specId)
+          }
+        }
       }
 
-      const logicalIdByDeclarationSymbolId = new Map<string, string>()
-      for (const [logicalId, declarations] of session.getDeclarationsByLogicalId()) {
-        for (const declaration of declarations) {
-          logicalIdByDeclarationSymbolId.set(declaration.symbolId, logicalId)
-        }
-      }
-      const coverageResolver = new ResolveSymbolReference(
-        asGraphStore(new SessionReferenceStore(session)),
-        () => Promise.resolve({ fresh: true, complete: true, reasonCodes: [] }),
-        undefined,
-        this.registry,
-      )
       const coverageProjection = coverageProjectionRequired
         ? await projectSpecCoverage({
-            specs: preparedSpecs.map((prepared) => ({
-              specId: prepared.specNode.specId,
-              implementation: prepared.implementation,
-            })),
-            indexedFilePaths: session.getAllFilePaths(),
-            symbolsByFile: (filePath) => session.findSymbolsByFile(filePath),
-            logicalIdByDeclarationSymbolId,
-            resolveSymbol: (request) => coverageResolver.execute(request),
+            specs: projectionSpecs,
+            indexedFilePaths,
+            resolveSymbolsBatch: (() => {
+              const reader =
+                referenceFacts === undefined
+                  ? this.store
+                  : new SessionReferenceStore(referenceFacts)
+              const resolver = new ResolveSymbolReference(
+                reader,
+                () => Promise.resolve({ fresh: true, complete: true, reasonCodes: [] }),
+                undefined,
+                this.registry,
+                true,
+              )
+              return (requests) => resolver.executeSemanticBatch(requests)
+            })(),
+            readPhysicalEvidence: async (filePaths) => {
+              if (referenceFacts !== undefined) {
+                return filePaths.flatMap((filePath) =>
+                  session.findSymbolsByFile(filePath).map((symbol) => ({
+                    filePath,
+                    id: symbol.id,
+                    name: symbol.name,
+                    logicalId: logicalIdByDeclaration.get(symbol.id),
+                  })),
+                )
+              }
+              const symbols = await this.store.findSymbolSummaries({ filePaths })
+              const logicalIds = new Map<string, string>()
+              for (let offset = 0; offset < symbols.length; offset += BULK_FACT_CHUNK_SIZE) {
+                const mappings = await this.store.findLogicalDeclarationsByDeclarationIds(
+                  symbols.slice(offset, offset + BULK_FACT_CHUNK_SIZE).map((symbol) => symbol.id),
+                )
+                for (const { logicalSymbolId, declaration } of mappings)
+                  logicalIds.set(declaration.symbolId, logicalSymbolId)
+              }
+              return symbols.map((symbol) => ({
+                filePath: symbol.filePath,
+                id: symbol.id,
+                name: symbol.name,
+                logicalId: logicalIds.get(symbol.id),
+              }))
+            },
+            onProgress: (completed, total) =>
+              progress(83, 'Resolving spec coverage', `${completed}/${total}`),
           })
-        : { relations: [], diagnostics: [] }
+        : { relations: [], diagnostics: [], totalReferences: 0, uniqueReferences: 0 }
+      if (coverageProjectionRequired) {
+        phaseMetrics.specCoverageResolution = {
+          count: coverageProjection.uniqueReferences,
+          uniqueReferences: coverageProjection.uniqueReferences,
+          totalReferences: coverageProjection.totalReferences,
+          durationMs: performance.now() - coverageStart,
+        }
+        Logger.debug(
+          `[IndexCodeGraph] Spec coverage resolution took ${Math.round(phaseMetrics.specCoverageResolution.durationMs)}ms (${coverageProjection.uniqueReferences} unique of ${coverageProjection.totalReferences} references)`,
+        )
+      }
 
       // Compute per-workspace skipped counts
       for (const filePath of skippedFiles) {
@@ -2750,71 +2957,6 @@ export class IndexCodeGraph {
       phaseMetrics.hierarchyOverrides.durationMs += performance.now() - hierarchyStart
       phaseMetrics.hierarchyOverrides.count = crossFileOverrides.length
 
-      const logicalSymbols = session.getLogicalSymbols()
-      const logicalIds = new Set(logicalSymbols.map((symbol) => symbol.id))
-      const publicBindings = session.getPublicBindings().map((binding) => ({
-        ...binding,
-        targetId:
-          binding.targetId !== undefined && logicalIds.has(binding.targetId)
-            ? binding.targetId
-            : undefined,
-      }))
-      const logicalIdByDeclaration = new Map<string, string>()
-      for (const [logicalId, declarations] of session.getDeclarationsByLogicalId()) {
-        for (const declaration of declarations) {
-          logicalIdByDeclaration.set(declaration.symbolId, logicalId)
-        }
-      }
-      const localBindings = session.getLocalBindings().map((binding) => {
-        // An import local binding takes its target from the import resolved in pass 2.
-        const importedSymbolId = importedSymbolByLocalName.get(
-          `${binding.filePath}\0${binding.localName}`,
-        )
-        const targetId =
-          binding.targetId ??
-          (importedSymbolId === undefined
-            ? undefined
-            : logicalIdByDeclaration.get(importedSymbolId))
-        return {
-          ...binding,
-          targetId: targetId !== undefined && logicalIds.has(targetId) ? targetId : undefined,
-        }
-      })
-      importedSymbolByLocalName.clear()
-      const knownReferenceIds = new Set([
-        ...logicalIds,
-        ...publicBindings.map((binding) => binding.id),
-        ...localBindings.map((binding) => binding.id),
-      ])
-      const referenceFacts: ReferenceFactsWrite = {
-        logicalSymbols,
-        declarations: [...session.getDeclarationsByLogicalId()].flatMap(
-          ([logicalSymbolId, declarations]) =>
-            declarations.map((declaration) => ({ logicalSymbolId, declaration })),
-        ),
-        publicBindings,
-        localBindings,
-        steps: session.getResolutionSteps().filter((step) => {
-          // Keep file-mappable fromIds (logical/public/local ids, physical symbols, or file paths).
-          // toId may be a logical id, physical symbol id, or unresolved type name for rejection reasons.
-          return (
-            knownReferenceIds.has(step.fromId) ||
-            session.findSymbolById(step.fromId) !== undefined ||
-            session.getAllFilePaths().has(step.fromId)
-          )
-        }),
-        coverage: [...allDiscoveredPaths, ...sizeSkipped.keys()].map(
-          (filePath): IndexCoverage =>
-            coverageByFilePath.get(filePath) ?? {
-              filePath,
-              contentHash: fileHashes.get(filePath) ?? existingArtifactHashes.get(filePath),
-              status: IndexCoverageStatus.Partial,
-              reason: 'coverage-not-recorded',
-              capabilities: [],
-            },
-        ),
-      }
-
       const rebuildSearchIndexes =
         semanticRefreshRequired ||
         coverageProjectionRequired ||
@@ -2833,7 +2975,7 @@ export class IndexCodeGraph {
       }
       const writeSession = this.store.beginBulkIndexSession({
         onProgress: onBulkStep,
-        replaceCodeGraph: fullRebuild && runReplacesWholeGraph,
+        replaceCodeGraph: replacesWholeGeneration,
         rebuildSearchIndexes,
         ...(options.vcsRef === undefined ? {} : { vcsRef: options.vcsRef }),
         graphFingerprint: serializedFingerprintMap,
@@ -2842,6 +2984,14 @@ export class IndexCodeGraph {
       })
       try {
         const persistenceStart = performance.now()
+        if (coverageProjectionRequired || referenceFacts !== undefined) {
+          if (writeSession.replaceSpecCoverage === undefined)
+            throw new ScopedCoverageUnsupportedError()
+          const ids = [...new Set(projectionSpecs.map((spec) => spec.specId))]
+          for (let offset = 0; offset < Math.max(ids.length, 1); offset += BULK_FACT_CHUNK_SIZE) {
+            await writeSession.replaceSpecCoverage(ids.slice(offset, offset + BULK_FACT_CHUNK_SIZE))
+          }
+        }
         await writeSession.removeFiles(toRemove)
         await writeSession.removeDocuments(toRemove)
         await writeSession.removeSpecs([...obsoleteSpecIds])
@@ -2960,7 +3110,7 @@ export class IndexCodeGraph {
           const staged = readRelationsStageChunk(stageDir, chunkFile)
           await writeSession.writeRelations(staged.relations)
         }
-        if (coverageProjectionRequired) {
+        if (referenceFacts !== undefined) {
           // Stream referenceFacts in bounded chunks across the worker boundary
           const maxLen = Math.max(
             referenceFacts.logicalSymbols.length,
@@ -3090,7 +3240,7 @@ export class IndexCodeGraph {
         fullRebuild,
         fullRebuildReason,
         phaseMetrics,
-        coverage: summarizeCoverage(referenceFacts.coverage),
+        coverage: summarizeCoverage(referenceFacts?.coverage ?? [...coverageByFilePath.values()]),
         coverageDiagnostics: coverageProjection.diagnostics,
         logicalDiagnostics: session.getLogicalDiagnostics(),
         importDiagnostics: {

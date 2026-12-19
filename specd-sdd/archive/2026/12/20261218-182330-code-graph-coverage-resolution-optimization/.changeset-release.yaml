@@ -1,0 +1,6 @@
+releases:
+  code-graph:indexer: minor
+  code-graph:resolve-symbol-reference: minor
+  code-graph:graph-store: minor
+  code-graph:sqlite-graph-store: minor
+  cli:graph-index: minor

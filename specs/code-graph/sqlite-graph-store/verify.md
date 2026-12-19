@@ -819,3 +819,33 @@
 - **GIVEN** one symbol mentioning `"ArchiveError"` in `declarationText` and another mentioning `"ArchiveError"` only in `throwsSupplement`
 - **WHEN** `searchSymbols` executes a textual FTS query for `"ArchiveError"`
 - **THEN** both symbols match and the `declarationText` match scores higher than the supplement-only match
+
+### Requirement: SQLite scoped coverage staging
+
+#### Scenario: Coverage-only replacement stages empty and nonempty sources
+
+- **GIVEN** a SQLite store populated with reference facts, multiple specs, coverage and dependency relations
+- **WHEN** a single worker-side session receives repeated and chunked source scopes and replacement edges, including one source with no edges, without staging reference facts
+- **THEN** the committed semantic facts are unchanged, old coverage for the scoped sources is removed, replacement edges appear once, and unrelated relations survive
+- **AND** no main-database transaction spans staging RPCs
+
+#### Scenario: New generation prunes dangling retained coverage
+
+- **GIVEN** a prior generation with coverage to retained and removed logical targets
+- **WHEN** a scoped bulk commit replaces reference facts, removes a target or spec, and stages new coverage against the resulting generation
+- **THEN** removed endpoints cannot retain coverage, proven unaffected links remain, and newly staged relations use only valid logical targets
+
+#### Scenario: Coverage staging does not publish on rollback or failed commit
+
+- **GIVEN** a prior committed graph and an active session with coverage scope and replacement relation chunks
+- **WHEN** rollback, invalid session, or an injected transaction failure occurs before successful commit
+- **THEN** prior nodes, reference facts and coverage remain visible and TEMP staging is cleaned up
+
+### Requirement: SQLite semantic reader conformance
+
+#### Scenario: Returned query order agrees with normalized session reader
+
+- **GIVEN** the same normalized generation with duplicate lookup inputs, missing IDs, Unicode including supplementary characters, differing numeric source coordinates and optional member and binding axes
+- **WHEN** the shared conformance suite reads both the indexed session and SQLite
+- **THEN** semantic rows and evidence have the same ordering and normalized values
+- **AND** exact physical queries still return full persisted fields

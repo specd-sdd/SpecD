@@ -163,6 +163,7 @@ export {
   type IndexResult,
   type IndexPhaseMetric,
   type IndexPhaseMetrics,
+  type SpecCoverageResolutionMetric,
   type CodeGraphProvider,
   type ExactPublicBindingResult,
   type ExactPublicBindingSelector,

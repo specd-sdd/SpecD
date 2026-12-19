@@ -1164,6 +1164,15 @@ export class SQLiteGraphStore extends GraphStore {
         assertNotFinished()
         await this.client.sendRequest('stageBulkRelations', { sessionId, relations: [...chunk] })
       },
+      replaceSpecCoverage: async (specIds) => {
+        assertWritable()
+        await ensureReady()
+        assertNotFinished()
+        await this.client.sendRequest('stageBulkCoverageReplacement', {
+          sessionId,
+          specIds: [...specIds],
+        })
+      },
       removeFiles: async (paths) => {
         assertWritable()
         await ensureReady()

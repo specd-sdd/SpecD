@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 
 let contractWorkspaceSeq = 0
 import { ResolveSymbolReference } from '../../../src/application/use-cases/resolve-symbol-reference.js'
+import { SessionReferenceStore } from '../../../src/application/services/session-reference-store.js'
+import { ExactPhysicalReaderRequiredError } from '../../../src/domain/errors/exact-physical-reader-required-error.js'
 import { IndexCodeGraph } from '../../../src/application/use-cases/index-code-graph.js'
 import { emptyResolutionManifestSource } from '../../../src/application/ports/resolution-manifest-source.js'
 import { emptyRepositoryRootSource } from '../../../src/application/ports/repository-root-source.js'
@@ -18,12 +20,14 @@ import {
   MemberDispatch,
   MemberKind,
   SymbolSpace,
+  assignQualifiedNames,
   createLocalBinding,
   createLogicalSymbol,
   createPublicBinding,
   type LogicalSymbol,
   type ResolutionStep,
   type ResolutionHealth,
+  type ResolveSymbolReferenceInput,
 } from '../../../src/domain/value-objects/symbol-reference.js'
 import { IndexCoverageStatus } from '../../../src/domain/value-objects/index-session.js'
 import { type IndexOptions } from '../../../src/domain/value-objects/index-options.js'
@@ -89,7 +93,9 @@ async function makeStore(options: {
   })
 
   await store.replaceReferenceFacts({
-    logicalSymbols: options.symbols,
+    logicalSymbols: assignQualifiedNames(options.symbols).map((symbol, index) =>
+      options.symbols[index]?.qualifiedName === undefined ? symbol : options.symbols[index],
+    ),
     declarations,
     publicBindings: options.publicBindings ?? [],
     localBindings: options.localBindings ?? [],
@@ -298,6 +304,116 @@ describe('ResolveSymbolReference', () => {
         resourceKind: IndexedResourceKind.File,
         resourceId: 'core:src/internal.ts',
       },
+    ])
+  })
+
+  it('requires actual indexed generation coverage for source and target evidence during semantic coverage projection', async () => {
+    const target = symbol('internal', 'src/internal.ts')
+    const binding = createPublicBinding({
+      surface: 'core:src/index.ts',
+      exportedName: 'run',
+      space: SymbolSpace.Value,
+      targetId: target.id,
+    })
+    const request = { workspace: 'core', requested: 'run', publicSurface: 'core:src/index.ts' }
+    for (const [sourceStatus, targetStatus, expected] of [
+      [IndexCoverageStatus.Partial, IndexCoverageStatus.Indexed, 'unresolved'],
+      [IndexCoverageStatus.Indexed, IndexCoverageStatus.Unsupported, 'unresolved'],
+      [IndexCoverageStatus.Indexed, undefined, 'unresolved'],
+      [IndexCoverageStatus.Indexed, IndexCoverageStatus.Indexed, 'resolved'],
+    ] as const) {
+      const store = await makeStore({
+        symbols: [target],
+        publicBindings: [binding],
+        declarations: [{ logicalSymbolId: target.id, filePath: 'core:src/internal.ts' }],
+        coverage: [
+          { filePath: 'core:src/index.ts', status: sourceStatus },
+          ...(targetStatus === undefined
+            ? []
+            : [{ filePath: 'core:src/internal.ts', status: targetStatus }]),
+        ],
+      })
+      const resolver = new ResolveSymbolReference(
+        store,
+        async () => freshHealth,
+        undefined,
+        undefined,
+        true,
+      )
+      const [result] = await resolver.executeSemanticBatch([request])
+      expect(result?.status).toBe(expected)
+      if (expected === 'unresolved') expect(result?.target).toBeNull()
+      expect(await resolver.execute(request)).toEqual(result)
+    }
+  })
+
+  it('does not trust an addressed stale binding surface when its target declaration is current', async () => {
+    const target = symbol('internal', 'src/internal.ts')
+    const binding = createPublicBinding({
+      surface: 'core:src/index.ts',
+      exportedName: 'run',
+      space: SymbolSpace.Value,
+      targetId: target.id,
+    })
+    const store = await makeStore({
+      symbols: [target],
+      publicBindings: [binding],
+      declarations: [{ logicalSymbolId: target.id, filePath: 'core:src/internal.ts' }],
+      coverage: [
+        { filePath: 'core:src/index.ts', status: IndexCoverageStatus.Indexed },
+        { filePath: 'core:src/internal.ts', status: IndexCoverageStatus.Indexed },
+      ],
+    })
+    const assess = async (resources: readonly IndexedResourceKey[]) =>
+      resources.map((resource) => ({
+        ...resource,
+        state:
+          resource.resourceId === 'core:src/index.ts'
+            ? FreshnessState.Stale
+            : FreshnessState.Current,
+        reasons: resource.resourceId === 'core:src/index.ts' ? ['CONTENT_HASH_CHANGED'] : [],
+      }))
+    const result = await new ResolveSymbolReference(store, async () => freshHealth, assess).execute(
+      {
+        workspace: 'core',
+        requested: 'run',
+        publicSurface: 'core:src/index.ts',
+      },
+    )
+    expect(result.status).toBe('unresolved')
+    expect(result.reasonCode).toBe('CONTENT_HASH_CHANGED')
+  })
+
+  it('does not claim exact or logical absence in a partially indexed addressed file', async () => {
+    const store = await makeStore({
+      symbols: [],
+      coverage: [{ filePath: 'core:src/api.ts', status: IndexCoverageStatus.Partial }],
+    })
+    const resolver = new ResolveSymbolReference(
+      store,
+      async () => freshHealth,
+      undefined,
+      undefined,
+      true,
+    )
+    const results = await resolver.executeBatch([
+      {
+        workspace: 'core',
+        requested: 'missing',
+        filePath: 'core:src/api.ts',
+        position: { line: 1, column: 0 },
+      },
+      {
+        workspace: 'core',
+        requested: 'missing',
+        filePath: 'core:src/api.ts',
+        logicalId: symbol('missing').id,
+      },
+    ])
+    expect(results.map((result) => result.status)).toEqual(['unresolved', 'unresolved'])
+    expect(results.map((result) => result.reasonCode)).toEqual([
+      'COVERAGE_PARTIAL',
+      'COVERAGE_PARTIAL',
     ])
   })
 
@@ -842,6 +958,157 @@ describe('ResolveSymbolReference', () => {
       'GRAPH_DIRTY_CONTENT',
       'GRAPH_DIRTY_CONTENT',
     ])
+  })
+
+  it('preserves independent semantic and exact outcomes in mixed, duplicated and reordered batches', async () => {
+    const owner = symbol('Owner', 'src/a.ts')
+    const member = createLogicalSymbol({
+      workspace: 'core',
+      surface: 'src/a.ts',
+      name: 'run',
+      space: SymbolSpace.Value,
+      ownerId: owner.id,
+      memberSemantics: { kind: MemberKind.Method, dispatch: MemberDispatch.Instance },
+    })
+    const competing = symbol('run', 'src/b.ts')
+    const binding = createPublicBinding({
+      surface: 'core:src/index.ts',
+      exportedName: 'Alias',
+      space: SymbolSpace.Value,
+      targetId: member.id,
+    })
+    const local = createLocalBinding({
+      filePath: 'core:src/import.ts',
+      scopeId: 'inner',
+      localName: 'Local',
+      space: SymbolSpace.Value,
+      targetId: competing.id,
+      range: { startLine: 1, startColumn: 0, endLine: 1, endColumn: 5 },
+    })
+    const store = await makeStore({
+      symbols: [owner, member, competing],
+      declarations: [
+        { logicalSymbolId: owner.id, filePath: 'core:src/a.ts', line: 1 },
+        { logicalSymbolId: member.id, filePath: 'core:src/a.ts', line: 2, symbolId: 'member-id' },
+        { logicalSymbolId: competing.id, filePath: 'core:src/b.ts', line: 3 },
+      ],
+      publicBindings: [binding],
+      localBindings: [local],
+      steps: [
+        { fromId: binding.id, toId: member.id, kind: 'export' },
+        { fromId: local.id, toId: competing.id, kind: 'import' },
+      ],
+    })
+    const resolver = new ResolveSymbolReference(store, async () => freshHealth)
+    const requests: ResolveSymbolReferenceInput[] = [
+      { workspace: 'core', requested: 'Owner.run' },
+      { workspace: 'core', requested: 'Alias', publicSurface: 'core:src/index.ts' },
+      { workspace: 'core', requested: 'Local', filePath: 'core:src/import.ts', scopeId: 'inner' },
+      { workspace: 'core', requested: 'run', filePath: 'core:src/b.ts' },
+      { workspace: 'core', requested: 'run', declarationSymbolId: 'member-id' },
+      {
+        workspace: 'core',
+        requested: 'run',
+        filePath: 'core:src/a.ts',
+        position: { line: 2, column: 0 },
+      },
+      { workspace: 'core', requested: 'missing', filePath: 'core:src/import.ts' },
+    ]
+    const singles = await Promise.all(requests.map((request) => resolver.execute(request)))
+    expect(await resolver.executeBatch(requests)).toEqual(singles)
+    expect(await resolver.executeBatch([...requests].reverse())).toEqual([...singles].reverse())
+    expect(await resolver.executeBatch([requests[1]!, ...requests, requests[1]!])).toEqual([
+      singles[1],
+      ...singles,
+      singles[1],
+    ])
+    expect([
+      ...(await resolver.executeBatch(requests.slice(0, 3))),
+      ...(await resolver.executeBatch(requests.slice(3))),
+    ]).toEqual(singles)
+    expect(singles[4]?.resolvedTarget?.kind).toBe('declaration')
+    expect(singles[5]?.resolvedTarget?.kind).toBe('declaration')
+  })
+
+  it('uses one indexed semantic read per family for high-cardinality batches', async () => {
+    const symbols = Array.from({ length: 256 }, (_, index) => symbol(`target${index}`))
+    const bindings = symbols.map((target, index) =>
+      createPublicBinding({
+        surface: 'core:src/index.ts',
+        exportedName: `Alias${index}`,
+        space: SymbolSpace.Value,
+        targetId: target.id,
+      }),
+    )
+    const store = await makeStore({
+      symbols,
+      publicBindings: bindings,
+      steps: bindings.map((binding) => ({
+        fromId: binding.id,
+        toId: binding.targetId!,
+        kind: 'export',
+      })),
+    })
+    const query = vi.spyOn(store, 'findPublicBindings')
+    const targetQuery = vi.spyOn(store, 'findLogicalSymbolsByIds')
+    const steps = vi.spyOn(store, 'findResolutionSteps')
+    const resolver = new ResolveSymbolReference(store, async () => freshHealth)
+    const requests = symbols.map((_symbol, index) => ({
+      workspace: 'core',
+      requested: `Alias${index}`,
+      publicSurface: 'core:src/index.ts',
+    }))
+    const outcomes = await resolver.executeSemanticBatch([...requests, ...requests])
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(Array(512).fill('resolved'))
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.calls[0]?.[0]).toHaveLength(256)
+    expect(targetQuery).toHaveBeenCalledTimes(1)
+    expect(steps).toHaveBeenCalledTimes(2)
+    expect(outcomes.slice(0, 256)).toEqual(outcomes.slice(256))
+  })
+
+  it('rejects exact physical selectors on a semantic-only reader after validating conflicting selectors', async () => {
+    const reader = new SessionReferenceStore({
+      logicalSymbols: [],
+      declarations: [],
+      publicBindings: [],
+      localBindings: [],
+      steps: [],
+      coverage: [],
+    })
+    const resolver = new ResolveSymbolReference(reader, async () => freshHealth)
+
+    await expect(
+      resolver.execute({
+        workspace: 'core',
+        requested: 'run',
+        declarationSymbolId: 'core:src/a.ts:function:run:1:0',
+      }),
+    ).rejects.toMatchObject({
+      name: ExactPhysicalReaderRequiredError.name,
+      code: 'EXACT_PHYSICAL_READER_REQUIRED',
+    })
+
+    await expect(
+      resolver.executeBatch([
+        {
+          workspace: 'core',
+          requested: 'run',
+          filePath: 'core:src/a.ts',
+          position: { line: 1, column: 0 },
+        },
+      ]),
+    ).rejects.toBeInstanceOf(ExactPhysicalReaderRequiredError)
+
+    const invalid = await resolver.execute({
+      workspace: 'core',
+      requested: 'run',
+      filePath: 'core:src/a.ts',
+      declarationSymbolId: 'core:src/a.ts:function:run:1:0',
+      position: { line: 1, column: 0 },
+    })
+    expect(invalid.status).toBe('unresolved')
+    expect(invalid.reasonCode).toBe('INVALID_SELECTOR')
   })
 
   it('keeps member forms distinct', async () => {

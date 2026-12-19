@@ -220,3 +220,13 @@ and a public `GraphStore` contract remain deferred to a dedicated change.
 - [`code-graph:symbol-model`](../../specs/code-graph/symbol-model/spec.md)
 - [`code-graph:resolve-symbol-reference`](../../specs/code-graph/resolve-symbol-reference/spec.md)
 - [`sdk:build-implementation-review`](../../specs/sdk/build-implementation-review/spec.md)
+
+## Amendment — Shared normalized semantic reader and coverage projection
+
+The logical resolver reads semantic facts through `SymbolReferenceReader`, shared by the committed `GraphStore` and the run-local `SessionReferenceStore`. Exact physical declaration selectors additionally use the complete physical-symbol reader capability. The indexer normalizes the effective generation, including enriched local import targets, cleaned binding targets, declarations and actual coverage facts, before constructing the coverage reader. It persists those same normalized facts with the projected coverage. Spec-only incremental indexing reads directly from a proven unchanged committed code generation, without full reference-fact hydration or replacement.
+
+The reader contract uses shared canonical comparison and normalization rules. Resolution deduplicates anchored implementation requests, builds candidate and provenance indexes per bounded batch, and preserves each original link's diagnostics. A batch produces the same results as equivalent individual requests, including exact evidence, ambiguity and path ordering. Compact physical evidence is retrieved for failed coverage resolution only, while full exact requests retain complete node evidence.
+
+### Confirmation
+
+Shared reader conformance tests compare normalized semantic queries and resolver results across the in-memory view and committed SQLite. Mixed request batches, duplicate and reordered requests, Unicode ordering, local import enrichment, partial workspace indexing and spec-only incremental/full coverage equivalence are covered by the resolver and indexer verification suites.

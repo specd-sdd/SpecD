@@ -71,6 +71,7 @@ export function serializeError(error: unknown): SerializedErrorPayload {
 interface WorkerBulkSession {
   hasReferenceFacts: boolean
   hasObservations: boolean
+  hasScopedCoverageReplacement: boolean
 }
 
 const bulkSessions = new Map<string, WorkerBulkSession>()
@@ -87,6 +88,7 @@ function createBulkSession(sessionId: string): WorkerBulkSession {
   const session: WorkerBulkSession = {
     hasReferenceFacts: false,
     hasObservations: false,
+    hasScopedCoverageReplacement: false,
   }
   bulkSessions.set(sessionId, session)
   return session
@@ -600,6 +602,13 @@ export async function handleMessage(
         database.stageBulkObservations(p.observations)
         break
       }
+      case 'stageBulkCoverageReplacement': {
+        const p = payload as { sessionId: string; specIds: string[] }
+        const session = requireBulkSession(p.sessionId)
+        database.stageBulkRemovals('coverage', p.specIds)
+        session.hasScopedCoverageReplacement = true
+        break
+      }
       case 'stageBulkRemovals': {
         const p = payload as {
           sessionId: string
@@ -625,6 +634,7 @@ export async function handleMessage(
               ...(p.metadata ?? {}),
               hasReferenceFacts: session.hasReferenceFacts,
               hasObservations: session.hasObservations,
+              hasScopedCoverageReplacement: session.hasScopedCoverageReplacement,
             },
             (stage: string) => {
               const progressEvent: SQLiteWorkerProgressEvent = {

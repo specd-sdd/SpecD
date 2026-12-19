@@ -48,7 +48,16 @@ const result = {
   workspaces: [],
   fullRebuild: false,
   fullRebuildReason: null,
-  phaseMetrics: { importResolution: { count: 0, durationMs: 0 } },
+  phaseMetrics: {
+    importResolution: { count: 0, durationMs: 0 },
+    dependencyFacts: { count: 0, durationMs: 0 },
+    adapterRelations: { count: 0, durationMs: 0 },
+    reexports: { count: 0, durationMs: 0 },
+    hierarchyOverrides: { count: 0, durationMs: 0 },
+    persistence: { count: 0, durationMs: 0 },
+    searchIndexRebuild: { count: 0, durationMs: 0 },
+    specCoverageResolution: { count: 2, durationMs: 120, totalReferences: 4, uniqueReferences: 2 },
+  },
   coverage: {
     total: 12,
     byStatus: { indexed: 10, excluded: 0, unsupported: 2, 'parse-failed': 0, partial: 0 },
@@ -171,6 +180,7 @@ describe('graph index', () => {
       'code-graph:indexer: code-graph:src/index.ts#missingSymbol (SYMBOL_NOT_FOUND)',
     )
     expect(stdout()).toContain('Indexing: 13% symbols')
+    expect(stdout()).toContain('specCoverageResolution: 4 references, 2 unique, 120ms')
     // A successful run ends the process explicitly with code 0 (it must not rely on an empty event loop)
     expect(process.exit).toHaveBeenCalledWith(0)
   })
@@ -548,6 +558,39 @@ describe('graph index', () => {
     expect(errText).not.toContain('graph.maxFileBytes')
   })
 
+  it('attributes coverage silence to coverage instead of the prior file', async () => {
+    setup()
+    const stderr = captureStderr()
+    const stdout = captureStdout()
+    await run(makeIndexProgram())
+    const onProgress = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onProgress
+    const onEvent = vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onEvent
+    onProgress?.({ percent: 80, phase: 'Resolving imports — prior.ts' })
+    onProgress?.({ percent: 83, phase: 'Resolving spec coverage — 1/2 references' })
+    onEvent?.({ kind: 'worker-silent', item: 'prior.ts', silentForMs: 12000 })
+
+    expect(stdout()).toContain('Indexing: 83% Resolving spec coverage — 1/2 references')
+    expect(stderr()).toContain('during Resolving spec coverage — 1/2 references')
+    expect(stderr()).not.toContain('while processing prior.ts')
+    expect(stderr()).not.toContain('graph.excludePaths')
+    expect(stderr()).not.toContain('graph.maxFileBytes')
+  })
+
+  it.each(['json', 'toon'])(
+    'exposes coverage metrics without progress in %s mode',
+    async (format) => {
+      setup()
+      const stdout = captureStdout()
+      await run(makeIndexProgram(), '--format', format)
+      expect(vi.mocked(runIsolatedGraphIndex).mock.calls[0]?.[0].onProgress).toBeUndefined()
+      expect(stdout()).toContain('specCoverageResolution')
+      expect(stdout()).toContain('totalReferences')
+      expect(stdout()).toContain('uniqueReferences')
+      expect(stdout()).not.toContain('Indexing:')
+      expect(stdout()).not.toContain('references, 2 unique')
+    },
+  )
+
   it('prints duration-only worker-silent warning when no progress phase is known', async () => {
     setup()
     const stderr = captureStderr()
@@ -710,15 +753,23 @@ describe('graph index', () => {
     expect(help).toContain('importDiagnostics')
   })
 
-  it('documents phase-aware silence and import diagnostics in the CLI reference', () => {
+  it('documents phase-aware silence, coverage telemetry, and import diagnostics in CLI docs', () => {
     const reference = readFileSync(
       fileURLToPath(new URL('../../../../docs/cli/cli-reference.md', import.meta.url)),
       'utf8',
     )
-    expect(reference).toContain('import diagnostics')
-    expect(reference).toContain('Indexing specs')
-    expect(reference).toContain('Analyzing files')
-    expect(reference).toContain('importDiagnostics')
+    const graphDoc = readFileSync(
+      fileURLToPath(new URL('../../../../docs/cli/graph.md', import.meta.url)),
+      'utf8',
+    )
+    for (const doc of [reference, graphDoc]) {
+      expect(doc).toContain('import diagnostics')
+      expect(doc).toContain('Indexing specs')
+      expect(doc).toContain('Analyzing files')
+      expect(doc).toContain('importDiagnostics')
+      expect(doc).toContain('Resolving spec coverage')
+      expect(doc).toContain('specCoverageResolution')
+    }
   })
 
   it('renders worker failure diagnostics with exit code 3 in text mode', async () => {

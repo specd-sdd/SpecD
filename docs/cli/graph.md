@@ -36,8 +36,10 @@ specd graph index [options]
 | `--force`                     | Force a full rebuild of the code graph, reprocessing every input.                             |
 | `--exclude-path <glob...>`    | Gitignore-syntax patterns, relative to the project root, added to the global exclusion layer. |
 | `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                                 |
-| `--path <path>`               | Repository root bootstrap path (ignores discovered config).                                   |
+| `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).    |
 | `--format <text\|json\|toon>` | Output format (`text`, `json`, `toon`).                                                       |
+
+> **Context & Bootstrap:** Normal operation discovers `specd.yaml` (or uses `--config <path>`). `--path <path>` and no-config fallback are setup/bootstrap mechanisms that ignore discovered configuration rather than the normal configured mode. `--config` and `--path` are mutually exclusive.
 
 ### Output & Behavior
 
@@ -50,16 +52,40 @@ specd graph index [options]
     - `largestSkippedForSize` (`Array<{ filePath, projectRelativePath, sizeBytes, limitBytes }>`): The largest skipped files, in descending size order (at most 25 entries).
     - `sizeExemptAnalysed` (`Array<{ filePath, projectRelativePath, sizeBytes }>`): Oversized files that are indexed because they are exempt through `graph.largeFilePaths`.
 - **Errors vs diagnostics:** `errors` lists files or specs that failed to produce their indexed content; each one is also `parse-failed` in coverage and is retried by the next normal run, even when its content did not change. `diagnostics` lists problems found while resolving packages or linking re-exports (for example a package identity declared by several workspaces). A diagnostic is not a failure: in `text` format it is printed as a `warning:` line under `finished with N diagnostic(s)`, the exit code is unchanged, and the structured formats expose `diagnostics` next to `errors`. Neither keeps the graph stale: a run that commits clears the stale latches, and a file that failed has no observation, so it shows as unknown (`OBSERVATION_MISSING`) until it indexes successfully.
+- **Import diagnostics (`importDiagnostics`):** Successful text output may append an `import diagnostics` summary showing the unresolved failure total (excluding external `package-unknown` imports), counts by reason, bounded samples, optional external-package and adapter notes, and a note that incremental runs count only files reprocessed in that run. JSON and TOON expose the full `importDiagnostics` object without a CLI-invented prose summary.
 - **Worker Silence Watchdog:** If the isolated indexing worker produces no activity for 10 seconds, a warning is printed to `stderr` in text mode:
   ```text
   warning: no progress for 10s while processing core:src/parser.ts. If that file is not needed, add it to graph.excludePaths or lower graph.maxFileBytes.
   ```
-  The warning repeats at most every 10 seconds while the worker remains silent, but never terminates the worker.
+  The warning repeats at most every 10 seconds while the worker remains silent, but never terminates the worker. File attribution applies during `Analyzing files` and `Resolving imports`. During `Indexing specs`, `Resolving spec coverage`, and `Bulk loading`, the warning names the phase.
+- **Spec coverage resolution:** After spec preparation, `Resolving spec coverage — completed/total references` reports progress through unique eligible symbol resolution requests before bulk loading. The `phaseMetrics.specCoverageResolution` result includes `durationMs` for the whole projection, `totalReferences` for every symbol-qualified implementation-link occurrence (including missing-file links), and `uniqueReferences` and `count` for distinct eligible requests submitted. File-only links are excluded from the reference counts. Text output shows the duration, total and unique counts. JSON and TOON include the same metric. Spec-only incremental indexing can resolve coverage against the unchanged committed code generation without loading all its semantic facts. Skipped coverage projection reports zero counts and duration.
 - **Failure Classification & Diagnostics:** When indexing fails, the command exits with code `3` and reports classified diagnostics:
   - **Failure Causes:** `start-failed`, `task-contract`, `task-error`, `protocol`, `cancelled`, `native-crash`, `resource-limit` (out-of-memory), or `exited`.
   - **Diagnostics:** Reported in structured formats and rendered to `stderr` in text format, including the failure cause, the last activity item being processed, elapsed time since last activity, and the trailing 16 KiB of worker `stdoutTail` and `stderrTail`.
 
-### Example: Exempting Large Files
+### Configuration: Exclusions, Gitignore & Size Limits
+
+Project-global (`graph.*`) and workspace-level (`workspaces.<name>.graph.*`) settings govern discovery and size gating:
+
+- **Built-in default exclusions:** When `graph.excludePaths` is not configured, discovery excludes:
+  `node_modules/`, `.git/`, `.specd/`, `dist/`, `build/`, `coverage/`, `.next/`, `.nuxt/`.
+- **Replace semantics & `--exclude-path` merging:** Setting `graph.excludePaths` replaces the built-in defaults. CLI `--exclude-path` flags append project-relative gitignore patterns onto the global exclusion layer (never reducing exclusions).
+- **`graph.respectGitignore`:** Defaults to `true`. When enabled, `.gitignore` rules are applied with absolute priority and cannot be overridden by `excludePaths` negation. Set `false` to ignore `.gitignore` files.
+- **Workspace size limits (`maxFileBytes` / `largeFilePaths`):** `graph.maxFileBytes` defaults to `262144` (256 KiB; `0` disables the limit) and may be overridden per workspace via `workspaces.<name>.graph.maxFileBytes`. `workspaces.<name>.graph.largeFilePaths` combines additively with project-level `graph.largeFilePaths`.
+
+### Examples: Negation Re-Include & Exempting Large Files
+
+To re-include a subdirectory of an excluded directory using project-relative negation:
+
+```yaml
+workspaces:
+  default:
+    codeRoot: ./
+    graph:
+      excludePaths:
+        - '.specd/*'
+        - '!.specd/metadata/'
+```
 
 To index specific oversized files that exceed `maxFileBytes`:
 
@@ -93,7 +119,18 @@ specd graph search <query> [options]
 | `--all`                       | Include all categories (`source`, `test`, `ignored`).                                           |
 | `--category <categories>`     | Filter strictly by category (accepts single value or comma-separated list, e.g. `source,test`). |
 | `--limit <n>`                 | Maximum number of results to return (default: `20`).                                            |
+| `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                                   |
+| `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).      |
 | `--format <text\|json\|toon>` | Output format.                                                                                  |
+
+Context resolution follows the same configured-vs-bootstrap model as `graph index` (`--config` and `--path` are mutually exclusive; `--path` / no-config fallback are bootstrap-only).
+
+### Examples
+
+```bash
+specd graph search "SpecRepository" --symbols --format toon
+specd graph search "coverage" --specs --limit 10
+```
 
 ### Output Schema
 
@@ -127,7 +164,11 @@ specd graph impact [options]
 | `--include-ignored`                      | Admit `ignored` category files and symbols.                                                                                           |
 | `--all`                                  | Admit all categories (`source`, `test`, `ignored`).                                                                                   |
 | `--category <categories>`                | Restrict traversal admission strictly to designated categories (accepts single category or comma-separated list, e.g. `source,test`). |
+| `--config <path>`                        | Path to configuration file. Mutually exclusive with `--path`.                                                                         |
+| `--path <path>`                          | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).                                            |
 | `--format <text\|json\|toon>`            | Output format.                                                                                                                        |
+
+Context resolution follows the same configured-vs-bootstrap model as `graph index` (`--config` and `--path` are mutually exclusive; `--path` and no-config fallback are bootstrap-only).
 
 ### Output Schema
 
@@ -219,7 +260,18 @@ specd graph hotspots [options]
 | `--include-ignored`           | Include ignored category files in caller metrics and candidate rankings.                                                                        |
 | `--all`                       | Include all categories (`source`, `test`, `ignored`).                                                                                           |
 | `--category <categories>`     | Restrict candidates and caller metrics strictly to designated categories (accepts single category or comma-separated list, e.g. `source,test`). |
+| `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                                                                                   |
+| `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).                                                      |
 | `--format <text\|json\|toon>` | Output format.                                                                                                                                  |
+
+Context resolution follows the same configured-vs-bootstrap model as `graph index`.
+
+### Examples
+
+```bash
+specd graph hotspots --min-risk HIGH --format toon
+specd graph hotspots --workspace core --kind class,function --limit 10
+```
 
 ### Output Schema
 
@@ -246,9 +298,19 @@ Text output prints `coverage: complete with warnings (N file(s) skipped: file-to
 
 ### Options
 
-| Option                        | Description    |
-| ----------------------------- | -------------- |
-| `--format <text\|json\|toon>` | Output format. |
+| Option                        | Description                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------ |
+| `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                              |
+| `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only). |
+| `--format <text\|json\|toon>` | Output format.                                                                             |
+
+Context resolution follows the same configured-vs-bootstrap model as `graph index`.
+
+### Examples
+
+```bash
+specd graph stats --format toon
+```
 
 ### Exit Codes
 

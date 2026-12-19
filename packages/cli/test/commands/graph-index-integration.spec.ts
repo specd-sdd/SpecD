@@ -86,6 +86,7 @@ describe('graph index integration', () => {
     expect(completed.timedOut).toBe(false)
     expect(completed.stdout).toContain('Indexed')
     expect(completed.stdout).toContain('discovered:')
+    expect(completed.stdout).toContain('specCoverageResolution: 0 references, 0 unique')
   }, 120_000)
 
   it('keeps repeated forced structured indexes bounded, clean, and unlockable', async () => {
@@ -98,7 +99,12 @@ describe('graph index integration', () => {
     expect(json.stderr).toBe('')
     expect(`${json.stdout}${json.stderr}`).not.toContain('SIGSEGV')
     const parsedJson: unknown = JSON.parse(json.stdout)
-    expect(parsedJson).toMatchObject({ fullRebuild: true })
+    expect(parsedJson).toMatchObject({
+      fullRebuild: true,
+      phaseMetrics: {
+        specCoverageResolution: { totalReferences: 0, uniqueReferences: 0, count: 0 },
+      },
+    })
     expect(json.stdout).not.toMatch(
       /Indexing:|specd\.graph-index\.v1|"type":"(?:progress|result|failure)"/,
     )
@@ -110,7 +116,12 @@ describe('graph index integration', () => {
     expect(toon.stderr).toBe('')
     expect(`${toon.stdout}${toon.stderr}`).not.toContain('SIGSEGV')
     expect(() => decodeToon(toon.stdout)).not.toThrow()
-    expect(decodeToon(toon.stdout)).toMatchObject({ fullRebuild: true })
+    expect(decodeToon(toon.stdout)).toMatchObject({
+      fullRebuild: true,
+      phaseMetrics: {
+        specCoverageResolution: { totalReferences: 0, uniqueReferences: 0, count: 0 },
+      },
+    })
     expect(toon.stdout).not.toMatch(
       /Indexing:|specd\.graph-index\.v1|type:\s*(?:progress|result|failure)/,
     )

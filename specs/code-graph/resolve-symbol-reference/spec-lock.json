@@ -68,7 +68,7 @@
     },
     {
       "file": "code-graph:src/application/use-cases/resolve-symbol-reference.ts",
-      "symbols": ["ResolveSymbolReference"]
+      "symbols": ["ResolveSymbolReference", "SemanticSymbolReferenceInput"]
     },
     {
       "file": "code-graph:src/domain/services/exact-lane-query.ts",
@@ -84,6 +84,10 @@
     },
     {
       "file": "code-graph:test/application/services/session-reference-store.spec.ts"
+    },
+    {
+      "file": "code-graph:src/domain/errors/exact-physical-reader-required-error.ts",
+      "symbols": ["ExactPhysicalReaderRequiredError"]
     }
   ],
   "optimizations": {

@@ -168,7 +168,7 @@ Per-file indexing errors (parse failures, unsupported syntax) do not cause a non
 
 ### Requirement: CLI reference documentation
 
-The `specd graph` command group SHALL be fully documented in `docs/cli/cli-reference.md` under a `## graph` section. The reference MUST cover all six subcommands: `index`, `search`, `hotspots`, `stats`, `impact`, and `why`.
+The `specd graph` command group SHALL be fully documented in `docs/cli/graph.md`. The reference MUST cover all six subcommands: `index`, `search`, `hotspots`, `stats`, `impact`, and `why`.
 
 For `graph index`, the documentation MUST include:
 
@@ -182,6 +182,7 @@ For `graph index`, the documentation MUST include:
 - Description of the failure causes and diagnostics printed by `graph index`
 - Description of text-mode `importDiagnostics` presentation (failure total excluding external packages, reasons, samples, external-package and adapter notes, incremental-run scoping) and that structured modes expose the full object
 - Description of phase-aware `worker-silent` warnings: file blame and exclude/size hints only while file processing is the current phase
+- Description of the `Resolving spec coverage` progress phase, total and unique symbol-reference counts, duration, and committed-reader incremental behavior.
 - The built-in default exclusion list (applied when `graph.excludePaths` is not configured)
 - Replace semantics: specifying `graph.excludePaths` replaces built-in defaults
 - Example showing how to re-include a subdirectory of an otherwise-excluded dir using negation, with project-relative patterns
@@ -194,6 +195,10 @@ For each other subcommand (`search`, `hotspots`, `stats`, `impact`, `why`), the 
 `graph index` SHALL be the supported user repair path for backend schema or graph-derivation incompatibility. It SHALL delegate repair through `runIndexProjectGraph` and MUST NOT delete backend files itself.
 
 Text output SHALL state when a destructive full rebuild occurred and why. JSON and TOON SHALL expose the same stable rebuild flag and reason. Per-file coverage/error counts SHALL remain visible after repair.
+
+### Requirement: Coverage resolution telemetry presentation
+
+Text mode SHALL render the indexer's `Resolving spec coverage` progress before bulk loading, including completed eligible unique requests and their total. The result summary SHALL display `specCoverageResolution` duration, total symbol references and unique eligible resolution requests. JSON and TOON SHALL expose the same additive metric fields through `IndexResult.phaseMetrics` and remain progress-free. Existing phase metrics, counts, diagnostics and exit behavior SHALL remain intact. A worker-silent warning during the coverage phase SHALL attribute the wait to that phase without naming a previously processed file or recommending file exclusions.
 
 ## Constraints
 

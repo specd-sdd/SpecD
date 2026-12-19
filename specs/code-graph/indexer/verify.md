@@ -153,6 +153,41 @@
 - **THEN** the diagnostic is `FILE_NOT_INDEXED`
 - **AND** no language adapter is asked to invent a symbol
 
+#### Scenario: Normalized binding resolves the same before and after commit
+
+- **GIVEN** an anchored local import alias receives its target during Pass 2 and a dangling public binding is removed
+- **WHEN** coverage is projected and the same request is evaluated against committed facts
+- **THEN** the logical target, evidence and coverage diagnostic agree
+- **AND** coverage uses actual generation file membership and coverage outcomes
+
+#### Scenario: Deduplicated requests retain diagnostic multiplicity
+
+- **GIVEN** two specs refer to the same unresolved anchored symbol and a third links an unindexed file
+- **WHEN** coverage is projected in bounded batches
+- **THEN** the shared symbol request is submitted once, the missing file triggers no query, and every original occurrence retains its own diagnostic
+- **AND** successful semantic requests do not inspect full physical nodes
+
+#### Scenario: Partial code change reprojects retained cross-workspace coverage
+
+- **GIVEN** a previously indexed unselected spec has an unresolved link to a selected workspace and an unrelated retained spec has valid coverage
+- **WHEN** the selected workspace introduces the missing symbol and the repository implementation state is available
+- **THEN** the previously unresolved link creates the same logical coverage as a clean rebuild over the same inputs
+- **AND** unselected node and observation state and unrelated valid coverage are preserved
+
+#### Scenario: Unavailable affected implementation state blocks unsafe publication
+
+- **GIVEN** a code change may affect a retained spec whose repository implementation state cannot be read
+- **WHEN** the run cannot establish that its coverage is unaffected
+- **THEN** the run reports an actionable failure before committing
+- **AND** the prior committed generation remains available and no empty replacement is inferred
+
+#### Scenario: Incremental implementation removal preserves unrelated relations
+
+- **GIVEN** a spec has coverage and inbound and outbound dependency relations
+- **WHEN** its implementation links are all removed or the spec is deleted
+- **THEN** obsolete coverage is absent and only relations whose semantics require removal are removed
+- **AND** canonical coverage matches a clean rebuild and unrelated dependency relations survive
+
 ### Requirement: Multi-workspace file discovery
 
 #### Scenario: node_modules excluded
@@ -928,6 +963,12 @@
 - **THEN** the progress callback is fired immediately with the next phase label
 - **AND** this happens before synchronous heavy work begins, such as session index finalization or relation aggregation
 
+#### Scenario: Coverage progress precedes heavy reader preparation
+
+- **GIVEN** a run enters coverage projection with multiple request batches
+- **WHEN** the batches execute and bulk loading begins
+- **THEN** coverage phase is reported before reader preparation, completed unique counts advance at batch boundaries, and percentage never decreases
+
 ### Requirement: Typed indexing events
 
 #### Scenario: File activity is announced before processing
@@ -1434,6 +1475,13 @@
 - **THEN** that generation's public bindings are already stored
 - **AND** coverage does not read the pre-re-export declaration list only
 
+#### Scenario: Retained coverage facts survive normalized replacement
+
+- **GIVEN** a selected workspace is reanalyzed while another retains indexed and unsupported file coverage facts
+- **WHEN** the indexer builds the replacement semantic snapshot and commits
+- **THEN** both normalized new facts and retained coverage evidence remain visible
+- **AND** the same snapshot is used for coverage resolution and persistence
+
 ### Requirement: Classification-aware logical identity construction
 
 #### Scenario: Lexical bindings do not become logical symbols
@@ -1477,7 +1525,7 @@
 - **AND** a forced or fingerprint-mismatch run targets only workspace `core`
 - **WHEN** `IndexCodeGraph.execute()` completes
 - **THEN** every file, symbol, relation, and coverage record of `cli` is still present
-- **AND** only `core` data is cleared and regenerated
+- **AND** only `core` source/spec nodes and freshness observations are cleared and regenerated
 
 #### Scenario: Whole-graph derivation mismatch recreates storage and rotates generation
 
@@ -1486,6 +1534,13 @@
 - **WHEN** project indexing runs
 - **THEN** storage is physically recreated and its generation rotates before extraction
 - **AND** the result reports the fingerprint-mismatch reason
+
+#### Scenario: Legacy coverage derivation cannot reuse the committed reader
+
+- **GIVEN** a stored generation uses the prior coverage semantics marker with unchanged package version and code hashes
+- **WHEN** an incremental index runs
+- **THEN** derivation mismatch follows the existing rebuild policy
+- **AND** coverage is regenerated against normalized facts before a subsequent spec-only run can reuse it
 
 ### Requirement: Indexed-input observation capture
 
@@ -1720,3 +1775,39 @@
 - **GIVEN** caller file A and callee file B placed in different Pass 2 indexing chunks
 - **WHEN** `IndexCodeGraph` indexes the workspace
 - **THEN** file B's `returnPrincipalLogicalId` is resolved before chunked relation building so file A's return-typed member call resolves deterministically
+
+### Requirement: Committed semantic reader for spec-only indexing
+
+#### Scenario: Implementation-only change bypasses full hydration and semantic writes
+
+- **GIVEN** a compatible committed code generation with unchanged code inputs and modified spec-lock implementation links
+- **WHEN** incremental indexing projects coverage
+- **THEN** semantic queries run on the committed reader, and no getAllReferenceFacts, retained findSymbolSummaries hydration or writeReferenceFacts call occurs
+- **AND** new, deleted and zero-link spec coverage matches a clean rebuild
+
+#### Scenario: Empty code generation or changed inventory cannot take fast path
+
+- **GIVEN** an uninitialized generation or a pending addition, deletion, failed reanalysis, size-exclusion transition or derivation mismatch
+- **WHEN** the indexer plans coverage
+- **THEN** it prepares effective generation facts rather than reusing an incompatible old reader
+
+#### Scenario: Unchanged run does no projection
+
+- **GIVEN** no spec or code changes and a compatible generation
+- **WHEN** incremental indexing completes
+- **THEN** no coverage resolver or scope replacement runs
+
+### Requirement: Spec coverage resolution metrics
+
+#### Scenario: Metrics distinguish occurrence count and unique eligible requests
+
+- **GIVEN** three symbol-link occurrences share one eligible request, another names an absent file and one link is file-only
+- **WHEN** coverage projection completes
+- **THEN** totalReferences is four, uniqueReferences and count are one, and durationMs includes reader preparation and projection
+- **AND** the distinct original link diagnostics and coverage are unchanged
+
+#### Scenario: Zero-reference and skipped phases are distinguishable
+
+- **GIVEN** one run executes a file-only coverage projection and a subsequent run skips projection
+- **WHEN** both results are returned
+- **THEN** the executed run emits 0/0 coverage progress and the skipped run reports zero duration and counts with no resolver work

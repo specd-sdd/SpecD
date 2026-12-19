@@ -34,3 +34,6 @@ export {
   GraphIndexWorkerSignalError,
   GraphIndexProgressHandlerError,
 } from './isolated-graph-index-errors.js'
+export { ExactPhysicalReaderRequiredError } from './exact-physical-reader-required-error.js'
+export { ScopedCoverageUnsupportedError } from './scoped-coverage-unsupported-error.js'
+export { CoverageImplementationStateUnavailableError } from './coverage-implementation-state-unavailable-error.js'

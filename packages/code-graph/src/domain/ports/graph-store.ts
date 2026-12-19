@@ -102,13 +102,28 @@ import { type GraphStatistics } from '../value-objects/graph-statistics.js'
 import { type SearchOptions } from '../value-objects/search-options.js'
 import { type ImpactResultFilter, type OmittedCounts } from '../value-objects/impact-result.js'
 import {
-  type DeclarationOccurrence,
   type LocalBinding,
   type LogicalSymbol,
   type PublicBinding,
   type ResolutionStep,
 } from '../value-objects/symbol-reference.js'
 import { type IndexCoverage } from '../value-objects/index-session.js'
+import {
+  SymbolReferenceReader,
+  type ExactPhysicalSymbolReader,
+  type LogicalDeclaration,
+  type LogicalSymbolLookup,
+  type PublicBindingLookup,
+  type LocalBindingLookup,
+} from './symbol-reference-reader.js'
+import { ScopedCoverageUnsupportedError } from '../errors/scoped-coverage-unsupported-error.js'
+
+export type {
+  LogicalDeclaration,
+  LogicalSymbolLookup,
+  PublicBindingLookup,
+  LocalBindingLookup,
+} from './symbol-reference-reader.js'
 import {
   type SourceContentCandidatePage,
   type SourceContentCandidateQuery,
@@ -161,42 +176,14 @@ export interface IndexWriteSession {
   removeFiles(filePaths: readonly string[]): Promise<void>
   removeDocuments(documentPaths: readonly string[]): Promise<void>
   removeSpecs(specIds: readonly string[]): Promise<void>
+  /**
+   * Stages spec sources whose coverage is replaced at commit. An empty call selects scoped semantics.
+   * @param specIds - Canonical spec identifiers whose outgoing coverage is replaced.
+   * @returns A promise resolved after staging.
+   */
+  replaceSpecCoverage?(specIds: readonly string[]): Promise<void>
   commit(): Promise<void>
   rollback(): Promise<void>
-}
-
-/** Associates a location-backed declaration with its stable logical target. */
-export interface LogicalDeclaration {
-  readonly logicalSymbolId: string
-  readonly declaration: DeclarationOccurrence
-}
-
-/** Structured canonical lookup keys for logical targets. */
-export interface LogicalSymbolLookup {
-  readonly workspace: string
-  readonly surface: string | undefined
-  readonly name: string
-  readonly space: string | undefined
-  readonly ownerId: string | undefined
-  readonly memberKind: string | undefined
-  readonly memberDispatch: string | undefined
-  readonly memberAccessor: string | undefined
-  readonly nativeKind: string | undefined
-}
-
-/** Indexed lookup key for a named public route. */
-export interface PublicBindingLookup {
-  readonly surface: string
-  readonly exportedName: string
-  readonly space: string | undefined
-}
-
-/** Indexed lookup key for a lexical binding. */
-export interface LocalBindingLookup {
-  readonly filePath: string
-  readonly scopeId: string | undefined
-  readonly localName: string
-  readonly space: string | undefined
 }
 
 /**
@@ -268,7 +255,10 @@ export interface ImpactFrontierResult {
 /**
  * Abstract base class defining the contract for graph storage backends.
  */
-export abstract class GraphStore {
+export abstract class GraphStore
+  extends SymbolReferenceReader
+  implements ExactPhysicalSymbolReader
+{
   private readonly _storagePath: string
 
   /**
@@ -284,6 +274,7 @@ export abstract class GraphStore {
    * @param storagePath - The file-system path for graph data storage.
    */
   constructor(storagePath: string) {
+    super()
     this._storagePath = storagePath
   }
 
@@ -480,7 +471,7 @@ export abstract class GraphStore {
    * @param lookups - Keys to resolve in one backend operation.
    * @returns Matching logical symbols in deterministic order.
    */
-  findLogicalSymbols(lookups: readonly LogicalSymbolLookup[]): Promise<LogicalSymbol[]> {
+  override findLogicalSymbols(lookups: readonly LogicalSymbolLookup[]): Promise<LogicalSymbol[]> {
     void lookups
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -490,7 +481,7 @@ export abstract class GraphStore {
    * @param ids - Canonical logical-symbol identifiers.
    * @returns Matching logical symbols in deterministic order.
    */
-  findLogicalSymbolsByIds(ids: readonly string[]): Promise<LogicalSymbol[]> {
+  override findLogicalSymbolsByIds(ids: readonly string[]): Promise<LogicalSymbol[]> {
     void ids
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -500,7 +491,9 @@ export abstract class GraphStore {
    * @param qualifiedNames - Generic dotted spellings.
    * @returns Matching logical symbols in deterministic order.
    */
-  findLogicalSymbolsByQualifiedNames(qualifiedNames: readonly string[]): Promise<LogicalSymbol[]> {
+  override findLogicalSymbolsByQualifiedNames(
+    qualifiedNames: readonly string[],
+  ): Promise<LogicalSymbol[]> {
     void qualifiedNames
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -510,7 +503,7 @@ export abstract class GraphStore {
    * @param logicalSymbolIds - Logical target identifiers to retrieve.
    * @returns Matching logical declarations in deterministic order.
    */
-  findDeclarations(logicalSymbolIds: readonly string[]): Promise<LogicalDeclaration[]> {
+  override findDeclarations(logicalSymbolIds: readonly string[]): Promise<LogicalDeclaration[]> {
     void logicalSymbolIds
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -522,7 +515,7 @@ export abstract class GraphStore {
    * @param declarationSymbolIds - Physical declaration symbol identifiers to map.
    * @returns Matching logical declarations in deterministic order.
    */
-  findLogicalDeclarationsByDeclarationIds(
+  override findLogicalDeclarationsByDeclarationIds(
     declarationSymbolIds: readonly string[],
   ): Promise<LogicalDeclaration[]> {
     void declarationSymbolIds
@@ -534,7 +527,7 @@ export abstract class GraphStore {
    * @param lookups - Public route keys to resolve in one backend operation.
    * @returns Matching public bindings in deterministic order.
    */
-  findPublicBindings(lookups: readonly PublicBindingLookup[]): Promise<PublicBinding[]> {
+  override findPublicBindings(lookups: readonly PublicBindingLookup[]): Promise<PublicBinding[]> {
     void lookups
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -554,7 +547,7 @@ export abstract class GraphStore {
    * @param lookups - Lexical binding keys to resolve in one backend operation.
    * @returns Matching lexical bindings in deterministic order.
    */
-  findLocalBindings(lookups: readonly LocalBindingLookup[]): Promise<LocalBinding[]> {
+  override findLocalBindings(lookups: readonly LocalBindingLookup[]): Promise<LocalBinding[]> {
     void lookups
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -564,7 +557,7 @@ export abstract class GraphStore {
    * @param fromIds - Binding or logical ids from which to retrieve steps.
    * @returns Matching provenance steps in deterministic order.
    */
-  findResolutionSteps(fromIds: readonly string[]): Promise<ResolutionStep[]> {
+  override findResolutionSteps(fromIds: readonly string[]): Promise<ResolutionStep[]> {
     void fromIds
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -574,7 +567,7 @@ export abstract class GraphStore {
    * @param filePaths - Workspace-prefixed source paths to retrieve.
    * @returns Matching coverage facts in deterministic order.
    */
-  findIndexCoverage(filePaths: readonly string[]): Promise<IndexCoverage[]> {
+  override findIndexCoverage(filePaths: readonly string[]): Promise<IndexCoverage[]> {
     void filePaths
     return Promise.reject(new Error('Reference facts are not supported by this graph store'))
   }
@@ -1166,6 +1159,17 @@ class CompatibilityIndexWriteSession implements IndexWriteSession {
     this.assertActive()
     for (const specId of specIds) this.removedSpecs.add(specId)
     return Promise.resolve()
+  }
+
+  /**
+   * Rejects scoped replacement because this compatibility writer cannot publish it atomically.
+   * @param specIds - Spec identifiers whose coverage would be replaced.
+   * @returns A rejected promise before any persisted writes.
+   */
+  replaceSpecCoverage(specIds: readonly string[]): Promise<void> {
+    this.assertActive()
+    void specIds
+    return Promise.reject(new ScopedCoverageUnsupportedError())
   }
 
   /** Commits all staged compatibility writes. */

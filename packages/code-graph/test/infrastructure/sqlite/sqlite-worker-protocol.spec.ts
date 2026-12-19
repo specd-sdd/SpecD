@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { SQLiteGraphStore } from '../../../src/infrastructure/sqlite/sqlite-graph-store.js'
 import { SQLiteWorkerClient } from '../../../src/infrastructure/sqlite/sqlite-worker-client.js'
@@ -81,5 +84,31 @@ describe('SQLite logical batch worker protocol', () => {
     )
     expect(() => structuredClone(sendRequest.mock.calls[0]?.[1])).not.toThrow()
     sendRequest.mockRestore()
+  })
+})
+
+describe('SQLite scoped coverage worker protocol', () => {
+  it('stages bounded source IDs and transmits the explicit empty scope', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'specd-coverage-protocol-'))
+    const store = new SQLiteGraphStore(directory)
+    await store.open()
+    const send = vi.spyOn(SQLiteWorkerClient.prototype, 'sendRequest')
+    try {
+      const session = store.beginBulkIndexSession()
+      await session.replaceSpecCoverage!([])
+      await session.replaceSpecCoverage!(['core:a', 'core:b'])
+      const stages = send.mock.calls.filter(
+        ([operation]) => operation === 'stageBulkCoverageReplacement',
+      )
+      expect(stages).toHaveLength(2)
+      expect(stages[0]?.[1]).toEqual(expect.objectContaining({ specIds: [] }))
+      expect(stages[1]?.[1]).toEqual(expect.objectContaining({ specIds: ['core:a', 'core:b'] }))
+      for (const [, payload] of stages) expect(() => structuredClone(payload)).not.toThrow()
+      await session.rollback()
+    } finally {
+      send.mockRestore()
+      await store.close()
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 })

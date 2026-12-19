@@ -161,7 +161,13 @@ describe('SDK collection', () => {
     const guides = await sdkEngine.listGuides({ scope: { generated: false } })
     expect(guides.pagination.total).toBeGreaterThan(0)
     // The scope still reports what it withholds, so a caller can reveal it.
-    expect(guides.withheld?.generatedTopics).toBe(1506)
+    const generated = await sdkEngine.listGuides({
+      scope: { generated: true },
+      pagination: { page: 1, pageSize: 5000 },
+    })
+    expect(guides.withheld?.generatedTopics).toBe(
+      generated.topics.filter((topic) => isGeneratedTopic(topic.topic)).length,
+    )
     expect(guides.topics.every((g) => !isGeneratedTopic(g.topic))).toBe(true)
   })
 

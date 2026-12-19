@@ -7,6 +7,7 @@ import { createDocumentNode } from '../../../src/domain/value-objects/document-n
 import { createFileNode } from '../../../src/domain/value-objects/file-node.js'
 import { createSymbolNode } from '../../../src/domain/value-objects/symbol-node.js'
 import {
+  assignQualifiedNames,
   createLogicalSymbol,
   SymbolSpace,
 } from '../../../src/domain/value-objects/symbol-reference.js'
@@ -277,7 +278,7 @@ describe('resolve-graph-selector', () => {
     await store.upsertFile(file, [execute], [])
     await store.upsertFile(otherFile, [otherSymbol], [])
     await store.replaceReferenceFacts({
-      logicalSymbols: [owner, member, otherOwner, otherMember],
+      logicalSymbols: assignQualifiedNames([owner, member, otherOwner, otherMember]),
       declarations: [
         {
           logicalSymbolId: member.id,
@@ -465,7 +466,7 @@ describe('resolve-graph-selector', () => {
 
     await store.upsertFile(file, [overload1, overload2], [])
     await store.replaceReferenceFacts({
-      logicalSymbols: [owner, member],
+      logicalSymbols: assignQualifiedNames([owner, member]),
       declarations: [
         {
           logicalSymbolId: member.id,

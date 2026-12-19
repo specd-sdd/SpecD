@@ -382,6 +382,19 @@ describe('IndexProjectGraph integration', () => {
     ])
 
     analyzeFile.mockClear()
+    const hydration = vi.spyOn(store, 'getAllReferenceFacts')
+    const summaries = vi.spyOn(store, 'findSymbolSummaries')
+    const writeReferenceFacts = vi.fn()
+    const beginSession = store.beginBulkIndexSession.bind(store)
+    vi.spyOn(store, 'beginBulkIndexSession').mockImplementation((metadata) => {
+      const session = beginSession(metadata)
+      const write = session.writeReferenceFacts.bind(session)
+      session.writeReferenceFacts = async (facts) => {
+        writeReferenceFacts(facts)
+        await write(facts)
+      }
+      return session
+    })
     writeFileSync(
       join(specPath, 'spec-lock.json'),
       JSON.stringify(
@@ -402,6 +415,14 @@ describe('IndexProjectGraph integration', () => {
 
     expect(incremental.filesIndexed).toBe(0)
     expect(analyzeFile).not.toHaveBeenCalled()
+    expect(hydration).not.toHaveBeenCalled()
+    expect(summaries).not.toHaveBeenCalled()
+    expect(writeReferenceFacts).not.toHaveBeenCalled()
+    expect(incremental.phaseMetrics.specCoverageResolution).toMatchObject({
+      count: 1,
+      totalReferences: 1,
+      uniqueReferences: 1,
+    })
     await expect(store.getCoveredFiles('fixture:coverage')).resolves.toEqual([
       expect.objectContaining({ target: 'fixture:second.ts' }),
     ])
@@ -411,7 +432,167 @@ describe('IndexProjectGraph integration', () => {
     await expect(store.getCoveredFiles('fixture:coverage')).resolves.not.toEqual([
       expect.objectContaining({ target: 'fixture:first.ts' }),
     ])
+    const unchanged = await indexer.execute(options)
+    expect(unchanged.phaseMetrics.specCoverageResolution).toEqual({
+      count: 0,
+      durationMs: 0,
+      totalReferences: 0,
+      uniqueReferences: 0,
+    })
+    writeFileSync(
+      join(specPath, 'spec-lock.json'),
+      JSON.stringify({
+        schema: { name: 'schema-std', version: 1 },
+        dependsOn: [],
+        implementation: [],
+      }),
+    )
+    await indexer.execute(options)
+    await expect(store.getCoveredFiles('fixture:coverage')).resolves.toEqual([])
+    await expect(store.getCoveredSymbols('fixture:coverage')).resolves.toEqual([])
+    expect(hydration).not.toHaveBeenCalled()
+    expect(writeReferenceFacts).not.toHaveBeenCalled()
     await store.close()
+  })
+
+  it('reprojects previously unresolved coverage in an unselected workspace when selected code changes', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'coverage-cross-workspace-'))
+    const code = join(tempDir, 'code')
+    const consumer = join(tempDir, 'consumer')
+    const specs = join(tempDir, 'specs')
+    const spec = join(specs, 'cross')
+    mkdirSync(code, { recursive: true })
+    mkdirSync(consumer, { recursive: true })
+    mkdirSync(spec, { recursive: true })
+    const aliasSpec = join(specs, 'alias')
+    mkdirSync(aliasSpec, { recursive: true })
+    mkdirSync(join(tempDir, 'metadata'), { recursive: true })
+    writeFileSync(join(code, 'service.ts'), 'export const present = 1\n')
+    writeFileSync(
+      join(code, 'package.json'),
+      JSON.stringify({ name: '@fixture/code', main: './service.ts' }),
+    )
+    writeFileSync(
+      join(consumer, 'client.ts'),
+      "import { later as alias } from '@fixture/code'\nexport const client = alias\n",
+    )
+    writeFileSync(join(aliasSpec, 'spec.md'), '# Alias coverage\n')
+    writeFileSync(
+      join(aliasSpec, 'spec-lock.json'),
+      JSON.stringify({
+        schema: { name: 'schema-std', version: 1 },
+        dependsOn: [],
+        implementation: [{ file: 'consumer:client.ts', symbols: ['alias'] }],
+      }),
+    )
+    writeFileSync(join(spec, 'spec.md'), '# Cross workspace coverage\n')
+    writeFileSync(
+      join(spec, 'spec-lock.json'),
+      JSON.stringify({
+        schema: { name: 'schema-std', version: 1 },
+        dependsOn: [],
+        implementation: [{ file: 'code:service.ts', symbols: ['later'] }],
+      }),
+    )
+    const repo = createSpecRepository(
+      'fs',
+      {
+        workspace: 'consumer',
+        ownership: 'owned',
+        isExternal: false,
+        configPath: tempDir,
+      },
+      { path: specs, metadataPath: join(tempDir, 'metadata') },
+    )
+    const codeWorkspace = {
+      name: 'code',
+      prefix: null,
+      codeRoot: code,
+      specRepo: makeMockRepo(),
+      ownership: 'owned' as const,
+      isExternal: false,
+    }
+    const consumerWorkspace = {
+      name: 'consumer',
+      prefix: null,
+      codeRoot: consumer,
+      specRepo: repo,
+      ownership: 'owned' as const,
+      isExternal: false,
+    }
+    const store = new SQLiteGraphStore(tempDir)
+    await store.open()
+    try {
+      const registry = new AdapterRegistry()
+      registry.register(new TypeScriptLanguageAdapter())
+      const indexer = new IndexCodeGraph(
+        store,
+        registry,
+        emptyResolutionManifestSource,
+        emptyRepositoryRootSource,
+        new NodeWorkspaceAccessibilitySource(),
+      )
+      const options = {
+        projectRoot: tempDir,
+        vcsRoot: null,
+        workspaces: [codeWorkspace, consumerWorkspace],
+        configuredWorkspaces: [codeWorkspace, consumerWorkspace],
+        graphConfig: { includePaths: [], excludePaths: [], workspaces: new Map() },
+        codeGraphVersion: readInstalledCodeGraphVersion(),
+      }
+      const initial = await indexer.execute(options)
+      expect(initial.coverageDiagnostics).toContainEqual({
+        specId: 'consumer:cross',
+        filePath: 'code:service.ts',
+        symbolName: 'later',
+        reason: 'SYMBOL_NOT_FOUND',
+      })
+      expect(initial.coverageDiagnostics).toContainEqual({
+        specId: 'consumer:alias',
+        filePath: 'consumer:client.ts',
+        symbolName: 'alias',
+        reason: 'SYMBOL_NOT_FOUND',
+      })
+      const beforeSpec = await store.getAllSpecSummaries()
+      writeFileSync(join(code, 'service.ts'), 'export const later = 1\n')
+      const partial = await indexer.execute({ ...options, workspaces: [codeWorkspace] })
+      // The unselected file's committed lexical binding remains authoritative and unresolved.
+      // The projection must not invent an alias target from the newly indexed target workspace.
+      expect(partial.coverageDiagnostics).toEqual([
+        {
+          specId: 'consumer:alias',
+          filePath: 'consumer:client.ts',
+          symbolName: 'alias',
+          reason: 'SYMBOL_NOT_FOUND',
+        },
+      ])
+      await expect(store.getCoveredSymbols('consumer:alias')).resolves.toEqual([])
+      const coverage = await store.getCoveredSymbols('consumer:cross')
+      expect(coverage).toHaveLength(1)
+      expect(await store.getAllSpecSummaries()).toEqual(beforeSpec)
+      const retained = await store.findIndexCoverage(['consumer:client.ts'])
+      expect(retained).toHaveLength(1)
+
+      const rebuilt = await indexer.execute({ ...options, force: true })
+      await expect(store.getCoveredSymbols('consumer:cross')).resolves.toEqual(coverage)
+      // A full analysis derives the formerly missing binding in the consumer as well.
+      expect(rebuilt.coverageDiagnostics).toEqual([])
+      await expect(store.getCoveredSymbols('consumer:alias')).resolves.toEqual([
+        expect.objectContaining({ target: coverage[0]!.target }),
+      ])
+      writeFileSync(join(code, 'service.ts'), 'export const missingAgain = 1\n')
+      const missingRepository = { ...consumerWorkspace, specRepo: makeMockRepo() }
+      await expect(
+        indexer.execute({
+          ...options,
+          workspaces: [codeWorkspace],
+          configuredWorkspaces: [codeWorkspace, missingRepository],
+        }),
+      ).rejects.toMatchObject({ code: 'COVERAGE_IMPLEMENTATION_STATE_UNAVAILABLE' })
+      await expect(store.getCoveredSymbols('consumer:cross')).resolves.toEqual(coverage)
+    } finally {
+      await store.close()
+    }
   })
 
   it('indexes and searches conservative reference facts across supported languages', async () => {

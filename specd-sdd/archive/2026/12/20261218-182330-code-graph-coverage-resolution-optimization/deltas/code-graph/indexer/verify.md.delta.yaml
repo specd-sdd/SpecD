@@ -1,0 +1,293 @@
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Deterministic implementation coverage projection$'
+  content: |
+    #### Scenario: Clean generation projects file and logical-symbol coverage
+
+    - **GIVEN** a real persisted spec state links one existing file directly and names one uniquely resolvable symbol in another existing file
+    - **WHEN** the project is indexed into an empty store
+    - **THEN** the spec has one `COVERS_FILE` relation to the direct file
+    - **AND** one `COVERS_SYMBOL` relation targets the resolved logical symbol ID
+    - **AND** neither relation targets a missing endpoint
+
+    #### Scenario: Implementation-only change reprojects coverage without code analysis
+
+    - **GIVEN** code files and their logical symbols are unchanged in the persisted graph
+    - **AND** a spec's persisted implementation links change without changing code content
+    - **WHEN** an incremental index runs
+    - **THEN** semantic state needed for symbol resolution is available to spec indexing
+    - **AND** obsolete coverage is removed and the new file and symbol coverage is persisted
+
+    #### Scenario: Changed declaration reprojects canonical coverage
+
+    - **GIVEN** a spec covers a logical symbol declared in a changed file
+    - **WHEN** the file is reanalyzed and its declarations are replaced
+    - **THEN** coverage is recomputed from the spec's canonical persisted implementation links
+    - **AND** valid coverage targets the refreshed logical symbol
+    - **AND** no stale declaration-occurrence target is retained
+
+    #### Scenario: Unresolved and ambiguous symbol links are diagnostic
+
+    - **GIVEN** one implementation link names a missing symbol and another resolves to multiple logical symbols in its linked file
+    - **WHEN** spec coverage is projected
+    - **THEN** neither link creates `COVERS_SYMBOL` or fallback `COVERS_FILE`
+    - **AND** the index result reports one stable diagnostic per link with spec ID, file, symbol name, and resolution reason
+    - **AND** unrelated inputs still commit successfully
+
+    #### Scenario: Qualified member resolves inside the anchored file
+
+    - **GIVEN** `EditChange.execute` is linked on the file that declares `EditChange`
+    - **AND** other types also declare `execute`
+    - **WHEN** coverage is projected
+    - **THEN** `COVERS_SYMBOL` targets `EditChange`'s `execute` logical id
+    - **AND** the proof is not raw equality with the stored string `EditChange.execute`
+
+    #### Scenario: Re-export binding is visible before coverage
+
+    - **GIVEN** `sdk:src/index.ts` re-exports `runIsolatedGraphIndex` and a spec links that name on that file
+    - **WHEN** coverage is projected
+    - **THEN** the adapter binding on `sdk:src/index.ts` already exists
+    - **AND** `COVERS_SYMBOL` targets the published logical id
+    - **AND** the link is not moved to the declaring file by qualified-name parsing
+
+    #### Scenario: Label text stays a diagnostic
+
+    - **GIVEN** a link stores `Integration (real kernel)` on an indexed file that does not declare or export it
+    - **WHEN** coverage is projected
+    - **THEN** the result is `SYMBOL_NOT_FOUND`
+    - **AND** no `COVERS_SYMBOL` relation is written
+
+    #### Scenario: Value and type pair stays ambiguous
+
+    - **GIVEN** the anchored file declares `MemberForm` as both a value and a type
+    - **WHEN** coverage is projected for the simple name `MemberForm`
+    - **THEN** the diagnostic is `SYMBOL_AMBIGUOUS`
+    - **AND** replacing member form with member semantics does not pick one of them
+
+    #### Scenario: Unindexed file stays out of symbol coverage
+
+    - **GIVEN** a link points at a markdown or `package.json` path
+    - **WHEN** coverage is projected
+    - **THEN** the diagnostic is `FILE_NOT_INDEXED`
+    - **AND** no language adapter is asked to invent a symbol
+
+    #### Scenario: Normalized binding resolves the same before and after commit
+
+    - **GIVEN** an anchored local import alias receives its target during Pass 2 and a dangling public binding is removed
+    - **WHEN** coverage is projected and the same request is evaluated against committed facts
+    - **THEN** the logical target, evidence and coverage diagnostic agree
+    - **AND** coverage uses actual generation file membership and coverage outcomes
+
+    #### Scenario: Deduplicated requests retain diagnostic multiplicity
+
+    - **GIVEN** two specs refer to the same unresolved anchored symbol and a third links an unindexed file
+    - **WHEN** coverage is projected in bounded batches
+    - **THEN** the shared symbol request is submitted once, the missing file triggers no query, and every original occurrence retains its own diagnostic
+    - **AND** successful semantic requests do not inspect full physical nodes
+
+    #### Scenario: Partial code change reprojects retained cross-workspace coverage
+
+    - **GIVEN** a previously indexed unselected spec has an unresolved link to a selected workspace and an unrelated retained spec has valid coverage
+    - **WHEN** the selected workspace introduces the missing symbol and the repository implementation state is available
+    - **THEN** the previously unresolved link creates the same logical coverage as a clean rebuild over the same inputs
+    - **AND** unselected node and observation state and unrelated valid coverage are preserved
+
+    #### Scenario: Unavailable affected implementation state blocks unsafe publication
+
+    - **GIVEN** a code change may affect a retained spec whose repository implementation state cannot be read
+    - **WHEN** the run cannot establish that its coverage is unaffected
+    - **THEN** the run reports an actionable failure before committing
+    - **AND** the prior committed generation remains available and no empty replacement is inferred
+
+    #### Scenario: Incremental implementation removal preserves unrelated relations
+
+    - **GIVEN** a spec has coverage and inbound and outbound dependency relations
+    - **WHEN** its implementation links are all removed or the spec is deleted
+    - **THEN** obsolete coverage is absent and only relations whose semantics require removal are removed
+    - **AND** canonical coverage matches a clean rebuild and unrelated dependency relations survive
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Reference fact indexing$'
+  content: |
+    #### Scenario: Index run persists reference and coverage evidence
+
+    - **GIVEN** files contain overloads, reexports, shadowed aliases, hierarchy, parse failure, and ambiguous coverage links
+    - **WHEN** two-pass indexing completes
+    - **THEN** proven logical/binding/hierarchy facts and per-file outcomes are atomic
+    - **AND** guessed `COVERS_SYMBOL` relations are absent
+
+    #### Scenario: High-cardinality relation construction remains bounded
+
+    - **GIVEN** an indexing session with thousands of declarations, imports, calls, and re-export routes
+    - **WHEN** Pass 2 builds dependency and public-binding relations
+    - **THEN** declaration, logical-symbol, import, symbol, and binding indexes are built once for the session or file
+    - **AND** resolving each relation uses indexed lookup instead of scanning all declarations, logical symbols, or public bindings
+    - **AND** relation persistence remains chunked and deduplicated
+
+    #### Scenario: Cross-file overrides connect to all overloaded super methods
+
+    - **GIVEN** a base class or interface with multiple overloaded declarations of a method
+    - **AND** a child class declaring an overriding method
+    - **WHEN** cross-file override relations are derived
+    - **THEN** `OVERRIDES` relations connect the overriding method to all overloaded super method declaration IDs
+    - **AND** candidate targets beyond the first overload are not dropped
+
+    #### Scenario: Property symbols are persisted with DEFINES relations
+
+    - **GIVEN** files declaring properties inside classes, interfaces, structs, or enums
+    - **WHEN** indexing commits
+    - **THEN** property symbols are persisted with `kind: 'property'` and their container's `parentId`
+    - **AND** `DEFINES` relations connect each file to its contained property symbols
+
+    #### Scenario: Source content and symbol ranges are indexed atomically
+
+    - **GIVEN** a source file contains multi-line named declarations and searchable body text
+    - **WHEN** indexing completes
+    - **THEN** FileNode content, complete construct ranges, declared-name selection ranges, and semantic facts are committed in the same generation
+    - **AND** source-content candidates are available without reading the live filesystem
+
+    #### Scenario: Language-specific linking stays in the adapter
+
+    - **GIVEN** a TypeScript file re-exports a package specifier and a Go file declares a method
+    - **WHEN** reference facts are persisted
+    - **THEN** both bindings and `parentId` values come from the adapter payload
+    - **AND** the indexer has no TypeScript re-export pass and no hardcoded language allowlist for parents
+
+    #### Scenario: Owned members store a qualified name
+
+    - **GIVEN** `EditChange` owns `execute` and a top-level function has no owner
+    - **WHEN** reference facts are persisted
+    - **THEN** the member's `qualified_name` is `EditChange.execute`
+    - **AND** the top-level function has no `qualified_name`
+    - **AND** full-text search text is not the only copy of that spelling
+
+    #### Scenario: Relative re-export inside one workspace is kept
+
+    - **GIVEN** `code-graph:src/index.ts` re-exports a name from a relative specifier
+    - **WHEN** reference facts are persisted
+    - **THEN** the public binding surface is `code-graph:src/index.ts`
+    - **AND** the target is the logical id published by the relative source file
+
+    #### Scenario: Facts are stored before coverage reads them
+
+    - **GIVEN** a generation contains a new package re-export
+    - **WHEN** the index run reaches spec coverage
+    - **THEN** that generation's public bindings are already stored
+    - **AND** coverage does not read the pre-re-export declaration list only
+
+    #### Scenario: Retained coverage facts survive normalized replacement
+
+    - **GIVEN** a selected workspace is reanalyzed while another retains indexed and unsupported file coverage facts
+    - **WHEN** the indexer builds the replacement semantic snapshot and commits
+    - **THEN** both normalized new facts and retained coverage evidence remain visible
+    - **AND** the same snapshot is used for coverage resolution and persistence
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Incompatible derivation rebuild$'
+  content: |
+    #### Scenario: Incompatibility triggers visible full rebuild
+
+    - **GIVEN** schema or derivation mismatch
+    - **WHEN** project indexing runs
+    - **THEN** generation rotates, all source is re-extracted, and the result reports the reason
+
+    #### Scenario: Full rebuild prepares every search index once
+
+    - **WHEN** incompatible derivation forces a rebuild
+    - **THEN** semantic and source-content indexes are rebuilt after the single committed bulk session
+    - **AND** no partially indexed generation becomes readable
+
+    #### Scenario: Subset rebuild preserves other workspaces
+
+    - **GIVEN** a store indexed for workspaces `core` and `cli`
+    - **AND** a forced or fingerprint-mismatch run targets only workspace `core`
+    - **WHEN** `IndexCodeGraph.execute()` completes
+    - **THEN** every file, symbol, relation, and coverage record of `cli` is still present
+    - **AND** only `core` source/spec nodes and freshness observations are cleared and regenerated
+
+    #### Scenario: Whole-graph derivation mismatch recreates storage and rotates generation
+
+    - **GIVEN** a stored derivation fingerprint that differs from the current one
+    - **AND** the run indexes every stored workspace and owns its provider
+    - **WHEN** project indexing runs
+    - **THEN** storage is physically recreated and its generation rotates before extraction
+    - **AND** the result reports the fingerprint-mismatch reason
+
+    #### Scenario: Legacy coverage derivation cannot reuse the committed reader
+
+    - **GIVEN** a stored generation uses the prior coverage semantics marker with unchanged package version and code hashes
+    - **WHEN** an incremental index runs
+    - **THEN** derivation mismatch follows the existing rebuild policy
+    - **AND** coverage is regenerated against normalized facts before a subsequent spec-only run can reuse it
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Progress reporting$'
+  content: |
+    #### Scenario: Progress callback receives pass labels aligned to the new pipeline
+
+    - **GIVEN** an `onProgress` callback is provided in `IndexOptions`
+    - **WHEN** indexing runs
+    - **THEN** the callback reports progress across discovery, pass 1 file analysis, pass 2 relation building, and bulk loading
+    - **AND** per-file phases include detail strings such as `"150/460 files"`
+
+    #### Scenario: Progress callback fires before blocking processing
+
+    - **WHEN** a phase like discovery or pass 1 finishes
+    - **THEN** the progress callback is fired immediately with the next phase label
+    - **AND** this happens before synchronous heavy work begins, such as session index finalization or relation aggregation
+
+    #### Scenario: Coverage progress precedes heavy reader preparation
+
+    - **GIVEN** a run enters coverage projection with multiple request batches
+    - **WHEN** the batches execute and bulk loading begins
+    - **THEN** coverage phase is reported before reader preparation, completed unique counts advance at batch boundaries, and percentage never decreases
+- op: added
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+  content: |
+    ### Requirement: Committed semantic reader for spec-only indexing
+
+    #### Scenario: Implementation-only change bypasses full hydration and semantic writes
+
+    - **GIVEN** a compatible committed code generation with unchanged code inputs and modified spec-lock implementation links
+    - **WHEN** incremental indexing projects coverage
+    - **THEN** semantic queries run on the committed reader, and no getAllReferenceFacts, retained findSymbolSummaries hydration or writeReferenceFacts call occurs
+    - **AND** new, deleted and zero-link spec coverage matches a clean rebuild
+
+    #### Scenario: Empty code generation or changed inventory cannot take fast path
+
+    - **GIVEN** an uninitialized generation or a pending addition, deletion, failed reanalysis, size-exclusion transition or derivation mismatch
+    - **WHEN** the indexer plans coverage
+    - **THEN** it prepares effective generation facts rather than reusing an incompatible old reader
+
+    #### Scenario: Unchanged run does no projection
+
+    - **GIVEN** no spec or code changes and a compatible generation
+    - **WHEN** incremental indexing completes
+    - **THEN** no coverage resolver or scope replacement runs
+- op: added
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+  content: |
+    ### Requirement: Spec coverage resolution metrics
+
+    #### Scenario: Metrics distinguish occurrence count and unique eligible requests
+
+    - **GIVEN** three symbol-link occurrences share one eligible request, another names an absent file and one link is file-only
+    - **WHEN** coverage projection completes
+    - **THEN** totalReferences is four, uniqueReferences and count are one, and durationMs includes reader preparation and projection
+    - **AND** the distinct original link diagnostics and coverage are unchanged
+
+    #### Scenario: Zero-reference and skipped phases are distinguishable
+
+    - **GIVEN** one run executes a file-only coverage projection and a subsequent run skips projection
+    - **WHEN** both results are returned
+    - **THEN** the executed run emits 0/0 coverage progress and the skipped run reports zero duration and counts with no resolver work

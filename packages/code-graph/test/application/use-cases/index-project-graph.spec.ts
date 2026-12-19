@@ -33,6 +33,7 @@ const INDEX_RESULT: IndexResult = {
     hierarchyOverrides: { count: 0, durationMs: 0 },
     persistence: { count: 0, durationMs: 0 },
     searchIndexRebuild: { count: 0, durationMs: 0 },
+    specCoverageResolution: { count: 0, durationMs: 0, totalReferences: 0, uniqueReferences: 0 },
   },
   coverage: {
     total: 0,

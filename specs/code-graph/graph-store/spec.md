@@ -407,6 +407,18 @@ Symbol full-text search SHALL index `declarationText`, `returnTypeSupplement`, a
 
 Ranking SHALL preserve primary-identity and name-match semantic tiers ahead of textual `bm25` relevance so symbols named like the query always outrank symbols that merely mention the query in a signature or supplement.
 
+### Requirement: Shared semantic reference reader
+
+`SymbolReferenceReader` SHALL be a backend-neutral abstract read port containing the existing indexed logical-symbol, qualified-name, public-binding, local-binding, resolution-step, declaration, declaration-ID mapping and index-coverage lookups. `GraphStore` SHALL implement this contract while retaining its existing full physical-symbol queries and unsupported-feature behavior. Session-backed readers SHALL implement semantic lookup without coercion to a full storage interface.
+
+Both readers SHALL expose the same normalized reader-visible rows for the same semantic generation, including declaration defaults, scalar absence, qualified names, binding targets and actual coverage facts. Shared deterministic comparison rules SHALL preserve defined tuple priorities and requested-ID ordering independently of locale and native database collation. The semantic reader MUST NOT derive missing qualified names or invent coverage while reading. Exact physical queries SHALL retain complete physical node data.
+
+### Requirement: Atomic scoped implementation coverage replacement
+
+`IndexWriteSession` SHALL stage bounded sets of spec source IDs whose outgoing `COVERS_FILE` and `COVERS_SYMBOL` relations will be replaced by the corresponding staged relations in the same commit, independently of reference-fact writes. A staged source with no replacement edges SHALL lose its previous coverage. Empty scope without other changes SHALL have no effect. Scope staging and writes SHALL deduplicate repeated inputs, preserve unaffected valid coverage and unrelated noncoverage relations, and validate both source and target endpoints against the resulting generation. Retained coverage whose endpoints no longer exist SHALL be removed. Spec-node deletion SHALL remove its coverage independently of replacement scope.
+
+A native or compatibility writer accepting this operation SHALL perform the effects atomically with the generation under the indexing-writer exclusion or equivalent generation guard. A backend unable to provide this operation atomically SHALL reject before mutating the generation. Failed staging, commit or rollback MUST NOT publish partial changes. Standalone reference-fact replacement and existing session callers that do not request the new scoped operation SHALL retain their documented compatibility semantics.
+
 ## Constraints
 
 - `GraphStore` is an abstract class, not an interface — following the project's port convention

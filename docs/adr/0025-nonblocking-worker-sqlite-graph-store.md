@@ -263,3 +263,13 @@ This decision is confirmed when:
 - [`code-graph:traversal`](../../specs/code-graph/traversal/spec.md)
 - [`cli:graph-impact`](../../specs/cli/graph-impact/spec.md)
 - [`cli:graph-hotspots`](../../specs/cli/graph-hotspots/spec.md)
+
+## Amendment — Atomic scoped implementation coverage replacement
+
+A bulk `IndexWriteSession` can stage spec source IDs whose outgoing `COVERS_FILE` and `COVERS_SYMBOL` relations are replaced independently of semantic reference facts. A source may be staged even when its replacement has no edges. The SQLite worker stores these scopes in its existing TEMP staging session and applies covered-source deletion, final-generation endpoint pruning and deduplicated insertion in the native transaction. Valid unrelated coverage and dependency relations survive. Coverage-only incremental writes keep committed reference facts intact. Existing unscoped whole-reference-fact replacement retains its prior interpretation for legacy callers.
+
+A writer lacking an atomic scoped publication capability rejects the operation before mutation. The existing session, generation-exclusion, rollback and worker lifecycle boundaries remain the publication authority; no staged read RPC or permanent schema change is needed.
+
+### Confirmation
+
+The graph-store contract and SQLite integration tests cover zero-edge and repeated scoped replacement, unrelated relation survival, endpoint validation, retained semantic facts, session expiry, failed commit and rollback. Indexer tests compare coverage-only writes with the equivalent clean generation and verify that they avoid whole-graph semantic reloads.
