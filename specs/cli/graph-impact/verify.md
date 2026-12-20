@@ -414,3 +414,37 @@
 - **WHEN** the CLI renders single- or multi-file impact
 - **THEN** it renders that evidence even when symbol coverage is empty
 - **AND** it performs no independent coverage query or derivation
+
+### Requirement: Compact default output, transitive collapsing, and --detailed flag
+
+#### Scenario: Compact default removes root-vs-impact duplication and collapses transitives to top 5
+
+- **GIVEN** a resolved symbol with 4 direct callers (`depth=1`) and 25 transitive dependents (`depth=2..3`)
+- **WHEN** `specd graph impact --symbol "<selector>" --direction dependents --depth 3 --format toon` is run without `--all-files` or `--detailed`
+- **THEN** all 4 direct callers are shown
+- **AND** transitive entries are capped at 5 plus a collapsed per-workspace summary and `omitted.expandCommand` containing `--all-files`
+- **AND** `json` and `toon` serialize the exact same flat object without opaque `logical|2|...` IDs or duplicated root/`impact:` blocks
+
+#### Scenario: Explicit --depth keeps transitive cap while --all-files uncollapses it
+
+- **GIVEN** a symbol with 25 transitive dependents at `depth=2`
+- **WHEN** `specd graph impact --symbol "<selector>" --depth 2 --format json` is run
+- **THEN** transitive entries remain capped at 5
+- **WHEN** `--all-files` is added
+- **THEN** all 25 transitive entries are listed
+
+#### Scenario: Detailed flag restores full SDK impact output
+
+- **WHEN** `specd graph impact --symbol "<selector>" --detailed --format json` is run
+- **THEN** full `logicalSymbol`, `declarations`, `semanticCounts`, `coveringSpecs` evidence trees, and physical dependency evidence are included
+
+### Requirement: Actionable symbol ambiguity with exact selectors
+
+#### Scenario: Ambiguous symbol lists exact reusable selectors and states direction was not applied
+
+- **GIVEN** a symbol name matching 3 candidates
+- **WHEN** `specd graph impact --symbol "openSpecdHost" --direction dependents --format text` is run
+- **THEN** the output explicitly states that traversal was not performed and `--direction` was not applied
+- **AND** each candidate is listed with a copy-pasteable command using its exact `<projectRelativePath>:<kind>:<qualifiedIdentifier>` selector
+- **WHEN** the same command is run with `--format json` or `--format toon`
+- **THEN** both formats serialize `status: "ambiguous"`, `directionApplied: false`, and `candidates` with `selector`, `line`, and `command`

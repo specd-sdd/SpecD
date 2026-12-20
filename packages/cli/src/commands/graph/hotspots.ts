@@ -15,6 +15,7 @@ import { createGraphHostContext } from './host-context.js'
 import { withProvider } from './with-provider.js'
 import { warnGraphStale } from './warn-graph-staleness.js'
 import { formatOmissionNotice } from './format-omission-notice.js'
+import { formatCompactHotspotsText, projectCompactHotspots } from './compact-views.js'
 
 /**
  * Collects repeatable option values into an array.
@@ -94,29 +95,22 @@ export function registerGraphHotspots(parent: Command): void {
     )
     .option('--config <path>', 'path to specd.yaml')
     .option('--path <path>', 'repository root for bootstrap mode')
+    .option('--docs', 'include cleaned symbol comments in compact output')
+    .option('--detailed', 'return full extended SDK hotspot entries across text, json, and toon')
     .option('--format <fmt>', 'output format: text|json|toon', 'text')
     .addHelpText(
       'after',
       `
-JSON/TOON output schema:
+JSON/TOON output schema (compact default; pass --detailed for full SDK payload):
   {
     totalSymbols: number
-    entries: Array<{
-      symbol: { id, name, kind, filePath, line, column, comment }
-      score: number
-      directCallers: number
-      crossWorkspaceCallers: number
-      fileImporters: number
-      riskLevel: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"
-      workspace: string
-      projectRelativePath: string
-    }>
-    omittedCounts: { tests: number, ignored: number }
+    entries: Array<{ score, risk, selector, line, directCallers, fileImporters, comment? }>
+    meta: { limit: number, hasMore: boolean }
+    omitted?: { entries?: number, tests?: number, ignored?: number, expandCommand?: string }
   }
 
-  projectRelativePath is the repository-relative project path projected from the
-  canonical symbol.filePath identity; filePath remains the canonical
-  workspace-prefixed graph identity used for selectors and further queries.
+  selector format: <projectRelativePath>:<kind>:<qualifiedIdentifier>
+  Pass --docs to include cleaned symbol comments; pass --detailed for full nested symbol metadata.
 
 Exclude examples:
   specd graph hotspots --exclude-path "*:test/*"
@@ -148,6 +142,8 @@ Exclude examples:
         includeIgnored?: boolean
         all?: boolean
         category?: string
+        docs?: boolean
+        detailed?: boolean
         format: string
       }) => {
         const fmt = parseFormat(opts.format)
@@ -216,6 +212,25 @@ Exclude examples:
               ...(includeIgnored !== undefined ? { includeIgnored } : {}),
               provider,
             })
+
+            if (!opts.detailed) {
+              const expandFlags: string[] = [
+                ...(opts.workspace ? [`--workspace ${opts.workspace}`] : []),
+                ...(opts.kind ? [`--kind ${opts.kind}`] : []),
+                ...(opts.minRisk ? [`--min-risk ${opts.minRisk}`] : []),
+                ...(fmt !== 'text' ? [`--format ${fmt}`] : []),
+              ]
+              const compactView = projectCompactHotspots(result, {
+                includeDocs: opts.docs === true,
+                expandFlags,
+              })
+              if (fmt === 'text') {
+                output(formatCompactHotspotsText(compactView), 'text')
+              } else {
+                output(compactView, fmt)
+              }
+              return
+            }
 
             if (fmt === 'text') {
               if (result.entries.length === 0) {

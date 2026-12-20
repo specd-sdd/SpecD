@@ -80,3 +80,36 @@
 - **WHEN** `runGraphSearch` returns a hit for that symbol
 - **THEN** the projected hit includes `declarationText` and cleaned `comment`
 - **AND** `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, and `returnPrincipalRequiresUnwrap` are absent from the projected hit
+
+### Requirement: Universal selector projection
+
+#### Scenario: Root and member symbols receive deterministic universal selectors
+
+- **GIVEN** a search result containing a root function `runGraphImpact` in `packages/sdk/src/orchestration/run-graph-impact.ts` and a method `read` owned by class `Reader` in `packages/core/src/service.ts`
+- **WHEN** `runGraphSearch` projects the results
+- **THEN** the root symbol exposes selector `packages/sdk/src/orchestration/run-graph-impact.ts:function:runGraphImpact`
+- **AND** the member symbol exposes selector `packages/core/src/service.ts:method:Reader.read`
+- **AND** no additional graph store queries are issued during selector projection
+
+### Requirement: Cross-category secondary matches
+
+#### Scenario: Filtered --symbols search returns up to 5 deduplicated matches per non-requested category
+
+- **GIVEN** a search with `categories: ['symbols']` where `files` has 12 matches (including 1 on the exact declaration line of a returned symbol), `specs` has 3 matches, and `documents` has 0 matches
+- **WHEN** `runGraphSearch` executes
+- **THEN** `otherMatches` includes at most 5 `file` entries and 3 `spec` entries
+- **AND** the file match on the already-returned symbol declaration line is excluded
+- **AND** no `document` entries are emitted
+
+#### Scenario: Unfiltered search does not populate otherMatches
+
+- **WHEN** `runGraphSearch` executes with `categories` omitted or containing all four categories
+- **THEN** `otherMatches` is omitted or undefined
+
+### Requirement: Limit and truncation metadata
+
+#### Scenario: Result exposes effective limit and hasMore flag
+
+- **GIVEN** a search executed with `limit: 3` where a requested category has more than 3 matching entries
+- **WHEN** `runGraphSearch` returns
+- **THEN** `meta.limit` equals `3` and `meta.hasMore` is `true`

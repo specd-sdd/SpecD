@@ -241,6 +241,27 @@ Text output SHALL group specs with depth-0 evidence under direct target coverage
 
 JSON and TOON SHALL expose the ordered `coveringSpecs` entries and every `{ kind, target, depth }` evidence item. File coverage MUST still be rendered when symbol coverage is empty. Existing graph-health warnings SHALL continue to communicate when the indexed projection may be incomplete.
 
+### Requirement: Compact default output, transitive collapsing, and --detailed flag
+
+`specd graph impact` SHALL support `--detailed` and `--all-files` options alongside existing flags.
+
+By default (when `--detailed` is not passed), `text`, `json`, and `toon` outputs SHALL render a unified flat compact view, where `json` and `toon` serialize the exact same object via `serializeOutput`:
+
+- The default view SHALL eliminate root-vs-`impact:` field duplication, opaque `logical|2|...` IDs, zero-valued counter clutter, and repeated physical edge lines.
+- Resolved symbol targets SHALL be identified by deterministic reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`) and `line`.
+- All `depth = 1` direct callers/dependencies SHALL be shown without truncation.
+- `depth >= 2` transitive entries SHALL be capped at 5 entries by default plus a collapsed per-workspace summary and an `expandCommand` hint.
+- `--depth <n>` (default `3`) and `--all-files` SHALL be orthogonal: `--depth` controls traversal depth for computing `risk`, `transitiveDeps`, workspace breakdown, and `affectedSpecs`, while `--all-files` explicitly uncollapses the `depth >= 2` list beyond the top-5 cap. Passing an explicit `--depth <n>` (`n >= 2`) SHALL retain the top-5 cap unless `--all-files` is also passed.
+- Passing `--detailed` SHALL return the full extended SDK impact payload (including internal logical IDs, `declarations`, `semanticCounts`, `Physical dependency evidence`, and full `coveringSpecs` evidence trees) across `text`, `json`, and `toon`.
+- CLI `--help`, `docs/cli/graph.md`, and `docs/guide/code-graph.md` SHALL document `--detailed`, `--all-files`, `--depth` orthogonality, and the compact default schema.
+
+### Requirement: Actionable symbol ambiguity with exact selectors
+
+When `specd graph impact --symbol <reference>` cannot resolve a single symbol and returns an ambiguous result:
+
+- Structured `json` and `toon` output SHALL emit `status: "ambiguous"`, `symbol`, `directionApplied: false`, and `candidates` containing each candidate's exact reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`), `line`, and copy-pasteable retry `command` preserving the requested `--direction`.
+- `text` output SHALL explicitly state that traversal was not performed and `--direction` was not applied, and SHALL list each candidate with its exact retry command using the reusable selector.
+
 ## Constraints
 
 - The CLI does not compute impact traversal, risk levels, or aggregate multi-file impacts — it delegates to the provider opened via `@specd/sdk` lifecycle helpers

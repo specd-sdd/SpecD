@@ -118,7 +118,9 @@ specd graph search <query> [options]
 | `--include-ignored`           | Include ignored category files and symbols.                                                     |
 | `--all`                       | Include all categories (`source`, `test`, `ignored`).                                           |
 | `--category <categories>`     | Filter strictly by category (accepts single value or comma-separated list, e.g. `source,test`). |
-| `--limit <n>`                 | Maximum number of results to return (default: `20`).                                            |
+| `--limit <n>`                 | Maximum number of results to return (default: `10`).                                            |
+| `--docs`                      | Include cleaned symbol comments in compact output.                                              |
+| `--detailed`                  | Return full extended SDK metadata across `text`, `json`, and `toon`.                            |
 | `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                                   |
 | `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).      |
 | `--format <text\|json\|toon>` | Output format.                                                                                  |
@@ -130,15 +132,19 @@ Context resolution follows the same configured-vs-bootstrap model as `graph inde
 ```bash
 specd graph search "SpecRepository" --symbols --format toon
 specd graph search "coverage" --specs --limit 10
+specd graph search "runGraphImpact" --symbols --detailed --format json
 ```
 
 ### Output Schema
 
-In JSON and TOON formats, all file paths are exposed as `projectRelativePath` (relative to the repository project root containing `specd.yaml`). Legacy properties (`configRelativePath`) have been removed:
+By default (`--detailed` omitted), `text`, `json`, and `toon` render a unified compact view (`json` and `toon` serialize the exact same flat object):
 
-- **Symbols:** `declaration.location.projectRelativePath`, `symbol.projectRelativePath`, `logicalTarget.projectRelativePath`, `publicBindings[].projectRelativePath`. Symbol hits use a flat, TOON-friendly summary (`GraphSearchSymbolSummary`) that includes optional `declarationText` (the normalized native declaration header) and cleaned `comment`, without exposing internal contract fields (`returnTypeText`, `throwsText`, `returnPrincipalLogicalId`, etc.).
-- **Files:** `file.projectRelativePath`.
-- **Documents:** `document.projectRelativePath`.
+- **Symbols (`exactSymbols` / `relatedSymbols`):** compact rows with `workspace`, deterministic reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`), and `line`. `exactSymbols` includes single-line truncated `declarationText` (max 120 chars); `relatedSymbols` omits `declarationText`. Pass `--docs` for cleaned comments.
+- **Files:** `workspace`, `path` (repository-relative), `totalMatches`, and flat `matches` (`line`, `col`, `text`, plus `snippet` with `--snippet`).
+- **Specs & Documents:** `workspace`, `specId`/`path`, `line` (empty categories are omitted).
+- **Cross-category `otherMatches`:** when category flags (`--symbols`, `--files`, `--specs`, `--documents`) filter to a strict subset, up to **5 deduplicated matches per non-requested category** are returned under `otherMatches` (omitting empty categories).
+- **Truncation (`meta` & `omitted`):** always includes `meta: { limit, hasMore }` plus `omitted` (non-zero counts and `expandCommand`).
+- **Extended payload (`--detailed`):** returns the full SDK payload (`logicalTarget`, `declarations`, `publicBindings`, `matchedPublicBindings`, `matchTier`, `matchReasons`, `score`, `selectionRange`, and `omittedCounts`). Legacy `configRelativePath` is never exposed.
 
 ---
 
@@ -158,7 +164,9 @@ specd graph impact [options]
 | `--file <path>`                          | Target file path. Repeatable flag.                                                                                                    |
 | `--spec <id>`                            | Target specification identifier.                                                                                                      |
 | `--direction <dependents\|dependencies>` | Traversal direction (`dependents` for blast radius, `dependencies` for upstream requirements).                                        |
-| `--depth <n>`                            | Maximum traversal depth.                                                                                                              |
+| `--depth <n>`                            | Maximum traversal depth (default: `3`; controls risk, counts, workspace breakdown, and specs — orthogonal to `--all-files`).          |
+| `--all-files`                            | Uncollapse all `depth >= 2` transitive entries in compact output (default caps `depth >= 2` at top 5 + workspace summary).            |
+| `--detailed`                             | Return full extended SDK metadata, declarations, `semanticCounts`, `physicalEvidence`, and `coveringSpecs` evidence trees.            |
 | `--type <symbols\|files\|specs>`         | Filter impacted result types.                                                                                                         |
 | `--include-tests`                        | Admit `test` category files and symbols alongside `source`.                                                                           |
 | `--include-ignored`                      | Admit `ignored` category files and symbols.                                                                                           |
@@ -171,6 +179,13 @@ specd graph impact [options]
 Context resolution follows the same configured-vs-bootstrap model as `graph index` (`--config` and `--path` are mutually exclusive; `--path` and no-config fallback are bootstrap-only).
 
 ### Output Schema
+
+By default (`--detailed` omitted), `graph impact --symbol` renders a flat compact view shared identically by `json` and `toon` (and mirrored in `text`):
+
+- **Resolved target:** `{ status: "resolved", target: { selector, line }, metrics: { risk, direction, depth, directDeps, transitiveDeps, affectedFiles }, directCallers, transitiveFiles?, transitiveByWorkspace?, specs?, omitted? }`.
+- **`--depth` vs `--all-files` orthogonality:** `--depth <n>` controls how deep the graph traverses for `risk`, counts, workspace breakdown, and `specs`. All `depth = 1` direct callers are always shown; `depth >= 2` transitive entries default to **top 5** plus a per-workspace summary and `expandCommand` even when `--depth` is passed explicitly. Pass `--all-files` to list all transitive entries.
+- **Actionable ambiguity:** when `--symbol` matches multiple candidates, output carries `status: "ambiguous"`, `directionApplied: false`, and `candidates: [{ selector, line, command }]`, explicitly stating in `text` that `--direction` was not applied.
+- **Extended payload (`--detailed`):** preserves the full SDK contract below (`targetKind`, `resolvedTarget`, `declarations`, `semanticAffectedTargets`, `physicalEvidence`, `semanticCounts`, and `coveringSpecs` evidence trees).
 
 Symbol impact identifies whether the selector resolved to a logical target, an exact
 declaration, or a public binding. Logical impact lists every contributing declaration,
@@ -187,7 +202,7 @@ single logical target, not an ambiguity. For an ambiguous public export, text ou
 lists each candidate route with its project-relative declaration locations, and JSON and
 TOON expose the same `candidates` with projected paths.
 
-JSON and TOON symbol output always carries `kind: "symbol"` and a `status`:
+In `--detailed` mode (as well as `not_found` and `unresolved` outcomes), JSON and TOON symbol output carries `kind: "symbol"` alongside `status`:
 
 | `status`     | Meaning                                                                                       |
 | ------------ | --------------------------------------------------------------------------------------------- |
@@ -255,11 +270,14 @@ specd graph hotspots [options]
 | `--min-risk <level>`          | Minimum risk threshold (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`). Default: `MEDIUM`.                                                                |
 | `--limit <n>`                 | Maximum results to return (default: `20`).                                                                                                      |
 | `--workspace <name>`          | Filter by workspace.                                                                                                                            |
-| `--kind <list>`               | Filter by comma-separated symbol kinds (e.g. `class,method,function`).                                                                          |
+| `--kind <list>`               | Filter by comma-separated symbol kinds (default: `class,method,function`; passing `--kind` fully replaces the default kind set).                |
+| `--include-importer-only`     | Explicit widening switch to include symbols with no direct callers whose score comes only from file importers.                                  |
 | `--include-tests`             | Include test category files in caller metrics and candidate rankings.                                                                           |
 | `--include-ignored`           | Include ignored category files in caller metrics and candidate rankings.                                                                        |
 | `--all`                       | Include all categories (`source`, `test`, `ignored`).                                                                                           |
 | `--category <categories>`     | Restrict candidates and caller metrics strictly to designated categories (accepts single category or comma-separated list, e.g. `source,test`). |
+| `--docs`                      | Include cleaned symbol comments in compact output.                                                                                              |
+| `--detailed`                  | Return full extended SDK hotspot entries (`symbol`, `selectionRange`, `crossWorkspaceCallers`, `workspace`, `projectRelativePath`).             |
 | `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                                                                                   |
 | `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).                                                      |
 | `--format <text\|json\|toon>` | Output format.                                                                                                                                  |
@@ -271,13 +289,15 @@ Context resolution follows the same configured-vs-bootstrap model as `graph inde
 ```bash
 specd graph hotspots --min-risk HIGH --format toon
 specd graph hotspots --workspace core --kind class,function --limit 10
+specd graph hotspots --limit 5 --detailed --format json
 ```
 
 ### Output Schema
 
-In JSON and TOON formats, each hotspot entry exposes `projectRelativePath` (relative to the repository project root containing `specd.yaml`). Legacy property `displayPath` has been removed:
+By default (`--detailed` omitted), `json` and `toon` serialize the exact same compact flat object:
 
-- **Hotspots entries:** `entries[].projectRelativePath`, `entries[].workspace`, `entries[].symbol.filePath` (canonical).
+- `totalSymbols`, `entries: Array<{ score, risk, selector, line, directCallers, fileImporters, comment? }>`, `meta: { limit, hasMore }`, and `omitted` (omitting zero counts and including `expandCommand` when truncated).
+- Multiline JSDoc `comment` blocks are omitted by default; pass `--docs` for cleaned comments or `--detailed` for full SDK entries (`entries[].projectRelativePath`, `entries[].workspace`, `entries[].symbol`, `omittedCounts`). Legacy `displayPath` is never exposed.
 
 ---
 

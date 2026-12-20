@@ -48,6 +48,12 @@ The orchestration SHALL project canonical symbol locations to `projectRelativePa
 
 None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into hotspot output.
 
+### Requirement: Universal selector and limit metadata projection
+
+`runGraphHotspots` SHALL project a deterministic, reusable `selector` string in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format onto every hotspot entry (`entries[].selector`), derived purely from projected symbol metadata without extra graph store queries.
+
+`RunGraphHotspotsResult` SHALL also expose `meta` containing the effective `limit` and a `hasMore` boolean indicating whether additional ranked symbols exist beyond the returned `entries`.
+
 ## Spec Dependencies
 
 - [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access

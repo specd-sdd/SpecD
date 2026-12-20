@@ -53,6 +53,26 @@ The orchestration SHALL project canonical graph paths (`<workspace>:<relPath>`) 
 
 Other internal `SymbolNode` contract fields (`returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL NOT be exposed on search hit summaries.
 
+### Requirement: Universal selector projection
+
+`runGraphSearch` SHALL project a deterministic, reusable `selector` string in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format onto every returned symbol group and symbol hit, where `<qualifiedIdentifier>` is `<Owner>.<member>` for member symbols and `<name>` for root symbols.
+
+Selector projection SHALL be pure and derived from projected symbol metadata and configuration without extra graph store queries.
+
+### Requirement: Cross-category secondary matches
+
+When `input.categories` restricts search to a strict subset of the four categories (`symbols`, `files`, `specs`, `documents`), `runGraphSearch` SHALL also query the non-requested categories with a per-category cap of 5 and return non-empty secondary results under `otherMatches`.
+
+Each `otherMatches` entry SHALL carry its category (`type`: `symbol` | `file` | `spec` | `document`), `projectRelativePath` (or `path`), primary `line`, and a concise `label` (such as symbol selector/name, matched text, or `specId`).
+
+`runGraphSearch` SHALL deduplicate `otherMatches` against primary results so that file matches falling on the exact `projectRelativePath` and declaration line of an already-returned primary symbol are omitted. Categories with zero remaining secondary matches SHALL be omitted.
+
+When all four categories are requested (or `input.categories` is omitted), `otherMatches` SHALL NOT be populated.
+
+### Requirement: Limit and truncation metadata
+
+`RunGraphSearchResult` SHALL expose `meta` containing the effective `limit` applied per category and a `hasMore` boolean indicating whether at least one requested category hit the configured limit and may have additional matching results.
+
 ## Spec Dependencies
 
 - [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access

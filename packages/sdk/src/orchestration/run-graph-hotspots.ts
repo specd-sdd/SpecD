@@ -8,6 +8,7 @@ import {
 import { type SdkHostContext } from '../composition/host-context.js'
 import { withOpenGraphProvider } from '../composition/with-open-graph-provider.js'
 import { splitWorkspaceIdentity, toProjectRelativePath } from './project-relative-path.js'
+import { formatUniversalSelector } from './graph-selector.js'
 import {
   projectGraphSymbolSummary,
   type GraphSymbolSummary,
@@ -51,6 +52,7 @@ export interface RunGraphHotspotsInput {
  * A hotspot entry with unified project-relative path.
  */
 export interface ProjectedHotspotEntry {
+  readonly selector: string
   readonly symbol: GraphSymbolSummary
   readonly score: number
   readonly directCallers: number
@@ -61,12 +63,19 @@ export interface ProjectedHotspotEntry {
   readonly projectRelativePath: string
 }
 
+/** Limit and truncation metadata for {@link RunGraphHotspotsResult}. */
+export interface HotspotsResultMeta {
+  readonly limit: number
+  readonly hasMore: boolean
+}
+
 /**
  * Structured result returned by {@link runGraphHotspots}.
  */
 export interface RunGraphHotspotsResult {
   readonly totalSymbols: number
   readonly entries: readonly ProjectedHotspotEntry[]
+  readonly meta: HotspotsResultMeta
   readonly omittedCounts: { readonly tests: number; readonly ignored: number }
 }
 
@@ -106,12 +115,19 @@ export async function runGraphHotspots(
       ...(input.includeIgnored !== undefined ? { includeIgnored: input.includeIgnored } : {}),
     }
 
+    const effectiveLimit = input.limit ?? 20
     const raw = await provider.getHotspots(options)
 
     const entries: ProjectedHotspotEntry[] = raw.entries.map((e) => {
       const projectRelativePath =
         e.symbol.projectRelativePath || toProjectRelativePath(config, e.symbol.filePath)
+      const selector = formatUniversalSelector({
+        projectRelativePath,
+        kind: e.symbol.kind,
+        name: e.symbol.name,
+      })
       return {
+        selector,
         symbol: projectGraphSymbolSummary(e.symbol, projectRelativePath),
         score: e.score,
         directCallers: e.directCallers,
@@ -126,6 +142,10 @@ export async function runGraphHotspots(
     return {
       totalSymbols: raw.totalSymbols,
       entries,
+      meta: {
+        limit: effectiveLimit,
+        hasMore: raw.totalSymbols > entries.length && entries.length >= effectiveLimit,
+      },
       omittedCounts: raw.omittedCounts ?? { tests: 0, ignored: 0 },
     }
   }

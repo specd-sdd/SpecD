@@ -131,3 +131,19 @@
 - **WHEN** `runGraphImpact` returns ambiguous candidates, physical-only targets, or resolved symbol impact
 - **THEN** every returned symbol object contains only the established summary fields and cleaned `comment`
 - **AND** none of the seven new contract fields are present on any returned symbol object
+
+### Requirement: Universal selector projection and ambiguity metadata
+
+#### Scenario: Resolved symbol impact exposes universal selector on target and affected symbols
+
+- **WHEN** `runGraphImpact` resolves a symbol target and returns affected symbols
+- **THEN** the resolved target exposes `selector` in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format
+- **AND** affected symbols expose deterministic `selector` values without extra graph store queries
+
+#### Scenario: Ambiguous symbol impact exposes exact candidate selectors and directionApplied false
+
+- **GIVEN** a symbol query matching 3 distinct symbols and `direction: 'dependents'`
+- **WHEN** `runGraphImpact` executes
+- **THEN** the result has `status: 'ambiguous'`, `directionApplied: false`, and `direction: 'dependents'`
+- **AND** every candidate in `candidates` exposes its exact reusable `selector`
+- **AND** impact traversal is not executed

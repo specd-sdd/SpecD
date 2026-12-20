@@ -632,9 +632,42 @@
 
 ### Requirement: Declaration text in search output
 
-#### Scenario: CLI graph search surfaces declarationText across text, json, and toon formats
+#### Scenario: Compact default includes single-line truncated declarationText only on exactSymbols
 
-- **GIVEN** a symbol hit from `runGraphSearch` carrying `declarationText`
-- **WHEN** `specd graph search` runs with `--format text`, `--format json`, and `--format toon`
-- **THEN** each format displays or serializes the flat `declarationText` field
-- **AND** no other internal contract fields appear in the serialized output
+- **GIVEN** a search returning an exact symbol with a 180-character multiline `declarationText` and a related symbol with `declarationText`
+- **WHEN** `specd graph search "<query>" --symbols --format toon` is run without `--detailed`
+- **THEN** the `exactSymbols` row includes `declarationText` normalized to one line and truncated to at most 120 characters
+- **AND** the `relatedSymbols` row omits `declarationText`
+
+#### Scenario: Detailed mode surfaces full declarationText on all symbol summaries
+
+- **WHEN** `specd graph search "<query>" --symbols --detailed --format json` is run
+- **THEN** full `declarationText` is exposed on symbol summaries in both exact and related results
+
+### Requirement: Compact default output and --detailed flag
+
+#### Scenario: JSON and TOON serialize identical compact default payloads
+
+- **WHEN** `specd graph search "<query>" --symbols --limit 3 --format json` and `--format toon` are run without `--detailed`
+- **THEN** both outputs represent the exact same flat object with `exactSymbols`/`relatedSymbols` rows containing `workspace`, `selector`, and `line`
+- **AND** opaque `logical|2|...` IDs, `selectionRange`, `publicBindings`, `matchedPublicBindings`, raw BM25 `score`, and empty category arrays are omitted
+- **AND** `meta` includes `limit` and `hasMore`
+
+#### Scenario: Detailed flag restores full extended SDK payload across formats
+
+- **WHEN** `specd graph search "<query>" --symbols --detailed --format json` is run
+- **THEN** the output includes `logicalTarget`, `declarations`, `publicBindings`, `matchedPublicBindings`, `matchTier`, `matchReasons`, and `score`
+
+#### Scenario: Docs flag adds cleaned comments to compact output
+
+- **WHEN** `specd graph search "<query>" --symbols --docs --format toon` is run without `--detailed`
+- **THEN** cleaned symbol comments are included while internal logical IDs and `publicBindings` remain omitted
+
+### Requirement: Cross-category otherMatches in filtered search
+
+#### Scenario: Filtered search renders balanced otherMatches across non-requested categories
+
+- **GIVEN** a query with 0 symbol hits, 20 file hits, 2 spec hits, and 1 document hit
+- **WHEN** `specd graph search "<query>" --symbols --format toon` is run
+- **THEN** `otherMatches` contains up to 5 `file` entries, 2 `spec` entries, and 1 `document` entry
+- **AND** `text` mode renders the same `otherMatches` summary so the agent sees non-symbol hits without a second command

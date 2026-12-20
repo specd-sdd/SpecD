@@ -913,8 +913,8 @@ describe('graph impact', () => {
       ])
 
       const out = getStdout()
-      expect(out).toContain('Impact analysis for function validate (packages/core/src/auth.ts:10)')
-      expect(out).toContain('Target kind:      declaration impact')
+      expect(out).toContain('Impact: packages/core/src/auth.ts:function:validate (L10)')
+      expect(out).toContain('risk=MEDIUM')
     })
 
     it('renders provider-derived specs for SpecRepository without CLI reconstruction', async () => {
@@ -962,11 +962,9 @@ describe('graph impact', () => {
       ])
 
       expect(JSON.parse(getStdout())).toMatchObject({
-        impact: {
-          affectedFiles: [],
-          affectedSymbols: [],
-          affectedSpecs: ['core:spec-repository'],
-        },
+        status: 'resolved',
+        directCallers: [],
+        specs: [{ specId: 'core:spec-repository', relation: 'blast-radius' }],
       })
       expect(mockProvider.analyzeImpact).toHaveBeenCalledWith(symbolId, 'upstream', 3, {
         types: ['specs'],
@@ -1036,7 +1034,11 @@ describe('graph impact', () => {
       ])
 
       const out = getStdout()
-      expect(out).toContain('3 symbols exactly match "parse"')
+      expect(out).toContain('Ambiguous symbol "parse": 3 candidates match')
+      expect(out).toContain('--direction was not applied')
+      expect(out).toContain(
+        'specd graph impact --symbol "src/a.ts:function:parse" --direction dependents',
+      )
       expect(mockProvider.getSymbolsByIds).toHaveBeenCalledTimes(1)
       expect(mockProvider.getSymbolsByIds).toHaveBeenCalledWith(symbols.map((s) => s.id))
       expect(mockProvider.getSymbol).not.toHaveBeenCalled()
@@ -1146,11 +1148,10 @@ describe('graph impact', () => {
 
       expect(help).toContain('status: "resolved"')
       expect(help).toContain('status: "ambiguous"')
-      expect(help).toContain('status: "unresolved"')
-      expect(help).toContain('status: "not_found"')
+      expect(help).toContain('status: "unresolved" | "not_found"')
       expect(help).toContain('reasonCode')
-      expect(help).toContain('Count units:')
-      expect(help).toContain('physicalDeclarationOccurrences')
+      expect(help).toContain('--detailed')
+      expect(help).toContain('--all-files')
     })
 
     it('analyzes one unanchored EditChange.execute and does not open storage itself', async () => {
@@ -1234,7 +1235,8 @@ describe('graph impact', () => {
         'Owner.execute',
       ])
 
-      expect(getStdout()).toContain('2 symbols exactly match "Owner.execute"')
+      expect(getStdout()).toContain('Ambiguous symbol "Owner.execute": 2 candidates match')
+      expect(getStdout()).toContain('--direction was not applied')
       expect(mockProvider.analyzeImpact).not.toHaveBeenCalled()
     })
 
@@ -1270,10 +1272,10 @@ describe('graph impact', () => {
       ])
 
       const out = getStdout()
-      expect(out).toContain('3 symbols exactly match "validate"')
-      expect(out).toContain('src/a.ts')
-      expect(out).toContain('src/b.ts')
-      expect(out).toContain('src/c.ts')
+      expect(out).toContain('Ambiguous symbol "validate": 3 candidates match')
+      expect(out).toContain('src/a.ts:function:validate')
+      expect(out).toContain('src/b.ts:function:validate')
+      expect(out).toContain('src/c.ts:function:validate')
       expect(mockProvider.analyzeImpact).not.toHaveBeenCalled()
     })
   })
@@ -2329,10 +2331,10 @@ describe('graph impact', () => {
       ])
 
       const stdout = getStdout()
-      expect(stdout).toContain('Affected specs:   2')
+      expect(stdout).toContain('2 specs')
       expect(stdout).toContain('Affected specs:')
-      expect(stdout).toContain('  core:auth-spec')
-      expect(stdout).toContain('  core:session-spec')
+      expect(stdout).toContain('core:auth-spec')
+      expect(stdout).toContain('core:session-spec')
     })
 
     it('rejects invalid --category before provider access', async () => {
@@ -2576,6 +2578,7 @@ describe('graph impact', () => {
         'impact',
         '--symbol',
         'createKernel',
+        '--detailed',
         '--format',
         'json',
       ])
@@ -2710,6 +2713,7 @@ describe('graph impact', () => {
         'impact',
         '--symbol',
         'createKernel',
+        '--detailed',
       ])
 
       const stdout = getStdout()
@@ -2825,6 +2829,7 @@ describe('graph impact', () => {
         'impact',
         '--symbol',
         'createKernel',
+        '--detailed',
         '--format',
         'json',
       ])
@@ -2863,6 +2868,7 @@ describe('graph impact', () => {
         'impact',
         '--symbol',
         'createKernel',
+        '--detailed',
         '--format',
         'toon',
       ])
@@ -2872,6 +2878,166 @@ describe('graph impact', () => {
       expect(toon).toContain('packages/core/src/kernel.ts')
       expect(toon).toContain('packages/core/src/command.ts')
       expect(mockProvider.getSymbol).not.toHaveBeenCalled()
+    })
+
+    it('collapses depth>=2 transitives to top 5 with workspace summary and uncollapses with --all-files', async () => {
+      const { mockProvider, getStdout } = setup()
+      const sym = {
+        id: 'core:src/auth.ts:function:validate:10:0',
+        name: 'validate',
+        kind: 'function',
+        filePath: 'core:src/auth.ts',
+        line: 10,
+        column: 0,
+      }
+      mockProvider.resolveSymbolSelector.mockResolvedValue({
+        status: 'resolved',
+        kind: 'declaration',
+        target: {
+          kind: 'declaration',
+          declaration: {
+            symbolId: sym.id,
+            location: { filePath: 'core:src/auth.ts', line: 10, column: 0 },
+            kind: 'function',
+            form: 'definition',
+          },
+          logicalSymbol: undefined,
+          path: [],
+        },
+        match: { symbolId: sym.id, filePath: 'core:src/auth.ts', matchKind: 'qualified' },
+      })
+      const transitiveSymbols = Array.from({ length: 8 }, (_, idx) => ({
+        id: `cli:src/cmd-${String(idx)}.ts:function:run${String(idx)}:${String(10 + idx)}:0`,
+        name: `run${String(idx)}`,
+        filePath: `cli:src/cmd-${String(idx)}.ts`,
+        line: 10 + idx,
+        depth: 2,
+      }))
+      mockProvider.analyzeImpact.mockResolvedValue({
+        target: sym.id,
+        directDependents: 1,
+        indirectDependents: 8,
+        transitiveDependents: 0,
+        riskLevel: 'HIGH',
+        affectedFiles: ['core:src/login.ts', ...transitiveSymbols.map((s) => s.filePath)],
+        affectedSymbols: [
+          {
+            id: 'core:src/login.ts:function:login:5:0',
+            name: 'login',
+            filePath: 'core:src/login.ts',
+            line: 5,
+            depth: 1,
+          },
+          ...transitiveSymbols,
+        ],
+        affectedSpecs: ['core:auth'],
+        affectedProcesses: [],
+      })
+
+      await makeImpactProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'impact',
+        '--symbol',
+        'validate',
+        '--depth',
+        '2',
+        '--format',
+        'json',
+      ])
+      const compact = JSON.parse(getStdout()) as {
+        readonly status: string
+        readonly directCallers: readonly unknown[]
+        readonly transitiveFiles: readonly unknown[]
+        readonly transitiveByWorkspace: Record<string, number>
+        readonly omitted: { readonly transitiveFiles: number; readonly expandCommand: string }
+      }
+      expect(compact.status).toBe('resolved')
+      expect(compact.directCallers).toHaveLength(1)
+      expect(compact.transitiveFiles).toHaveLength(5)
+      expect(compact.omitted.transitiveFiles).toBe(3)
+      expect(compact.omitted.expandCommand).toContain('--all-files')
+      expect(compact.transitiveByWorkspace).toEqual({ cli: 3 })
+
+      await makeImpactProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'impact',
+        '--symbol',
+        'validate',
+        '--depth',
+        '2',
+        '--all-files',
+        '--format',
+        'json',
+      ])
+      const expanded = JSON.parse(getStdout().trim().split('\n').at(-1)!) as {
+        readonly transitiveFiles: readonly unknown[]
+        readonly omitted?: Record<string, unknown>
+      }
+      expect(expanded.transitiveFiles).toHaveLength(8)
+      expect(expanded.omitted?.transitiveFiles).toBeUndefined()
+    })
+
+    it('emits structured ambiguous JSON and TOON with directionApplied false and exact selectors', async () => {
+      const { mockProvider, getStdout } = setup()
+      const symbols = [
+        {
+          id: 'core:src/a.ts:function:run:1:0',
+          name: 'run',
+          kind: 'function',
+          filePath: 'core:src/a.ts',
+          projectRelativePath: 'packages/core/src/a.ts',
+          line: 1,
+          column: 0,
+        },
+        {
+          id: 'cli:src/b.ts:function:run:2:0',
+          name: 'run',
+          kind: 'function',
+          filePath: 'cli:src/b.ts',
+          projectRelativePath: 'packages/cli/src/b.ts',
+          line: 2,
+          column: 0,
+        },
+      ]
+      mockProvider.resolveSymbolSelector.mockResolvedValue({
+        status: 'ambiguous',
+        candidates: symbols.map((s) => ({
+          symbolId: s.id,
+          filePath: s.filePath,
+          matchKind: 'name',
+        })),
+        totalCandidates: 2,
+      })
+      mockProvider.getSymbolsByIds.mockResolvedValue(symbols)
+
+      await makeImpactProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'impact',
+        '--symbol',
+        'run',
+        '--direction',
+        'dependents',
+        '--format',
+        'json',
+      ])
+      const parsed = JSON.parse(getStdout()) as {
+        readonly status: string
+        readonly directionApplied: boolean
+        readonly candidates: ReadonlyArray<{ readonly selector: string; readonly command: string }>
+      }
+      expect(parsed.status).toBe('ambiguous')
+      expect(parsed.directionApplied).toBe(false)
+      expect(parsed.candidates.map((c) => c.selector)).toEqual([
+        'packages/core/src/a.ts:function:run',
+        'packages/cli/src/b.ts:function:run',
+      ])
+      expect(parsed.candidates[0]!.command).toContain('--direction dependents')
     })
   })
 })

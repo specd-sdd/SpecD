@@ -332,12 +332,10 @@ describe('graph hotspots', () => {
     await program.parseAsync(['node', 'specd', 'graph', 'hotspots', '--format', 'text'])
 
     const stdout = getStdout()
-    expect(stdout).toContain(
-      'ℹ Excluded from results: 5 test files, 2 ignored files. Use --include-tests, --include-ignored, or --all to view them.',
-    )
+    expect(stdout).toContain('5 test files, 2 ignored files')
   })
 
-  it('includes omittedCounts in JSON mode', async () => {
+  it('includes omitted in compact JSON mode and omittedCounts in --detailed JSON mode', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.getHotspots.mockResolvedValue({
       totalSymbols: 0,
@@ -347,15 +345,27 @@ describe('graph hotspots', () => {
 
     const program = makeHotspotsProgram()
     await program.parseAsync(['node', 'specd', 'graph', 'hotspots', '--format', 'json'])
+    const compact = JSON.parse(getStdout())
+    expect(compact.omitted).toEqual({ tests: 5 })
 
-    const parsed = JSON.parse(getStdout())
-    expect(parsed.omittedCounts).toEqual({ tests: 5, ignored: 0 })
+    const programDetailed = makeHotspotsProgram()
+    await programDetailed.parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'hotspots',
+      '--detailed',
+      '--format',
+      'json',
+    ])
+    const detailed = JSON.parse(getStdout().trim().split('\n').at(-1)!)
+    expect(detailed.omittedCounts).toEqual({ tests: 5, ignored: 0 })
   })
 
-  it('projects projectRelativePath and eliminates displayPath in JSON mode', async () => {
+  it('projects compact selector without JSDoc in default JSON and preserves projectRelativePath in --detailed JSON', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.getHotspots.mockResolvedValue({
-      totalSymbols: 1,
+      totalSymbols: 100,
       entries: [
         {
           symbol: {
@@ -366,6 +376,8 @@ describe('graph hotspots', () => {
             projectRelativePath: 'src/service.ts',
             line: 10,
             column: 0,
+            selectionRange: { startLine: 10, startColumn: 0, endLine: 10, endColumn: 11 },
+            comment: 'Long multiline\nJSDoc comment',
           },
           score: 80,
           directCallers: 5,
@@ -377,21 +389,73 @@ describe('graph hotspots', () => {
     })
 
     const program = makeHotspotsProgram()
-    await program.parseAsync(['node', 'specd', 'graph', 'hotspots', '--format', 'json'])
+    await program.parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'hotspots',
+      '--limit',
+      '1',
+      '--format',
+      'json',
+    ])
 
-    const parsed = JSON.parse(getStdout()) as {
+    const compact = JSON.parse(getStdout()) as {
+      readonly totalSymbols: number
+      readonly entries: ReadonlyArray<Record<string, unknown>>
+      readonly meta: { readonly limit: number; readonly hasMore: boolean }
+      readonly omitted: { readonly entries: number; readonly expandCommand: string }
+    }
+    expect(compact.entries).toHaveLength(1)
+    expect(compact.entries[0]).toEqual({
+      score: 80,
+      risk: 'HIGH',
+      selector: 'src/service.ts:class:AuthService',
+      line: 10,
+      directCallers: 5,
+      fileImporters: 3,
+    })
+    expect(compact.entries[0]).not.toHaveProperty('selectionRange')
+    expect(compact.meta).toEqual({ limit: 1, hasMore: true })
+    expect(compact.omitted.entries).toBe(99)
+    expect(compact.omitted.expandCommand).toContain('--limit 2')
+
+    const programDocs = makeHotspotsProgram()
+    await programDocs.parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'hotspots',
+      '--docs',
+      '--format',
+      'toon',
+    ])
+    const withDocsToon = getStdout().split('\n').slice(1).join('\n')
+    expect(withDocsToon).toContain('Long multiline')
+
+    const programDetailed = makeHotspotsProgram()
+    await programDetailed.parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'hotspots',
+      '--detailed',
+      '--format',
+      'json',
+    ])
+    const parsed = JSON.parse(getStdout().trim().split('\n').at(-1)!) as {
       readonly totalSymbols: number
       readonly entries: ReadonlyArray<Record<string, unknown>>
     }
-    expect(parsed.entries).toHaveLength(1)
     const entry = parsed.entries[0]!
     expect(entry).toHaveProperty('projectRelativePath', 'src/service.ts')
     expect(entry).toHaveProperty('workspace', 'default')
     expect(entry).not.toHaveProperty('displayPath')
+    expect(entry.symbol as Record<string, unknown>).toHaveProperty('selectionRange')
     expect(entry.symbol as Record<string, unknown>).not.toHaveProperty('displayPath')
   })
 
-  it('renders projectRelativePath and avoids displayPath in TOON and text modes', async () => {
+  it('renders universal selector and avoids displayPath in TOON and text modes', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.getHotspots.mockResolvedValue({
       totalSymbols: 1,
@@ -418,14 +482,13 @@ describe('graph hotspots', () => {
     const programText = makeHotspotsProgram()
     await programText.parseAsync(['node', 'specd', 'graph', 'hotspots', '--format', 'text'])
     const textOutput = getStdout()
-    expect(textOutput).toContain('[default] src/service.ts:10')
+    expect(textOutput).toContain('src/service.ts:class:AuthService')
     expect(textOutput).not.toContain('displayPath')
 
     const programToon = makeHotspotsProgram()
     await programToon.parseAsync(['node', 'specd', 'graph', 'hotspots', '--format', 'toon'])
     const toonOutput = getStdout()
-    expect(toonOutput).toContain('projectRelativePath')
-    expect(toonOutput).toContain('src/service.ts')
+    expect(toonOutput).toContain('src/service.ts:class:AuthService')
     expect(toonOutput).not.toContain('displayPath')
   })
 

@@ -57,6 +57,15 @@
     {
       "file": "cli:src/commands/graph/parse-file-categories.ts",
       "symbols": ["parseFileCategories"]
+    },
+    {
+      "file": "cli:src/commands/graph/compact-views.ts",
+      "symbols": [
+        "projectCompactResolvedImpact",
+        "formatCompactResolvedImpactText",
+        "projectCompactAmbiguousImpact",
+        "formatCompactAmbiguousImpactText"
+      ]
     }
   ],
   "optimizations": {

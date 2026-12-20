@@ -63,6 +63,18 @@ Path projection SHALL NOT perform graph store reads or availability validation, 
 
 None of the new `SymbolNode` contract fields (`declarationText`, `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`) SHALL leak into impact output.
 
+### Requirement: Universal selector projection and ambiguity metadata
+
+`runGraphImpact` SHALL project a deterministic, reusable `selector` string in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format onto:
+
+1. Resolved symbol targets (`selector` derived from the target's `projectRelativePath`, `kind`, and qualified symbol name).
+2. Affected symbols in impact results.
+3. Every candidate in `SymbolAmbiguousImpactResult.candidates` (`candidates[].selector`).
+
+For `SymbolAmbiguousImpactResult`, `runGraphImpact` SHALL also expose `directionApplied: false` and preserve the requested `direction` so hosts can unambiguously report that traversal was not performed and render exact retry commands for each candidate.
+
+Selector projection SHALL be pure and SHALL NOT perform extra graph store queries.
+
 ## Spec Dependencies
 
 - [`sdk:host-context`](../host-context/spec.md) — host context for kernel and provider access

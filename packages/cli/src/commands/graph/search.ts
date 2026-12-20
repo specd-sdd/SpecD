@@ -16,6 +16,7 @@ import { normalizeSnippet } from './normalize-snippet.js'
 import { splitWorkspaceIdentity } from './resolve-impact-file-selectors.js'
 import { warnGraphStale } from './warn-graph-staleness.js'
 import { formatOmissionNotice } from './format-omission-notice.js'
+import { formatCompactSearchText, projectCompactSearch } from './compact-views.js'
 
 /**
  * Collects repeatable option values into an array.
@@ -116,69 +117,27 @@ export function registerGraphSearch(parent: Command): void {
       'restrict search results strictly to source|test|ignored (comma-separated)',
     )
     .option('--spec-content', 'include full spec content (only with --format json|toon)')
+    .option('--docs', 'include cleaned symbol comments in compact output')
+    .option('--detailed', 'return full extended SDK metadata across text, json, and toon')
     .option('--format <fmt>', 'output format: text|json|toon', 'text')
     .addHelpText(
       'after',
       `
-JSON/TOON output schema:
+JSON/TOON output schema (compact default; pass --detailed for full SDK payload):
   {
-    symbols: Array<{
-      logicalTarget: (LogicalSymbol & { projectRelativePath: string }) | null
-      declarations: Array<{
-        logicalSymbolId: string
-        declaration: {
-          location: { filePath: string, projectRelativePath: string, line: number, column: number, endLine?: number, endColumn?: number }
-          logicalId: string
-          symbolId: string
-          kind: string
-        }
-      }>
-      publicBindings: Array<PublicBinding & { projectRelativePath: string }>
-      matchedPublicBindings: Array<PublicBinding & { projectRelativePath: string }>
-      score: number
-      matchTier: string
-      matchReasons: string[]
-      hits: Array<{
-        symbol: {
-          id, name, kind, filePath, projectRelativePath,
-          line, column, endLine, endColumn, selectionRange, parentId?, comment?,
-          declarationText?: string
-        },
-        score, startLine, endLine, snippet?
-      }>
-    }>
-    files: Array<{
-      workspace: string
-      path: string
-      projectRelativePath: string
-      score: number
-      totalMatches: number
-      omittedMatches: number
-      matches: Array<{ range, matchedText, matchKind, sourceToken, snippet? }>
-    }>
-    specs: Array<{
-      workspace: string
-      specId: string
-      path: string
-      title: string
-      description: string
-      content?: string
-      score: number
-      startLine: number
-      endLine: number
-      snippet?: string
-    }>
-    documents: Array<{
-      workspace: string
-      path: string
-      projectRelativePath: string
-      score: number
-      startLine: number
-      endLine: number
-      snippet?: string
-    }>
-    omittedCounts: { tests: number, ignored: number }
+    query: string
+    exactSymbols?: Array<{ workspace, selector, line, declarationText?, comment?, snippet? }>
+    relatedSymbols?: Array<{ workspace, selector, line, comment?, snippet? }>
+    files?: Array<{ workspace, path, totalMatches, matches: Array<{ line, col, text, snippet? }> }>
+    specs?: Array<{ workspace, specId, path, line, snippet?, content? }>
+    documents?: Array<{ workspace, path, line, snippet? }>
+    otherMatches?: Array<{ type: "symbol"|"file"|"spec"|"document", path, line, label }>
+    meta: { limit: number, hasMore: boolean }
+    omitted?: { tests?: number, ignored?: number, expandCommand?: string }
   }
+
+  selector format: <projectRelativePath>:<kind>:<qualifiedIdentifier>
+  Pass --detailed for internal logical IDs, declarations, publicBindings, matchTier, score, and selectionRange.
 
 Exclude examples:
   specd graph search "handle" --exclude-path "*:test/*"
@@ -203,6 +162,8 @@ Exclude examples:
           excludePath: string[]
           excludeWorkspace: string[]
           specContent?: boolean
+          docs?: boolean
+          detailed?: boolean
           limit: string
           includeTests?: boolean
           includeIgnored?: boolean
@@ -293,6 +254,29 @@ Exclude examples:
               ...(includeIgnored !== undefined ? { includeIgnored } : {}),
               provider,
             })
+
+            if (!opts.detailed) {
+              const expandFlags: string[] = [
+                ...(opts.symbols ? ['--symbols'] : []),
+                ...(opts.files ? ['--files'] : []),
+                ...(opts.specs ? ['--specs'] : []),
+                ...(opts.documents ? ['--documents'] : []),
+                ...(opts.workspace ? [`--workspace ${opts.workspace}`] : []),
+                ...(opts.kind ? [`--kind ${opts.kind}`] : []),
+                ...(fmt !== 'text' ? [`--format ${fmt}`] : []),
+              ]
+              const compactView = projectCompactSearch(query, result, {
+                includeDocs: opts.docs === true,
+                includeSnippet: opts.snippet === true,
+                expandFlags,
+              })
+              if (fmt === 'text') {
+                output(formatCompactSearchText(compactView), 'text')
+              } else {
+                output(compactView, fmt)
+              }
+              return
+            }
 
             if (fmt === 'text') {
               const lines: string[] = []
@@ -402,6 +386,20 @@ Exclude examples:
                   lines.push(`    ${renderMatchLocation(doc.startLine, doc.endLine)}`)
                   if (opts.snippet && doc.snippet) {
                     renderSnippetBlock(lines, doc.snippet, doc.startLine, doc.endLine)
+                  }
+                }
+              }
+
+              if (result.otherMatches !== undefined && result.otherMatches.length > 0) {
+                if (lines.length > 0) lines.push('')
+                lines.push('Other matches (up to 5 per other category):')
+                for (const item of result.otherMatches) {
+                  if (item.type === 'spec') {
+                    lines.push(`  [spec] ${item.label} (L${String(item.line)})`)
+                  } else if (item.type === 'document' && item.label === item.path) {
+                    lines.push(`  [document] ${item.path}:${String(item.line)}`)
+                  } else {
+                    lines.push(`  [${item.type}] ${item.path}:${String(item.line)}  ${item.label}`)
                   }
                 }
               }

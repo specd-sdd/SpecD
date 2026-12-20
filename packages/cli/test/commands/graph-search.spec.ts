@@ -310,13 +310,13 @@ describe('graph search', () => {
 
     const output = getStdout()
     expect(output).toContain('Symbols (1 shown, limit 10):')
-    expect(output).toContain('[core] function run')
-    expect(output).toContain('Files (1 shown, limit 10):')
-    expect(output).toContain('full-query L1:17-L1:20 "run" source=run')
+    expect(output).toContain('function:run')
+    expect(output).toContain('Files (1, limit 10):')
+    expect(output).toContain('1:17')
     expect(output).toContain('const message = "run now"')
   })
 
-  it('renders only actionable declaration and directly matched export paths in text', async () => {
+  it('renders only actionable declaration and directly matched export paths in --detailed text', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.getFile.mockImplementation(async (path: string) => ({
       projectRelativePath:
@@ -334,6 +334,7 @@ describe('graph search', () => {
       'search',
       'Change',
       '--symbols',
+      '--detailed',
     ])
 
     const output = getStdout()
@@ -365,10 +366,10 @@ describe('graph search', () => {
 
     await makeSearchProgram().parseAsync(['node', 'specd', 'graph', 'search', 'Change', '--files'])
 
-    expect(getStdout()).toContain('45 more matches in this file')
+    expect(getStdout()).toContain('+55 more')
   })
 
-  it('serializes all four category keys and source ranges in json', async () => {
+  it('serializes all four category keys and source ranges in --detailed json', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.search.mockResolvedValue({
       ...EMPTY_RESULT,
@@ -403,6 +404,7 @@ describe('graph search', () => {
       'search',
       'Change',
       '--files',
+      '--detailed',
       '--format',
       'json',
     ])
@@ -427,7 +429,9 @@ describe('graph search', () => {
       readonly specs: readonly unknown[]
       readonly documents: readonly unknown[]
     }
-    expect(Object.keys(parsed)).toEqual(['symbols', 'files', 'specs', 'documents', 'omittedCounts'])
+    expect(Object.keys(parsed)).toEqual(
+      expect.arrayContaining(['symbols', 'files', 'specs', 'documents', 'meta', 'omittedCounts']),
+    )
     expect(parsed.symbols[0]!.publicBindings).toHaveLength(1)
     expect(parsed.symbols[0]!.matchedPublicBindings).toEqual([
       expect.objectContaining({
@@ -453,7 +457,7 @@ describe('graph search', () => {
     })
   })
 
-  it('preserves the unified files category and exact ranges in toon output', async () => {
+  it('preserves the unified files category and exact ranges in --detailed toon output', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.search.mockResolvedValue({
       ...EMPTY_RESULT,
@@ -488,6 +492,7 @@ describe('graph search', () => {
       'search',
       'Change',
       '--files',
+      '--detailed',
       '--format',
       'toon',
     ])
@@ -712,13 +717,11 @@ describe('graph search', () => {
     ])
 
     const stdout = getStdout()
-    expect(stdout).toContain('No results found.')
-    expect(stdout).toContain(
-      'ℹ Excluded from results: 3 test files. Use --include-tests, --include-ignored, or --all to view them.',
-    )
+    expect(stdout).toContain('No results found')
+    expect(stdout).toContain('3 test files')
   })
 
-  it('includes omittedCounts in JSON mode', async () => {
+  it('includes omitted in compact JSON mode and omittedCounts in --detailed JSON mode', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.search.mockResolvedValue({
       ...EMPTY_RESULT,
@@ -735,11 +738,25 @@ describe('graph search', () => {
       'json',
     ])
 
-    const parsed = JSON.parse(getStdout())
-    expect(parsed.omittedCounts).toEqual({ tests: 4, ignored: 1 })
+    const compact = JSON.parse(getStdout())
+    expect(compact.omitted).toEqual({ tests: 4, ignored: 1 })
+
+    await makeSearchProgram().parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'search',
+      'target',
+      '--detailed',
+      '--format',
+      'json',
+    ])
+
+    const detailed = JSON.parse(getStdout().trim().split('\n').at(-1)!)
+    expect(detailed.omittedCounts).toEqual({ tests: 4, ignored: 1 })
   })
 
-  it('includes document results with projectRelativePath and omits configRelativePath in JSON mode', async () => {
+  it('includes document results with repository-relative path and omits configRelativePath in JSON mode', async () => {
     const { mockProvider, getStdout } = setup()
     mockProvider.search.mockResolvedValue({
       ...EMPTY_RESULT,
@@ -775,8 +792,8 @@ describe('graph search', () => {
     expect(parsed.documents).toHaveLength(1)
     const doc = parsed.documents[0]
     expect(doc.workspace).toBe('core')
-    expect(doc.path).toBe('core:docs/architecture.md')
-    expect(doc.projectRelativePath).toBe('packages/core/docs/architecture.md')
+    expect(doc.path).toBe('packages/core/docs/architecture.md')
+    expect(doc.line).toBe(1)
     expect(doc).not.toHaveProperty('configRelativePath')
     expect(doc).not.toHaveProperty('content')
   })
@@ -814,7 +831,7 @@ describe('graph search', () => {
     ])
 
     const stdout = getStdout()
-    expect(stdout).toContain('Documents (1 shown, limit 10):')
+    expect(stdout).toContain('Documents (1, limit 10):')
     expect(stdout).toContain('packages/core/docs/architecture.md')
   })
 
@@ -884,7 +901,7 @@ describe('graph search', () => {
       }
     })
 
-    it('includes declarationText in json output', async () => {
+    it('includes declarationText in compact json output on exactSymbols', async () => {
       const { getStdout } = setupWithContracts()
       await makeSearchProgram().parseAsync([
         'node',
@@ -898,13 +915,11 @@ describe('graph search', () => {
       ])
       const jsonOut = getStdout()
       const parsed = JSON.parse(jsonOut) as {
-        readonly symbols: ReadonlyArray<{
-          readonly hits: ReadonlyArray<{ readonly symbol: Record<string, unknown> }>
-        }>
+        readonly exactSymbols: ReadonlyArray<Record<string, unknown>>
       }
-      expect(parsed.symbols[0]!.hits[0]!.symbol.declarationText).toBe('class Change')
+      expect(parsed.exactSymbols[0]!.declarationText).toBe('class Change')
       for (const field of LEAKED_CONTRACT_FIELDS) {
-        expect(parsed.symbols[0]!.hits[0]!.symbol).not.toHaveProperty(field)
+        expect(parsed.exactSymbols[0]).not.toHaveProperty(field)
         expect(jsonOut).not.toContain(`"${field}"`)
       }
     })
@@ -937,8 +952,95 @@ describe('graph search', () => {
           // commander exits after printing help
         })
       const help = getStdout()
-      expect(help).toContain('JSON/TOON output schema:')
+      expect(help).toContain('JSON/TOON output schema')
       expect(help).toContain('declarationText')
+      expect(help).toContain('--detailed')
+      expect(help).toContain('--docs')
+    })
+
+    it('truncates multiline declarationText to 120 chars on exactSymbols, omits it on relatedSymbols, and supports --docs and otherMatches', async () => {
+      const ctx = setup()
+      const longDecl = `export async function veryLongSignature(\n  alpha: FirstParam,\n  beta: SecondParam,\n  gamma: ThirdParam,\n): Promise<ExtremelyLongReturnTypeName>`
+      const exactGroup = {
+        ...makeReferenceSymbolResult(),
+        matchTier: 'exact-declaration',
+        hits: [
+          {
+            ...makeReferenceSymbolResult().hits[0]!,
+            symbol: {
+              ...makeReferenceSymbolResult().hits[0]!.symbol,
+              declarationText: longDecl,
+              comment: 'Cleaned exact comment.',
+            },
+          },
+        ],
+      }
+      const relatedGroup = {
+        ...makeReferenceSymbolResult(),
+        matchTier: 'logical-component',
+        hits: [
+          {
+            ...makeReferenceSymbolResult().hits[0]!,
+            symbol: {
+              ...makeReferenceSymbolResult().hits[0]!.symbol,
+              name: 'ChangeHelper',
+              declarationText: 'function ChangeHelper(): void',
+              comment: 'Related helper comment.',
+            },
+          },
+        ],
+      }
+      ctx.mockProvider.search
+        .mockResolvedValueOnce({ ...EMPTY_RESULT, symbols: [exactGroup, relatedGroup] })
+        .mockResolvedValueOnce({
+          ...EMPTY_RESULT,
+          specs: [
+            {
+              spec: {
+                specId: 'core:change',
+                path: 'change',
+                title: 'Change',
+                description: 'Change entity',
+                workspace: 'core',
+              },
+              score: 50,
+              startLine: 1,
+              endLine: 5,
+            },
+          ],
+        })
+
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'Change',
+        '--symbols',
+        '--docs',
+        '--format',
+        'json',
+      ])
+
+      const compact = JSON.parse(ctx.getStdout()) as {
+        readonly exactSymbols: ReadonlyArray<Record<string, unknown>>
+        readonly relatedSymbols: ReadonlyArray<Record<string, unknown>>
+        readonly otherMatches: ReadonlyArray<Record<string, unknown>>
+        readonly meta: { readonly limit: number; readonly hasMore: boolean }
+      }
+      const decl = compact.exactSymbols[0]!.declarationText as string
+      expect(decl.length).toBeLessThanOrEqual(120)
+      expect(decl).not.toContain('\n')
+      expect(decl.endsWith('...')).toBe(true)
+      expect(compact.exactSymbols[0]!.comment).toBe('Cleaned exact comment.')
+      expect(compact.relatedSymbols[0]).not.toHaveProperty('declarationText')
+      expect(compact.relatedSymbols[0]!.comment).toBe('Related helper comment.')
+      expect(compact.otherMatches).toEqual([
+        { type: 'spec', path: 'change', line: 1, label: 'core:change' },
+      ])
+      expect(compact.meta).toEqual({ limit: 10, hasMore: false })
+      expect(compact).not.toHaveProperty('files')
+      expect(compact).not.toHaveProperty('documents')
     })
   })
 })

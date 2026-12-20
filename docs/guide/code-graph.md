@@ -141,6 +141,16 @@ Health reasons:
 
 `specd project status --graph` surfaces the same freshness signal. When `stale` is true, or health reasons include `CONTENT_KNOWN_STALE`, run `specd graph index` before trusting search or impact results. Symbol absence is not proof that a symbol does not exist while coverage or freshness is incomplete.
 
+### Compact Default Output (`text`, `json`, `toon`) & Progressive Disclosure
+
+`specd graph search`, `specd graph impact`, and `specd graph hotspots` emit a unified compact view by default where `json` and `toon` serialize the exact same flat, tabular-friendly object:
+
+- **Universal reusable selectors:** symbols are identified by `<projectRelativePath>:<kind>:<qualifiedIdentifier>` (e.g. `packages/sdk/src/orchestration/run-graph-impact.ts:function:runGraphImpact`) alongside `line`, ready to pass directly into `specd graph impact --symbol`.
+- **Cross-category `otherMatches`:** when `graph search` filters to a subset of categories (`--symbols`, `--files`, `--specs`, `--documents`), up to 5 deduplicated matches per non-requested category are surfaced under `otherMatches` so parser/indexing gaps never hide relevant hits.
+- **Orthogonal `--depth` and `--all-files` in `graph impact`:** `--depth <n>` (default `3`) controls traversal depth for risk, counts, workspace breakdown, and specs, while `depth = 1` callers are always shown in full and `depth >= 2` transitives default to top 5 + workspace summary unless `--all-files` is passed.
+- **Actionable ambiguity:** ambiguous `graph impact --symbol` queries emit `status: "ambiguous"`, `directionApplied: false`, and exact retry commands for each candidate selector.
+- **Opt-in metadata:** pass `--docs` for cleaned symbol comments or `--detailed` for the full extended SDK payload (`logicalTarget`, `declarations`, `publicBindings`, `semanticCounts`, `physicalEvidence`, `coveringSpecs` evidence trees).
+
 ---
 
 ## 3. Semantic File Categories & Boundary Pruning
@@ -426,7 +436,7 @@ Direct dependents are depth 1. Total dependents include later depths. Record `HI
 
 ## 6. Architectural Hotspots (`specd graph hotspots`)
 
-Hotspot analysis ranks symbols by structural coupling. The default view keeps kinds `class`, `method`, `function`, and `interface` (architectural contracts and high-coupling boundaries), score of at least 1, risk of at least `MEDIUM`, and the top 20 results. Symbols with no direct callers are omitted unless you pass `--include-importer-only`.
+Hotspot analysis ranks symbols by structural coupling. The default view keeps kinds `class`, `method`, and `function`, score of at least 1, risk of at least `MEDIUM`, and the top 20 results. Symbols with no direct callers are omitted unless you pass `--include-importer-only`.
 
 ```bash
 specd graph hotspots --min-risk HIGH --exclude-path "*:test/*" --format text
@@ -450,8 +460,11 @@ Hierarchy weight is `(extenders × 3) + (implementors × 4) + (overriders × 2)`
 - `--min-risk <level>`: `LOW`, `MEDIUM`, `HIGH`, or `CRITICAL`. Default: `MEDIUM`.
 - `--min-score <n>`: Minimum score. Default: `1`.
 - `--limit <n>`: Maximum results. Default: `20`.
-- `--kind <kinds>`: Replaces the default kind set (`class,method,function,interface`). It does not merge with it. Example: `--kind interface,type`.
+- `--kind <kinds>`: Replaces the default kind set (`class,method,function`). It does not merge with it. Example: `--kind interface,type`.
 - `--include-importer-only`: Include symbols whose score comes only from file importers.
+- `--docs`: Include cleaned symbol comments in compact output.
+- `--detailed`: Return full extended SDK hotspot entries across `text`, `json`, and `toon`.
+- `--config <path>` / `--path <path>`: Mutually exclusive; `--path` and no-config fallback are bootstrap-only modes rather than normal configured mode.
 - `--include-tests`: Include test category files in caller metrics and candidate rankings.
 - `--include-ignored`: Include ignored category files in caller metrics and candidate rankings.
 - `--all`: Include all categories (`source`, `test`, `ignored`).

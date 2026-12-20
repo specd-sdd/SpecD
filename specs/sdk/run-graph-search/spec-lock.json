@@ -25,6 +25,16 @@
     {
       "file": "sdk:src/orchestration/project-relative-path.ts",
       "symbols": ["toProjectRelativePath", "splitWorkspaceIdentity"]
+    },
+    {
+      "file": "sdk:src/orchestration/graph-selector.ts",
+      "symbols": ["formatUniversalSelector", "normalizeDeclarationText"]
+    },
+    {
+      "file": "sdk:src/index.ts"
+    },
+    {
+      "file": "sdk:src/orchestration/index.ts"
     }
   ]
 }

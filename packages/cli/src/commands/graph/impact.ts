@@ -15,6 +15,12 @@ import { warnGraphStale } from './warn-graph-staleness.js'
 import { formatOmissionNotice } from './format-omission-notice.js'
 import { parseGraphKinds } from './parse-graph-kinds.js'
 import { parseFileCategories } from './parse-file-categories.js'
+import {
+  formatCompactAmbiguousImpactText,
+  formatCompactResolvedImpactText,
+  projectCompactAmbiguousImpact,
+  projectCompactResolvedImpact,
+} from './compact-views.js'
 
 /** Provider-supported graph impact traversal directions. */
 type ImpactDirection = 'upstream' | 'downstream' | 'both'
@@ -345,7 +351,12 @@ export function registerGraphImpact(parent: Command): void {
       collect,
       [],
     )
-    .option('--depth <n>', 'max traversal depth (positive integer)', '3')
+    .option('--depth <n>', 'max traversal depth (positive integer; orthogonal to --all-files)', '3')
+    .option('--all-files', 'uncollapse all depth>=2 transitive entries in compact output')
+    .option(
+      '--detailed',
+      'return full extended SDK metadata and evidence across text, json, and toon',
+    )
     .option('--include-tests', 'include test category files and symbols')
     .option('--include-ignored', 'include ignored category files and symbols')
     .option('--all', 'include all categories (source, test, ignored)')
@@ -365,32 +376,18 @@ File selectors:
   --file /abs/path/to/packages/core/model.ts absolute path
   --file a.ts --file b.ts                    multiple files (aggregated impact)
 
-JSON/TOON output schema:
-  --symbol (single match):
-    { kind: "symbol", status: "resolved", targetKind, resolvedTarget, declarations, semanticCounts, symbol: { id, name, kind, filePath, line, column, comment }, projectRelativePath: string, riskLevel, directDepsCount, indirectDepsCount, transitiveDepsCount, affectedFilesCount, omittedCounts, impact: ImpactResult }
-  --symbol (multiple matches):
-    { kind: "symbol", status: "ambiguous", error: "ambiguous", symbol: string, totalCandidates: number, candidates: Array<{ symbol, projectRelativePath: string }> }
-  --symbol (graph cannot decide, e.g. stale or partial coverage):
-    { kind: "symbol", status: "unresolved", error: "unresolved", symbol: string, reasonCode: string }
-  --file (single):
-    { canonicalPath: string, projectRelativePath: string, riskLevel, directDepsCount, indirectDepsCount, transitiveDepsCount, affectedFilesCount, directDependents, indirectDependents, transitiveDependents, affectedFiles: string[], affectedSymbols: Array<{ id, name, filePath, depth }>, symbols: any[], coveringSpecs: any[], omittedCounts }
-  --file (multiple):
-    { targets: string[], projectRelativeTargets: string[], riskLevel, directDepsCount, indirectDepsCount, transitiveDepsCount, affectedFilesCount, omittedCounts, directDependents, indirectDependents, transitiveDependents, affectedFiles: string[], coveringSpecs: any[], perFile: Array<{ file: string, projectRelativePath: string, result }> }
-  --spec:
-    { spec: string, riskLevel, directDepsCount, indirectDepsCount, transitiveDepsCount, affectedFilesCount, omittedCounts, impact: SpecImpactResult }
-  --symbol (no match):
-    { kind: "symbol", status: "not_found", error: "not_found", symbol: string }
-
-  Count units:
-    directDepsCount / indirectDepsCount / transitiveDepsCount count distinct dependents per depth
-      (logical targets for --symbol, files for --file); overloads of one logical target count once.
-    affectedFilesCount counts files. semanticCounts.physicalDeclarationOccurrences counts
-      physical declarations, so it can exceed the logical-target counts.
-
-  ImpactResult: { target, directDependents, indirectDependents, transitiveDependents,
-    riskLevel: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL", affectedFiles: string[],
-    affectedSymbols: Array<{ id, name, filePath, depth }>, affectedSpecs: string[],
-    affectedProcesses: string[], omittedCounts: { tests: number, ignored: number } }
+JSON/TOON output schema (compact default; pass --detailed for full SDK payload):
+  --symbol (resolved):
+    { status: "resolved", target: { selector, line }, metrics: { risk, direction, depth, directDeps, transitiveDeps, affectedFiles }, directCallers: Array<{ path, line, caller }>, transitiveFiles?: Array<{ depth, path, line, caller }>, transitiveByWorkspace?: Record<string, number>, specs?: Array<{ specId, relation }>, omitted?: { tests?, ignored?, transitiveFiles?, expandCommand? } }
+  --symbol (ambiguous):
+    { status: "ambiguous", symbol: string, directionApplied: false, candidates: Array<{ selector, line, command }> }
+  --symbol (unresolved / not_found):
+    { kind: "symbol", status: "unresolved" | "not_found", error: string, symbol: string, reasonCode?: string }
+  --file / --spec / --export:
+    Pass --detailed for full SDK declarations, semanticCounts, physicalEvidence, and coveringSpecs evidence trees.
+  --depth vs --all-files:
+    --depth <n> controls traversal depth for risk, counts, workspace breakdown, and affectedSpecs.
+    depth=1 callers are always shown in full; depth>=2 entries default to top 5 unless --all-files is passed.
 `,
     )
     .action(
@@ -406,6 +403,8 @@ JSON/TOON output schema:
         workspace: string[]
         excludeWorkspace: string[]
         depth: string
+        allFiles?: boolean
+        detailed?: boolean
         includeTests?: boolean
         includeIgnored?: boolean
         all?: boolean
@@ -471,10 +470,15 @@ JSON/TOON output schema:
                 hostContext,
                 opts.symbol,
                 direction,
+                opts.direction,
                 maxDepth,
                 fmt,
                 filter,
                 provider,
+                {
+                  detailed: opts.detailed === true,
+                  allFiles: opts.allFiles === true,
+                },
               )
             } else if (opts.spec) {
               await handleSpecImpact(
@@ -792,20 +796,26 @@ async function handleFilesImpact(
  * Handles symbol-level impact analysis.
  * @param hostContext - The SDK host context.
  * @param symbolSelector - The symbol selector to resolve and analyze.
- * @param direction - The traversal direction.
+ * @param direction - The normalized traversal direction.
+ * @param rawDirection - The raw CLI `--direction` flag value.
  * @param maxDepth - Maximum traversal depth.
  * @param fmt - The output format.
  * @param filter - Optional normalized provider-side impact filter.
  * @param provider - The code graph provider.
+ * @param viewOptions - Compact vs. detailed view options.
+ * @param viewOptions.detailed - Whether to emit the full extended SDK payload.
+ * @param viewOptions.allFiles - Whether to uncollapse all `depth >= 2` entries.
  */
 async function handleSymbolImpact(
   hostContext: SdkHostContext,
   symbolSelector: string,
   direction: 'upstream' | 'downstream' | 'both',
+  rawDirection: string,
   maxDepth: number,
   fmt: 'text' | 'json' | 'toon',
   filter: ImpactResultFilter | undefined,
   provider: GraphImpactProvider,
+  viewOptions: { readonly detailed: boolean; readonly allFiles: boolean },
 ): Promise<void> {
   const result = await runGraphImpact(hostContext, {
     symbol: symbolSelector,
@@ -850,21 +860,17 @@ async function handleSymbolImpact(
     }
 
     if (result.status === 'ambiguous') {
+      const compactAmbiguous = projectCompactAmbiguousImpact(result, rawDirection, fmt)
+      if (!viewOptions.detailed) {
+        if (fmt === 'text') {
+          output(formatCompactAmbiguousImpactText(compactAmbiguous, result.totalCandidates), 'text')
+        } else {
+          output(compactAmbiguous, fmt)
+        }
+        return
+      }
       if (fmt === 'text') {
-        const lines = [
-          `${String(result.totalCandidates)} symbols exactly match "${symbolSelector}"; qualify the selector:`,
-        ]
-        for (const { symbol, projectRelativePath } of result.candidates) {
-          lines.push(
-            `  ${projectRelativePath}:${symbol.kind}:${symbol.name}:${String(symbol.line)}:${String(symbol.column)}`,
-          )
-        }
-        if (result.totalCandidates > result.candidates.length) {
-          lines.push(
-            `  ${String(result.totalCandidates - result.candidates.length)} more candidates`,
-          )
-        }
-        output(lines.join('\n'), 'text')
+        output(formatCompactAmbiguousImpactText(compactAmbiguous, result.totalCandidates), 'text')
       } else {
         output(
           {
@@ -872,6 +878,7 @@ async function handleSymbolImpact(
             status: 'ambiguous',
             error: 'ambiguous',
             symbol: symbolSelector,
+            directionApplied: false,
             totalCandidates: result.totalCandidates,
             candidates: result.candidates,
           },
@@ -882,6 +889,20 @@ async function handleSymbolImpact(
     }
 
     if (result.status === 'resolved') {
+      if (!viewOptions.detailed) {
+        const compactView = projectCompactResolvedImpact(result, {
+          direction: rawDirection,
+          depth: maxDepth,
+          allFiles: viewOptions.allFiles,
+          format: fmt,
+        })
+        if (fmt === 'text') {
+          output(formatCompactResolvedImpactText(compactView), 'text')
+        } else {
+          output(compactView, fmt)
+        }
+        return
+      }
       if (fmt === 'text') {
         const isLogical = result.targetKind === 'logical-target'
         const label = isLogical

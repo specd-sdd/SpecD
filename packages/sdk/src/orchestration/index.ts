@@ -22,9 +22,16 @@ export {
   type WorkspaceIdentity,
 } from './project-relative-path.js'
 export {
+  formatUniversalSelector,
+  normalizeDeclarationText,
+  type UniversalSelectorInput,
+} from './graph-selector.js'
+export {
   runGraphSearch,
   type RunGraphSearchInput,
   type RunGraphSearchResult,
+  type SearchOtherMatch,
+  type SearchResultMeta,
   type ProjectedSymbolGroup,
   type ProjectedSourceFileResult,
   type ProjectedDocumentResult,
@@ -39,6 +46,7 @@ export {
   runGraphHotspots,
   type RunGraphHotspotsInput,
   type RunGraphHotspotsResult,
+  type HotspotsResultMeta,
   type ProjectedHotspotEntry,
 } from './run-graph-hotspots.js'
 export { runGraphWhy, type RunGraphWhyInput, type RunGraphWhyResult } from './run-graph-why.js'

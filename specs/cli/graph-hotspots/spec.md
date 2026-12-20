@@ -89,24 +89,20 @@ If the provider reports that the graph is busy or stale after opening, the comma
 
 ### Requirement: Output format
 
-The command SHALL delegate hotspot retrieval and path projection to `sdk:run-graph-hotspots`.
+The command SHALL delegate hotspot retrieval and path projection to `sdk:run-graph-hotspots` and SHALL support `--detailed` and `--docs` options.
 
-In `text` mode, the command SHALL print a ranked table with:
+In default compact mode (when `--detailed` is not passed), `json` and `toon` SHALL serialize the exact same flat object via `serializeOutput`, containing:
 
-- total returned entries and total symbol count
-- per-entry score
-- per-entry risk level
-- per-entry cross-workspace caller count
-- per-entry kind
-- per-entry symbol name
-- workspace-qualified file location
+- `totalSymbols`
+- `entries` as flat tabular rows with `score`, `risk`, deterministic reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`), `line`, `directCallers`, and `fileImporters` — without repeating separate `path`/`kind`/`name` columns, `selectionRange`, or multiline JSDoc `comment` blocks
+- `meta: { limit, hasMore }`
+- `omitted` (omitting zero-valued counts, and including `expandCommand` when truncated)
 
-If no entries match, the command SHALL output `No hotspots found.`
+In `text` mode, the command SHALL print a compact ranked table mirroring those fields, plus total symbol count and limit/omission hints. If no entries match, the command SHALL output `No hotspots found.`
 
-When `omittedCounts` indicates that results were filtered out (`tests > 0` or `ignored > 0`), text mode output SHALL display an omission notice:
-`ℹ Excluded from results: <count> test files, <count> ignored files. Use --include-tests, --include-ignored, or --all to view them.`
+When `--docs` is passed, cleaned symbol comments SHALL be included on compact output without enabling full `--detailed` internals.
 
-In `json` or `toon` mode, the command SHALL output an object containing `totalSymbols`, `entries`, and `omittedCounts: { tests: number, ignored: number }`. Each entry SHALL include the symbol payload, `score`, `directCallers`, `crossWorkspaceCallers`, `fileImporters`, `riskLevel`, the derived `workspace` field, and `projectRelativePath`. Hotspot entries in structured output SHALL NOT expose `displayPath`.
+When `--detailed` is passed, `text`, `json`, and `toon` SHALL return the full extended SDK hotspot entry payload (including `symbol` with `id`, `name`, `kind`, `filePath`, `projectRelativePath`, `selectionRange`, `comment`, `crossWorkspaceCallers`, and `workspace`). Hotspot entries SHALL NOT expose `displayPath`.
 
 ### Requirement: Backpressure-safe hotspot presentation
 
@@ -130,13 +126,14 @@ If the provider cannot be opened or hotspot retrieval fails due to another infra
 
 ### Requirement: CLI reference documentation
 
-The CLI help text for `specd graph hotspots` and the existing reference documentation in `docs/cli/cli-reference.md` SHALL document `graph hotspots`, including:
+The CLI help text for `specd graph hotspots` and the reference documentation in `docs/cli/cli-reference.md`, `docs/cli/graph.md`, and `docs/guide/code-graph.md` SHALL document `graph hotspots`, including:
 
-- command signature
+- command signature including `--detailed` and `--docs`
 - `--kind` as a comma-separated list
 - the default kind set (`class`, `method`, `function`) when `--kind` is omitted
 - the fact that an explicit `--kind` value fully replaces the default kind set
 - the fact that `--include-importer-only` is the explicit widening switch for importer-only symbols
+- the compact default output schema (`selector`, `line`, `meta`, `omitted`) vs `--detailed` and `--docs`
 - `--config` and `--path` behavior
 - the fact that `--path` and no-config fallback are bootstrap-only modes, not the normal configured mode
 

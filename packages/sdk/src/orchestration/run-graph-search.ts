@@ -9,6 +9,7 @@ import {
 import { type SdkHostContext } from '../composition/host-context.js'
 import { withOpenGraphProvider } from '../composition/with-open-graph-provider.js'
 import { toProjectRelativePath } from './project-relative-path.js'
+import { formatUniversalSelector } from './graph-selector.js'
 
 /**
  * Input options for {@link runGraphSearch}.
@@ -102,6 +103,7 @@ export interface ProjectedSymbolHit {
     readonly kind: string
     readonly filePath: string
     readonly projectRelativePath: string
+    readonly selector: string
     readonly line: number
     readonly column: number
     readonly endLine?: number | undefined
@@ -126,6 +128,7 @@ export interface ProjectedSymbolHit {
 
 /** Projected symbol group in search results. */
 export interface ProjectedSymbolGroup {
+  readonly selector: string
   readonly logicalTarget: ProjectedLogicalTarget | null
   readonly declarations: readonly ProjectedDeclarationOccurrence[]
   readonly publicBindings: readonly ProjectedPublicBinding[]
@@ -172,16 +175,33 @@ export interface ProjectedDocumentResult {
   readonly snippet?: string | undefined
 }
 
+/** Secondary match surfaced from a non-requested category during filtered search. */
+export interface SearchOtherMatch {
+  readonly type: 'symbol' | 'file' | 'spec' | 'document'
+  readonly path: string
+  readonly line: number
+  readonly label: string
+}
+
+/** Limit and truncation metadata for {@link RunGraphSearchResult}. */
+export interface SearchResultMeta {
+  readonly limit: number
+  readonly hasMore: boolean
+}
+
 /** Structured result returned by {@link runGraphSearch}. */
 export interface RunGraphSearchResult {
   readonly symbols: readonly ProjectedSymbolGroup[]
   readonly files: readonly ProjectedSourceFileResult[]
   readonly specs: readonly SpecSearchResultItem[]
   readonly documents: readonly ProjectedDocumentResult[]
+  readonly otherMatches?: readonly SearchOtherMatch[] | undefined
+  readonly meta: SearchResultMeta
   readonly omittedCounts: { readonly tests: number; readonly ignored: number }
 }
 
 const DEFAULT_CATEGORIES: readonly SearchCategory[] = ['symbols', 'files', 'specs', 'documents']
+const OTHER_MATCHES_PER_CATEGORY_CAP = 5
 
 /**
  * Executes a code graph search and projects all paths to repository-relative `projectRelativePath`.
@@ -207,10 +227,11 @@ export async function runGraphSearch(
     const filePattern = input.filePattern ?? input.file
     const includeSnippet = input.includeSnippet ?? input.snippet ?? false
 
+    const effectiveLimit = input.limit ?? 20
     const searchInput: SearchCodeGraphInput = {
       query: input.query,
       categories,
-      limit: input.limit ?? 20,
+      limit: effectiveLimit,
       includeSnippet,
       ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
       ...(filePattern !== undefined ? { filePattern } : {}),
@@ -227,91 +248,128 @@ export async function runGraphSearch(
 
     const raw = await provider.search(searchInput)
 
-    const symbols: ProjectedSymbolGroup[] = raw.symbols.map((group) => ({
-      logicalTarget:
-        group.logicalTarget === null
-          ? null
-          : {
-              id: group.logicalTarget.id,
-              workspace: group.logicalTarget.workspace,
-              surface: group.logicalTarget.surface,
-              projectRelativePath: toProjectRelativePath(config, group.logicalTarget.surface),
-              name: group.logicalTarget.name,
-              space: group.logicalTarget.space,
-              ownerId: group.logicalTarget.ownerId ?? null,
-              memberSemantics: group.logicalTarget.memberSemantics,
-              ...(group.logicalTarget.qualifiedName !== undefined
-                ? { qualifiedName: group.logicalTarget.qualifiedName }
-                : {}),
-            },
-      declarations: (group.declarations ?? []).map((d) => ({
-        logicalSymbolId: d.logicalSymbolId,
-        declaration: {
-          logicalId: d.declaration.logicalId,
-          symbolId: d.declaration.symbolId,
-          kind: d.declaration.kind,
-          location: {
-            filePath: d.declaration.location.filePath,
-            projectRelativePath:
-              d.declaration.location.projectRelativePath ??
-              toProjectRelativePath(config, d.declaration.location.filePath),
-            line: d.declaration.location.line,
-            column: d.declaration.location.column,
-            ...(d.declaration.location.endLine !== undefined
-              ? { endLine: d.declaration.location.endLine }
+    const symbols: ProjectedSymbolGroup[] = raw.symbols.map((group) => {
+      const projectedHits: ProjectedSymbolHit[] = group.hits.map((h) => {
+        const hitProjectRelativePath =
+          h.symbol.projectRelativePath || toProjectRelativePath(config, h.symbol.filePath)
+        const hitSelector = formatUniversalSelector({
+          projectRelativePath: hitProjectRelativePath,
+          kind: h.symbol.kind,
+          name: h.symbol.name,
+          ...(group.logicalTarget?.qualifiedName !== undefined
+            ? { qualifiedName: group.logicalTarget.qualifiedName }
+            : {}),
+        })
+        return {
+          symbol: {
+            id: h.symbol.id,
+            name: h.symbol.name,
+            kind: h.symbol.kind,
+            filePath: h.symbol.filePath,
+            projectRelativePath: hitProjectRelativePath,
+            selector: hitSelector,
+            line: h.symbol.line,
+            column: h.symbol.column,
+            ...(h.symbol.endLine !== undefined ? { endLine: h.symbol.endLine } : {}),
+            ...(h.symbol.endColumn !== undefined ? { endColumn: h.symbol.endColumn } : {}),
+            ...(h.symbol.selectionRange !== undefined
+              ? { selectionRange: h.symbol.selectionRange }
               : {}),
-            ...(d.declaration.location.endColumn !== undefined
-              ? { endColumn: d.declaration.location.endColumn }
+            ...(h.symbol.parentId !== undefined ? { parentId: h.symbol.parentId } : {}),
+            ...(h.symbol.comment !== undefined ? { comment: h.symbol.comment } : {}),
+            ...(h.symbol.declarationText !== undefined
+              ? { declarationText: h.symbol.declarationText }
               : {}),
           },
-        },
-      })),
-      publicBindings: (group.publicBindings ?? []).map((b) => ({
-        id: b.id,
-        surface: b.surface,
-        projectRelativePath: toProjectRelativePath(config, b.surface),
-        exportedName: b.exportedName,
-        space: b.space,
-        ...(b.targetId !== undefined ? { targetId: b.targetId } : {}),
-      })),
-      matchedPublicBindings: (group.matchedPublicBindings ?? []).map((b) => ({
-        id: b.id,
-        surface: b.surface,
-        projectRelativePath: toProjectRelativePath(config, b.surface),
-        exportedName: b.exportedName,
-        space: b.space,
-        ...(b.targetId !== undefined ? { targetId: b.targetId } : {}),
-      })),
-      score: group.score,
-      matchTier: group.matchTier,
-      matchReasons: group.matchReasons ?? [],
-      hits: group.hits.map((h) => ({
-        symbol: {
-          id: h.symbol.id,
-          name: h.symbol.name,
-          kind: h.symbol.kind,
-          filePath: h.symbol.filePath,
-          projectRelativePath:
-            h.symbol.projectRelativePath || toProjectRelativePath(config, h.symbol.filePath),
-          line: h.symbol.line,
-          column: h.symbol.column,
-          ...(h.symbol.endLine !== undefined ? { endLine: h.symbol.endLine } : {}),
-          ...(h.symbol.endColumn !== undefined ? { endColumn: h.symbol.endColumn } : {}),
-          ...(h.symbol.selectionRange !== undefined
-            ? { selectionRange: h.symbol.selectionRange }
-            : {}),
-          ...(h.symbol.parentId !== undefined ? { parentId: h.symbol.parentId } : {}),
-          ...(h.symbol.comment !== undefined ? { comment: h.symbol.comment } : {}),
-          ...(h.symbol.declarationText !== undefined
-            ? { declarationText: h.symbol.declarationText }
-            : {}),
-        },
-        score: h.score,
-        startLine: h.startLine,
-        endLine: h.endLine,
-        ...(includeSnippet && h.snippet !== undefined ? { snippet: h.snippet } : {}),
-      })),
-    }))
+          score: h.score,
+          startLine: h.startLine,
+          endLine: h.endLine,
+          ...(includeSnippet && h.snippet !== undefined ? { snippet: h.snippet } : {}),
+        }
+      })
+
+      const firstDecl = group.declarations?.[0]?.declaration
+      const firstHit = projectedHits[0]?.symbol
+      const groupPath =
+        firstDecl !== undefined
+          ? (firstDecl.location.projectRelativePath ??
+            toProjectRelativePath(config, firstDecl.location.filePath))
+          : group.logicalTarget !== null
+            ? toProjectRelativePath(config, group.logicalTarget.surface)
+            : (firstHit?.projectRelativePath ?? '')
+      const groupKind = firstDecl?.kind ?? firstHit?.kind ?? group.logicalTarget?.space ?? 'symbol'
+      const groupName = group.logicalTarget?.name ?? firstHit?.name ?? ''
+      const groupSelector = formatUniversalSelector({
+        projectRelativePath: groupPath,
+        kind: groupKind,
+        name: groupName,
+        ...(group.logicalTarget?.qualifiedName !== undefined
+          ? { qualifiedName: group.logicalTarget.qualifiedName }
+          : {}),
+      })
+
+      return {
+        selector: groupSelector,
+        logicalTarget:
+          group.logicalTarget === null
+            ? null
+            : {
+                id: group.logicalTarget.id,
+                workspace: group.logicalTarget.workspace,
+                surface: group.logicalTarget.surface,
+                projectRelativePath: toProjectRelativePath(config, group.logicalTarget.surface),
+                name: group.logicalTarget.name,
+                space: group.logicalTarget.space,
+                ownerId: group.logicalTarget.ownerId ?? null,
+                memberSemantics: group.logicalTarget.memberSemantics,
+                ...(group.logicalTarget.qualifiedName !== undefined
+                  ? { qualifiedName: group.logicalTarget.qualifiedName }
+                  : {}),
+              },
+        declarations: (group.declarations ?? []).map((d) => ({
+          logicalSymbolId: d.logicalSymbolId,
+          declaration: {
+            logicalId: d.declaration.logicalId,
+            symbolId: d.declaration.symbolId,
+            kind: d.declaration.kind,
+            location: {
+              filePath: d.declaration.location.filePath,
+              projectRelativePath:
+                d.declaration.location.projectRelativePath ??
+                toProjectRelativePath(config, d.declaration.location.filePath),
+              line: d.declaration.location.line,
+              column: d.declaration.location.column,
+              ...(d.declaration.location.endLine !== undefined
+                ? { endLine: d.declaration.location.endLine }
+                : {}),
+              ...(d.declaration.location.endColumn !== undefined
+                ? { endColumn: d.declaration.location.endColumn }
+                : {}),
+            },
+          },
+        })),
+        publicBindings: (group.publicBindings ?? []).map((b) => ({
+          id: b.id,
+          surface: b.surface,
+          projectRelativePath: toProjectRelativePath(config, b.surface),
+          exportedName: b.exportedName,
+          space: b.space,
+          ...(b.targetId !== undefined ? { targetId: b.targetId } : {}),
+        })),
+        matchedPublicBindings: (group.matchedPublicBindings ?? []).map((b) => ({
+          id: b.id,
+          surface: b.surface,
+          projectRelativePath: toProjectRelativePath(config, b.surface),
+          exportedName: b.exportedName,
+          space: b.space,
+          ...(b.targetId !== undefined ? { targetId: b.targetId } : {}),
+        })),
+        score: group.score,
+        matchTier: group.matchTier,
+        matchReasons: group.matchReasons ?? [],
+        hits: projectedHits,
+      }
+    })
 
     const files: ProjectedSourceFileResult[] = raw.files.map((item) => ({
       workspace: item.file.workspace,
@@ -354,11 +412,174 @@ export async function runGraphSearch(
       ...(includeSnippet && item.snippet !== undefined ? { snippet: item.snippet } : {}),
     }))
 
+    const hasMore =
+      symbols.length >= effectiveLimit ||
+      files.length >= effectiveLimit ||
+      specs.length >= effectiveLimit ||
+      documents.length >= effectiveLimit ||
+      files.some((f) => f.omittedMatches > 0)
+
+    const requestedSet = new Set(categories)
+    const remainingCategories = DEFAULT_CATEGORIES.filter((c) => !requestedSet.has(c))
+    let otherMatches: SearchOtherMatch[] | undefined
+
+    if (remainingCategories.length > 0) {
+      const secondaryRaw = await provider.search({
+        ...searchInput,
+        categories: remainingCategories,
+        limit: OTHER_MATCHES_PER_CATEGORY_CAP,
+        includeSnippet: false,
+      })
+
+      const shownSymbolLocations = new Set<string>()
+      for (const group of symbols) {
+        for (const decl of group.declarations) {
+          shownSymbolLocations.add(
+            `${decl.declaration.location.projectRelativePath.replace(/\\/g, '/')}:${decl.declaration.location.line}`,
+          )
+        }
+        for (const hit of group.hits) {
+          shownSymbolLocations.add(
+            `${hit.symbol.projectRelativePath.replace(/\\/g, '/')}:${hit.symbol.line}`,
+          )
+        }
+      }
+
+      const collected: SearchOtherMatch[] = []
+
+      if (remainingCategories.includes('symbols')) {
+        let count = 0
+        for (const group of secondaryRaw.symbols) {
+          if (count >= OTHER_MATCHES_PER_CATEGORY_CAP) break
+          const firstDecl = group.declarations?.[0]?.declaration
+          const firstHit = group.hits[0]?.symbol
+          const relPath =
+            firstDecl !== undefined
+              ? (firstDecl.location.projectRelativePath ??
+                toProjectRelativePath(config, firstDecl.location.filePath))
+              : firstHit !== undefined
+                ? firstHit.projectRelativePath || toProjectRelativePath(config, firstHit.filePath)
+                : group.logicalTarget !== null
+                  ? toProjectRelativePath(config, group.logicalTarget.surface)
+                  : ''
+          const line = firstDecl?.location.line ?? firstHit?.line ?? 1
+          const kind = firstDecl?.kind ?? firstHit?.kind ?? group.logicalTarget?.space ?? 'symbol'
+          const name = group.logicalTarget?.name ?? firstHit?.name ?? ''
+          const label = formatUniversalSelector({
+            projectRelativePath: relPath,
+            kind,
+            name,
+            ...(group.logicalTarget?.qualifiedName !== undefined
+              ? { qualifiedName: group.logicalTarget.qualifiedName }
+              : {}),
+          })
+          collected.push({ type: 'symbol', path: relPath, line, label })
+          count++
+        }
+      }
+
+      if (remainingCategories.includes('files')) {
+        const shownSymbolFiles = new Set<string>()
+        for (const group of symbols) {
+          for (const decl of group.declarations) {
+            shownSymbolFiles.add(decl.declaration.location.projectRelativePath.replace(/\\/g, '/'))
+          }
+          for (const hit of group.hits) {
+            shownSymbolFiles.add(hit.symbol.projectRelativePath.replace(/\\/g, '/'))
+          }
+        }
+
+        // Prefer 1 match per distinct file, prioritizing files not already shown in primary symbols.
+        const externalFileHits: SearchOtherMatch[] = []
+        const sameFileHits: SearchOtherMatch[] = []
+        for (const item of secondaryRaw.files) {
+          const normPath = item.file.projectRelativePath.replace(/\\/g, '/')
+          const firstNonDup = item.matches.find(
+            (m) => !shownSymbolLocations.has(`${normPath}:${m.range.startLine}`),
+          )
+          if (firstNonDup === undefined) continue
+          const entry: SearchOtherMatch = {
+            type: 'file',
+            path: item.file.projectRelativePath,
+            line: firstNonDup.range.startLine,
+            label: firstNonDup.matchedText,
+          }
+          if (shownSymbolFiles.has(normPath)) {
+            sameFileHits.push(entry)
+          } else {
+            externalFileHits.push(entry)
+          }
+        }
+
+        const pickedFiles = [...externalFileHits, ...sameFileHits].slice(
+          0,
+          OTHER_MATCHES_PER_CATEGORY_CAP,
+        )
+        // If fewer than cap distinct files matched, fill remaining slots from extra non-dup matches.
+        if (pickedFiles.length < OTHER_MATCHES_PER_CATEGORY_CAP) {
+          const pickedKeys = new Set(
+            pickedFiles.map((e) => `${e.path.replace(/\\/g, '/')}:${e.line}`),
+          )
+          for (const item of secondaryRaw.files) {
+            if (pickedFiles.length >= OTHER_MATCHES_PER_CATEGORY_CAP) break
+            const normPath = item.file.projectRelativePath.replace(/\\/g, '/')
+            for (const match of item.matches) {
+              if (pickedFiles.length >= OTHER_MATCHES_PER_CATEGORY_CAP) break
+              const key = `${normPath}:${match.range.startLine}`
+              if (shownSymbolLocations.has(key) || pickedKeys.has(key)) continue
+              pickedKeys.add(key)
+              pickedFiles.push({
+                type: 'file',
+                path: item.file.projectRelativePath,
+                line: match.range.startLine,
+                label: match.matchedText,
+              })
+            }
+          }
+        }
+        collected.push(...pickedFiles)
+      }
+
+      if (remainingCategories.includes('specs')) {
+        let count = 0
+        for (const item of secondaryRaw.specs) {
+          if (count >= OTHER_MATCHES_PER_CATEGORY_CAP) break
+          collected.push({
+            type: 'spec',
+            path: item.spec.path,
+            line: item.startLine,
+            label: item.spec.specId,
+          })
+          count++
+        }
+      }
+
+      if (remainingCategories.includes('documents')) {
+        let count = 0
+        for (const item of secondaryRaw.documents) {
+          if (count >= OTHER_MATCHES_PER_CATEGORY_CAP) break
+          collected.push({
+            type: 'document',
+            path: item.document.projectRelativePath,
+            line: item.startLine,
+            label: item.document.projectRelativePath,
+          })
+          count++
+        }
+      }
+
+      if (collected.length > 0) {
+        otherMatches = collected
+      }
+    }
+
     return {
       symbols,
       files,
       specs,
       documents,
+      ...(otherMatches !== undefined ? { otherMatches } : {}),
+      meta: { limit: effectiveLimit, hasMore },
       omittedCounts: raw.omittedCounts ?? { tests: 0, ignored: 0 },
     }
   }

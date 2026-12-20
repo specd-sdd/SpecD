@@ -1426,16 +1426,86 @@ describe('runGraphImpact', () => {
       })
       expect(resolved.kind).toBe('symbol')
       if (resolved.kind === 'symbol' && resolved.status === 'resolved') {
+        expect(resolved.selector).toBe('packages/core/src/auth.ts:function:login')
         assertNoContractLeak(resolved.symbol)
         const physicalOnly = resolved.semanticAffectedTargets.find(
           (t) => t.kind === 'physical-only',
         )
         expect(physicalOnly).toBeDefined()
         if (physicalOnly?.kind === 'physical-only') {
+          expect(physicalOnly.selector).toBe('packages/cli/src/main.ts:function:start')
           expect(physicalOnly.declaration.comment).toBe('Boot the CLI process.')
           assertNoContractLeak(physicalOnly.declaration)
         }
+        for (const affected of resolved.impact.affectedSymbols) {
+          expect(affected.selector).toContain(':')
+        }
       }
+    })
+
+    it('projects universal selectors on resolved targets and directionApplied false on ambiguous symbols', async () => {
+      const analyzeResolvedSymbolImpact = vi.fn()
+      const candidateSymbols = [
+        {
+          id: 'sdk:src/host.ts:function:openSpecdHost:10:0',
+          kind: 'function',
+          name: 'openSpecdHost',
+          filePath: 'sdk:src/host.ts',
+          projectRelativePath: 'packages/sdk/src/host.ts',
+          line: 10,
+          column: 0,
+          endLine: 30,
+          endColumn: 1,
+        },
+        {
+          id: 'cli:src/host.ts:variable:openSpecdHost:20:0',
+          kind: 'variable',
+          name: 'openSpecdHost',
+          filePath: 'cli:src/host.ts',
+          projectRelativePath: 'packages/cli/src/host.ts',
+          line: 20,
+          column: 0,
+          endLine: 20,
+          endColumn: 20,
+        },
+      ]
+      const ambiguousProvider = createMockGraphProvider({
+        resolveSymbolSelector: vi.fn().mockResolvedValue({
+          status: 'ambiguous',
+          totalCandidates: 2,
+          candidates: candidateSymbols.map((s) => ({ symbolId: s.id })),
+        }),
+        getSymbolsByIds: vi.fn().mockResolvedValue(candidateSymbols),
+        analyzeResolvedSymbolImpact,
+      })
+
+      const ctx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => ambiguousProvider,
+      }
+
+      const result = await runGraphImpact(ctx, {
+        symbol: 'openSpecdHost',
+        direction: 'dependents',
+        provider: ambiguousProvider,
+      })
+
+      expect(result.kind).toBe('symbol')
+      if (result.kind === 'symbol' && result.status === 'ambiguous') {
+        expect(result.directionApplied).toBe(false)
+        expect(result.direction).toBe('dependents')
+        expect(result.candidates.map((c) => c.selector)).toEqual([
+          'packages/sdk/src/host.ts:function:openSpecdHost',
+          'packages/cli/src/host.ts:variable:openSpecdHost',
+        ])
+      }
+      expect(analyzeResolvedSymbolImpact).not.toHaveBeenCalled()
     })
   })
 })

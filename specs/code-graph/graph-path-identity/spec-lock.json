@@ -25,5 +25,41 @@
     {
       "file": "code-graph:test/application/use-cases/index-code-graph.failed-targets.spec.ts"
     }
-  ]
+  ],
+  "optimizations": {
+    "optimizedDescription": {
+      "value": "Portable `/` helpers every code-graph consumer MUST use when filesystem resolve becomes a graph key.",
+      "schema": {
+        "name": "schema-std",
+        "version": 1
+      },
+      "artifactState": {
+        "spec.md": {
+          "hash": "sha256:b24841d33656345cf2f106aeb5431ab285487818d36576793f3e8178d3801cb5",
+          "lastModified": "2026-11-03T08:41:23.040Z"
+        },
+        "verify.md": {
+          "hash": "sha256:5fcd908aa03e608615658f72202503603d15c3d1fa22429ae77295db3a1db7c9",
+          "lastModified": "2026-11-03T08:41:23.041Z"
+        }
+      }
+    },
+    "optimizedContext": {
+      "value": "# Graph Path Identity\n\n## Rules\n\n- `toPortableGraphPath(value)` SHALL replace every `\\` with `/`. MUST NOT collapse `.` or `..`.\n- Store/compare of graph file identities, relation targets, or explain `projectRelativePath` fragments from filesystem strings MUST normalize (directly or via `resolveGraphPath`) before comparison.\n- `isDriveLetterPath(value)`: true for `C:`, `C:/...`, `C:\\...`.\n- `isUncPath(value)`: true for `\\\\server\\share...` and portable `//server/share...`.\n- `isAbsoluteGraphFilesystemPath(value)`: true for UNC, drive-letter, drive-root `\\foo`, POSIX `/...`, backslash-shaped win32 absolutes.\n- Workspace identities (`core:src/a.ts`) MUST NOT be absolute filesystem paths.\n- Drive-letter paths MUST NOT parse as `workspace:path`.\n- `resolveGraphPath(fromFile, target)` SHALL resolve `target` against `fromFile` and return portable `/` path as graph file identity or absolute filesystem key.\n- `workspace:relative` `fromFile`: preserve workspace prefix.\n- Absolute bases (POSIX `/...`, drive letters, UNC): win32 rules for drive-letter, UNC, and backslash-shaped bases; posix rules otherwise; then normalize to `/`. POSIX `resolve` alone MUST NOT run on UNC (collapses `//server/...`).\n- Absolute targets (POSIX, drive-letter, UNC, `\\foo`): portable absolute; do not join `fromFile`.\n- Empty `target`: directory of `fromFile` (portable).\n- Relative workspace-prefixed resolution: posix segment joins after portable-normalizing both sides; `\\` is a separator.\n- Any filesystem `path.resolve` (or equivalent) used as graph key, relation target, or indexed-file lookup key MUST use `resolveGraphPath` or equivalent with the same portable output.\n\n## Constraints\n\n- Pure string/path computation in code-graph domain. MUST NOT perform I/O.\n- Native OS path strings MAY stay for real filesystem I/O. Values entering graph identity space MUST be portable.",
+      "schema": {
+        "name": "schema-std",
+        "version": 1
+      },
+      "artifactState": {
+        "spec.md": {
+          "hash": "sha256:b24841d33656345cf2f106aeb5431ab285487818d36576793f3e8178d3801cb5",
+          "lastModified": "2026-11-03T08:41:23.040Z"
+        },
+        "verify.md": {
+          "hash": "sha256:5fcd908aa03e608615658f72202503603d15c3d1fa22429ae77295db3a1db7c9",
+          "lastModified": "2026-11-03T08:41:23.041Z"
+        }
+      }
+    }
+  }
 }

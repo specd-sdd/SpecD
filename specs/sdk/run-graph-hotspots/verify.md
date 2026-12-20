@@ -66,3 +66,12 @@
 - **WHEN** `runGraphHotspots` returns hotspot entries
 - **THEN** each entry's `symbol` contains only the established summary fields and cleaned `comment`
 - **AND** none of the seven new contract fields are present on the returned object
+
+### Requirement: Universal selector and limit metadata projection
+
+#### Scenario: Hotspot entries expose universal selectors and truncation metadata
+
+- **GIVEN** a graph with 100 ranked symbols queried with `limit: 5`
+- **WHEN** `runGraphHotspots` returns
+- **THEN** each entry exposes `selector` in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format without extra graph store reads
+- **AND** `meta.limit` equals `5` and `meta.hasMore` is `true`

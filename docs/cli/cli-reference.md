@@ -1530,26 +1530,28 @@ List the most connected symbols in the graph ranked by coupling risk. Context re
 
 If a graph index is currently running, this command may return `GRAPH_BUSY` with the message: `The code graph is currently being indexed. Try again in a few seconds.`
 
-| Option                       | Description                                                                                                                                           |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | -------------- |
-| `--workspace <name>`         | Restrict hotspots to the named workspace.                                                                                                             |
-| `--kind <list>`              | Filter hotspots by comma-separated symbol kinds, for example `class,method`. Replaces the default kind set.                                           |
-| `--file <path>`              | Restrict hotspots to a file path.                                                                                                                     |
-| `--exclude-path <pattern>`   | Exclude symbols whose file path matches the wildcard pattern. Repeatable.                                                                             |
-| `--exclude-workspace <name>` | Exclude hotspots from the named workspace. Repeatable.                                                                                                |
-| `--limit <n>`                | Maximum number of results. When omitted, defaults to `20`.                                                                                            |
-| `--min-score <n>`            | Minimum score threshold. When omitted, defaults to `1`.                                                                                               |
-| `--include-importer-only`    | Include symbols with no direct callers whose score comes only from file importers.                                                                    |
-| `--include-tests`            | Include test category files in caller metrics and candidate rankings.                                                                                 |
-| `--include-ignored`          | Include ignored category files in caller metrics and candidate rankings.                                                                              |
-| `--all`                      | Include all categories (`source`, `test`, `ignored`).                                                                                                 |
-| `--category <categories>`    | Restrict candidates and caller metrics strictly to `source`, `test`, or `ignored` (accepts single value or comma-separated list, e.g. `source,test`). |
-| `--min-risk <level>`         | Minimum risk level to show. When omitted, defaults to `MEDIUM`.                                                                                       |
-| `--config <path>`            | Config file path. Mutually exclusive with `--path`.                                                                                                   |
-| `--path <path>`              | Repository root bootstrap path. Ignores any discovered config.                                                                                        |
-| `--format text               | json                                                                                                                                                  | toon` | Output format. |
+| Option                        | Description                                                                                                                                           |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--workspace <name>`          | Restrict hotspots to the named workspace.                                                                                                             |
+| `--kind <list>`               | Filter hotspots by comma-separated symbol kinds, for example `class,method`. Replaces the default kind set.                                           |
+| `--file <path>`               | Restrict hotspots to a file path.                                                                                                                     |
+| `--exclude-path <pattern>`    | Exclude symbols whose file path matches the wildcard pattern. Repeatable.                                                                             |
+| `--exclude-workspace <name>`  | Exclude hotspots from the named workspace. Repeatable.                                                                                                |
+| `--limit <n>`                 | Maximum number of results. When omitted, defaults to `20`.                                                                                            |
+| `--min-score <n>`             | Minimum score threshold. When omitted, defaults to `1`.                                                                                               |
+| `--include-importer-only`     | Include symbols with no direct callers whose score comes only from file importers.                                                                    |
+| `--include-tests`             | Include test category files in caller metrics and candidate rankings.                                                                                 |
+| `--include-ignored`           | Include ignored category files in caller metrics and candidate rankings.                                                                              |
+| `--all`                       | Include all categories (`source`, `test`, `ignored`).                                                                                                 |
+| `--category <categories>`     | Restrict candidates and caller metrics strictly to `source`, `test`, or `ignored` (accepts single value or comma-separated list, e.g. `source,test`). |
+| `--min-risk <level>`          | Minimum risk level to show. When omitted, defaults to `MEDIUM`.                                                                                       |
+| `--docs`                      | Include cleaned symbol comments in compact output.                                                                                                    |
+| `--detailed`                  | Return full extended SDK hotspot entries across `text`, `json`, and `toon`.                                                                           |
+| `--config <path>`             | Config file path. Mutually exclusive with `--path`.                                                                                                   |
+| `--path <path>`               | Repository root bootstrap path. Ignores any discovered config.                                                                                        |
+| `--format <text\|json\|toon>` | Output format.                                                                                                                                        |
 
-By default, `graph hotspots` shows only `class`, `method`, and `function` symbols, applies `min-score=1`, `min-risk=MEDIUM`, and `limit=20`, excludes importer-only symbols that have no direct callers, and restricts candidates and caller metrics to `source` category files. Test files and ignored files are excluded by default.
+By default, `graph hotspots` shows only `class`, `method`, and `function` symbols, applies `min-score=1`, `min-risk=MEDIUM`, and `limit=20`, excludes importer-only symbols that have no direct callers, and restricts candidates and caller metrics to `source` category files. Test files and ignored files are excluded by default. Default `json` and `toon` output uses the compact flat schema (`totalSymbols`, `entries` with `score`, `risk`, `selector`, `line`, `directCallers`, `fileImporters`, `meta: { limit, hasMore }`, and `omitted`) without multiline JSDoc comments; pass `--docs` for cleaned comments or `--detailed` for full SDK entries (`omittedCounts`, nested `symbol`, `selectionRange`).
 
 In text format, if non-source files are omitted, an omission notice is displayed at the bottom:
 
@@ -1557,7 +1559,7 @@ In text format, if non-source files are omitted, an omission notice is displayed
 ℹ Excluded from results: <count> test files, <count> ignored files. Use --include-tests, --include-ignored, or --all to view them.
 ```
 
-In JSON and TOON format, an `omittedCounts` object (`{ tests: number, ignored: number }`) is returned with counts of omitted candidates.
+In `--detailed` JSON and TOON format, an `omittedCounts` object (`{ tests: number, ignored: number }`) is returned with counts of omitted candidates (compact default uses `omitted` omitting zero counts).
 
 `--kind` accepts a single comma-separated list and validates every token against the supported symbol kinds. Invalid values fail the command before querying the graph. When you pass `--kind`, that list fully replaces the default kind set instead of merging with it.
 

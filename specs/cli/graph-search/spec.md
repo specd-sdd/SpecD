@@ -113,7 +113,30 @@ Structured output SHALL expose stable `matchTier` and `matchReasons`. Explicit k
 
 ### Requirement: Declaration text in search output
 
-`specd graph search` SHALL surface the flat `declarationText` field from `runGraphSearch` symbol summaries in `text`, `json`, and `toon` output formats (omitting or leaving it absent when `undefined`), and SHALL update its CLI output schema and `docs/cli/graph.md` documentation to reflect the explicit symbol summary shape with `declarationText` rather than raw `SymbolNode`.
+In default compact output, `specd graph search` SHALL include `declarationText` (normalized and truncated to a single line, max 120 characters) on `exactSymbols` only (omitting it when `undefined`), and SHALL omit `declarationText` on `relatedSymbols`.
+
+When `--detailed` is passed, `specd graph search` SHALL surface the full `declarationText` on all symbol summaries in `text`, `json`, and `toon` output.
+
+The CLI `--help` schema, `docs/cli/graph.md`, and `docs/guide/code-graph.md` SHALL document the compact default schema, `otherMatches`, `--detailed`, `--docs`, and universal selectors.
+
+### Requirement: Compact default output and --detailed flag
+
+`specd graph search` SHALL support `--detailed` and `--docs` options alongside existing flags.
+
+By default (when `--detailed` is not passed), `text`, `json`, and `toon` outputs SHALL render a unified compact view, where `json` and `toon` serialize the exact same flat, tabular-friendly object via `serializeOutput`:
+
+- Symbol results SHALL group Tier 1 exact matches (`exactSymbols`) and Tier 2 related/discovery matches (`relatedSymbols`), representing each compact symbol row with `workspace`, deterministic reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`), and `line` — without duplicating separate `path`, `kind`, or `name` columns or emitting opaque `logical|2|...` IDs, `selectionRange`, `publicBindings`, `matchedPublicBindings`, `matchTier`, `matchReasons`, or raw BM25 `score` floats.
+- File results SHALL emit flat match entries (`line`, `col`, `text`, plus `snippet` only when `--snippet` is passed) rather than verbose nested `range`/`matchKind`/`sourceToken` objects.
+- Empty category arrays SHALL be omitted from compact output.
+- Compact output SHALL always include `meta` with `limit` and `hasMore`, plus `omitted` (omitting zero-valued counts) and an `expandCommand` hint when truncated.
+- Passing `--docs` SHALL include cleaned symbol comments on compact output without enabling full `--detailed` internals.
+- Passing `--detailed` SHALL return the full extended SDK search payload (including internal logical IDs, `declarations`, `publicBindings`, `matchedPublicBindings`, `selectionRange`, `matchTier`, `matchReasons`, raw `score`, and `comment`) consistently across `text`, `json`, and `toon`.
+
+### Requirement: Cross-category otherMatches in filtered search
+
+When category flags (`--symbols`, `--files`, `--specs`, `--documents`) restrict search to a strict subset of categories, `specd graph search` SHALL render the SDK-provided `otherMatches` section (up to 5 deduplicated matches per non-requested category, omitting empty categories) in `text`, `json`, and `toon` output.
+
+Each `otherMatches` entry SHALL present its `type`, `path`, `line`, and concise `label` so agents immediately see matches missed by a single-category query without running a second command.
 
 ## Constraints
 

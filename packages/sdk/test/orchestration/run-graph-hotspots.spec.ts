@@ -289,5 +289,32 @@ describe('runGraphHotspots', () => {
         expect(symbol).not.toHaveProperty(field)
       }
     })
+
+    it('projects universal selector and limit/hasMore metadata', async () => {
+      const mockProvider = {
+        getHotspots: vi.fn().mockResolvedValue({
+          ...mockRawHotspotsResult,
+          totalSymbols: 100,
+        }),
+        open: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as CodeGraphProvider
+
+      const ctx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => mockProvider,
+      }
+
+      const result = await runGraphHotspots(ctx, { limit: 1, provider: mockProvider })
+
+      expect(result.entries[0]!.selector).toBe('packages/core/src/kernel.ts:function:createKernel')
+      expect(result.meta).toEqual({ limit: 1, hasMore: true })
+    })
   })
 })

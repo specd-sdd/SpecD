@@ -23,6 +23,7 @@ import { SpecdError, type SpecdConfig } from '@specd/core'
 import { type SdkHostContext } from '../composition/host-context.js'
 import { withOpenGraphProvider } from '../composition/with-open-graph-provider.js'
 import { splitWorkspaceIdentity, toProjectRelativePath } from './project-relative-path.js'
+import { formatUniversalSelector } from './graph-selector.js'
 import {
   projectGraphSymbolSummary,
   type GraphSymbolSummary,
@@ -76,12 +77,13 @@ export class GraphSelectorError extends SpecdError {
   }
 }
 
-/** Projected affected symbol with projectRelativePath. */
+/** Projected affected symbol with projectRelativePath and universal selector. */
 export interface ProjectedAffectedSymbol {
   readonly id: string
   readonly name: string
   readonly filePath: string
   readonly projectRelativePath: string
+  readonly selector: string
   readonly line: number
   readonly depth: number
 }
@@ -186,8 +188,11 @@ export interface SymbolAmbiguousImpactResult {
   readonly kind: 'symbol'
   readonly status: 'ambiguous'
   readonly symbol: string
+  readonly directionApplied: false
+  readonly direction: GraphImpactDirection
   readonly totalCandidates: number
   readonly candidates: readonly {
+    readonly selector: string
     readonly symbol: GraphSymbolSummary
     readonly projectRelativePath: string
   }[]
@@ -243,6 +248,7 @@ export type ProjectedResolvedSymbolTarget =
 /** Logical affected target projected with project-relative locations. */
 export interface ProjectedLogicalAffectedTarget {
   readonly kind: 'logical-target'
+  readonly selector: string
   readonly logicalSymbol: LogicalSymbol
   readonly declarations: readonly ProjectedImpactDeclarationOccurrence[]
   readonly depth: number
@@ -252,6 +258,7 @@ export interface ProjectedLogicalAffectedTarget {
 /** Physical-only affected target projected with project-relative paths. */
 export interface ProjectedPhysicalOnlyAffectedTarget {
   readonly kind: 'physical-only'
+  readonly selector: string
   readonly declaration: GraphSymbolSummary
   readonly projectRelativePath: string
   readonly depth: number
@@ -267,6 +274,8 @@ export type ProjectedSemanticAffectedTarget =
 export interface ResolvedSymbolImpactResult {
   readonly kind: 'symbol'
   readonly status: 'resolved'
+  /** Universal reusable selector for the resolved symbol target. */
+  readonly selector: string
   /** Target kind from resolution. */
   readonly targetKind: 'logical-target' | 'declaration' | 'public-binding'
   /** Discriminated resolution target. */
@@ -398,6 +407,31 @@ export type RunGraphImpactResult =
  */
 function isWorkspaceQualifiedSurface(surface: string): boolean {
   return surface.includes(':') && !/^[A-Za-z]:[\\/]/.test(surface)
+}
+
+/**
+ * Derives a deterministic universal selector for an affected symbol without extra graph reads.
+ * Extracts `kind` from the canonical symbol ID (`<file>:<kind>:<name>:<line>:<col>`) when available.
+ * @param projectRelativePath - Repository-relative file path.
+ * @param sym - Affected symbol entry.
+ * @param sym.id - Optional canonical symbol ID.
+ * @param sym.name - Symbol name.
+ * @returns Universal selector string.
+ */
+function buildAffectedSymbolSelector(
+  projectRelativePath: string,
+  sym: { readonly id?: string; readonly name: string },
+): string {
+  const idParts = typeof sym.id === 'string' ? sym.id.split(':') : []
+  const inferredKind =
+    idParts.length >= 4 && idParts[idParts.length - 4] !== undefined
+      ? idParts[idParts.length - 4]!
+      : 'symbol'
+  return formatUniversalSelector({
+    projectRelativePath,
+    kind: inferredKind,
+    name: sym.name,
+  })
 }
 
 /**
@@ -625,11 +659,15 @@ export async function runGraphImpact(
 
         const affectedFiles = result.affectedFiles.map((p) => toProjectRelativePath(config, p))
         const affectedSymbols = result.affectedSymbols
-          ? result.affectedSymbols.map((s) => ({
-              ...s,
-              filePath: toProjectRelativePath(config, s.filePath),
-              projectRelativePath: toProjectRelativePath(config, s.filePath),
-            }))
+          ? result.affectedSymbols.map((s) => {
+              const relPath = toProjectRelativePath(config, s.filePath)
+              return {
+                ...s,
+                filePath: relPath,
+                projectRelativePath: relPath,
+                selector: buildAffectedSymbolSelector(relPath, s),
+              }
+            })
           : []
 
         return {
@@ -728,19 +766,33 @@ export async function runGraphImpact(
             const sym = foundById.get(candidate.symbolId)
             return sym === undefined
               ? null
-              : {
-                  symbol: projectGraphSymbolSummary(sym, sym.projectRelativePath),
-                  projectRelativePath: sym.projectRelativePath,
-                }
+              : (() => {
+                  const candidateRelPath =
+                    sym.projectRelativePath || toProjectRelativePath(config, sym.filePath)
+                  return {
+                    selector: formatUniversalSelector({
+                      projectRelativePath: candidateRelPath,
+                      kind: sym.kind,
+                      name: sym.name,
+                    }),
+                    symbol: projectGraphSymbolSummary(sym, candidateRelPath),
+                    projectRelativePath: candidateRelPath,
+                  }
+                })()
           })
           .filter(
-            (c): c is { symbol: GraphSymbolSummary; projectRelativePath: string } => c !== null,
+            (
+              c,
+            ): c is { selector: string; symbol: GraphSymbolSummary; projectRelativePath: string } =>
+              c !== null,
           )
 
         return {
           kind: 'symbol',
           status: 'ambiguous',
           symbol: input.symbol,
+          directionApplied: false,
+          direction: input.direction ?? 'dependents',
           totalCandidates: resolved.totalCandidates,
           candidates,
         }
@@ -813,13 +865,26 @@ export async function runGraphImpact(
       const projectedSemanticAffectedTargets: ProjectedSemanticAffectedTarget[] =
         result.semanticAffectedTargets.map((target) => {
           if (target.kind === 'logical-target') {
+            const declarations = target.declarations.map((declaration) =>
+              projectDeclaration(config, declaration),
+            )
+            const targetRelPath =
+              declarations[0]?.projectRelativePath ??
+              toProjectRelativePath(config, target.logicalSymbol.surface)
+            const targetKind = declarations[0]?.kind ?? target.logicalSymbol.space
             return {
               kind: 'logical-target',
+              selector: formatUniversalSelector({
+                projectRelativePath: targetRelPath,
+                kind: targetKind,
+                name: target.logicalSymbol.name,
+                ...(target.logicalSymbol.qualifiedName !== undefined
+                  ? { qualifiedName: target.logicalSymbol.qualifiedName }
+                  : {}),
+              }),
               logicalSymbol: target.logicalSymbol,
               depth: target.depth,
-              declarations: target.declarations.map((declaration) =>
-                projectDeclaration(config, declaration),
-              ),
+              declarations,
               evidence: target.evidence.map((evidence) =>
                 projectPhysicalEvidence(config, evidence),
               ),
@@ -828,6 +893,11 @@ export async function runGraphImpact(
             const projectedRelPath = toProjectRelativePath(config, target.declaration.filePath)
             return {
               kind: 'physical-only',
+              selector: formatUniversalSelector({
+                projectRelativePath: projectedRelPath,
+                kind: target.declaration.kind,
+                name: target.declaration.name,
+              }),
               declaration: projectGraphSymbolSummary(target.declaration, projectedRelPath),
               projectRelativePath: projectedRelPath,
               depth: target.depth,
@@ -840,6 +910,19 @@ export async function runGraphImpact(
 
       const projectRelativePath =
         projectedDeclarations[0]?.projectRelativePath ?? sym.projectRelativePath
+      const targetLogical =
+        result.resolvedTarget.kind === 'logical-target' ||
+        result.resolvedTarget.kind === 'public-binding'
+          ? result.resolvedTarget.logicalSymbol
+          : result.resolvedTarget.logicalSymbol
+      const targetSelector = formatUniversalSelector({
+        projectRelativePath,
+        kind: sym.kind,
+        name: sym.name,
+        ...(targetLogical?.qualifiedName !== undefined
+          ? { qualifiedName: targetLogical.qualifiedName }
+          : {}),
+      })
 
       const displayResult = {
         target:
@@ -851,11 +934,15 @@ export async function runGraphImpact(
         indirectDependents: result.indirectDependents,
         transitiveDependents: result.transitiveDependents,
         affectedFiles: result.affectedFiles.map((p) => toProjectRelativePath(config, p)),
-        affectedSymbols: result.affectedSymbols.map((s) => ({
-          ...s,
-          filePath: toProjectRelativePath(config, s.filePath),
-          projectRelativePath: toProjectRelativePath(config, s.filePath),
-        })),
+        affectedSymbols: result.affectedSymbols.map((s) => {
+          const relPath = toProjectRelativePath(config, s.filePath)
+          return {
+            ...s,
+            filePath: relPath,
+            projectRelativePath: relPath,
+            selector: buildAffectedSymbolSelector(relPath, s),
+          }
+        }),
         affectedSpecs: result.affectedSpecs,
         affectedProcesses: result.affectedProcesses,
         coveringSpecs: projectCoveringSpecs(config, result.coveringSpecs),
@@ -865,6 +952,7 @@ export async function runGraphImpact(
       return {
         kind: 'symbol',
         status: 'resolved',
+        selector: targetSelector,
         targetKind: result.resolvedTarget.kind,
         resolvedTarget: projectedResolvedTarget,
         ...(result.resolvedTarget.kind === 'logical-target'
@@ -906,11 +994,15 @@ export async function runGraphImpact(
       const displayResult = {
         ...result,
         affectedFiles: result.affectedFiles.map((p) => toProjectRelativePath(config, p)),
-        affectedSymbols: result.affectedSymbols.map((s) => ({
-          ...s,
-          filePath: toProjectRelativePath(config, s.filePath),
-          projectRelativePath: toProjectRelativePath(config, s.filePath),
-        })),
+        affectedSymbols: result.affectedSymbols.map((s) => {
+          const relPath = toProjectRelativePath(config, s.filePath)
+          return {
+            ...s,
+            filePath: relPath,
+            projectRelativePath: relPath,
+            selector: buildAffectedSymbolSelector(relPath, s),
+          }
+        }),
       }
 
       return {
@@ -1036,11 +1128,15 @@ export async function runGraphImpact(
         transitiveDependents: impact.transitiveDependents,
         riskLevel: impact.riskLevel,
         affectedFiles: impact.affectedFiles.map((p) => toProjectRelativePath(config, p)),
-        affectedSymbols: (impact.affectedSymbols ?? []).map((s) => ({
-          ...s,
-          filePath: toProjectRelativePath(config, s.filePath),
-          projectRelativePath: toProjectRelativePath(config, s.filePath),
-        })),
+        affectedSymbols: (impact.affectedSymbols ?? []).map((s) => {
+          const relPath = toProjectRelativePath(config, s.filePath)
+          return {
+            ...s,
+            filePath: relPath,
+            projectRelativePath: relPath,
+            selector: buildAffectedSymbolSelector(relPath, s),
+          }
+        }),
         ...(impact.affectedSpecs !== undefined ? { affectedSpecs: impact.affectedSpecs } : {}),
         ...(impact.affectedProcesses !== undefined
           ? { affectedProcesses: impact.affectedProcesses }

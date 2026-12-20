@@ -449,4 +449,193 @@ describe('runGraphSearch', () => {
       }
     })
   })
+
+  describe('universal selector, otherMatches, and meta', () => {
+    it('projects universal selectors and meta on search results', async () => {
+      const mockProvider = {
+        search: vi.fn().mockResolvedValue(mockRawSearchResult),
+        open: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as CodeGraphProvider
+
+      const ctx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => mockProvider,
+      }
+
+      const result = await runGraphSearch(ctx, { query: 'Auth', limit: 1, provider: mockProvider })
+
+      expect(result.symbols[0]!.selector).toBe('packages/core/src/auth.ts:class:Auth')
+      expect(result.symbols[0]!.hits[0]!.symbol.selector).toBe(
+        'packages/core/src/auth.ts:class:Auth',
+      )
+      expect(result.meta).toEqual({ limit: 1, hasMore: true })
+      expect(result.otherMatches).toBeUndefined()
+    })
+
+    it('populates deduplicated cross-category otherMatches (up to 5 per non-requested category) when filtered', async () => {
+      const primaryRaw = {
+        ...mockRawSearchResult,
+        files: [],
+        specs: [],
+        documents: [],
+      }
+      const secondaryRaw = {
+        symbols: [],
+        files: [
+          {
+            file: {
+              workspace: 'core',
+              path: 'core:src/auth.ts',
+              projectRelativePath: 'packages/core/src/auth.ts',
+            },
+            score: 100,
+            totalMatches: 7,
+            omittedMatches: 0,
+            matches: [
+              // Duplicate on exact declaration line 10 of primary symbol Auth -> must be omitted
+              {
+                range: { startLine: 10, startColumn: 0, endLine: 10, endColumn: 4 },
+                matchedText: 'Auth',
+                matchKind: 'full-query',
+                sourceToken: 'auth',
+              },
+              ...Array.from({ length: 6 }, (_, idx) => ({
+                range: { startLine: 20 + idx, startColumn: 2, endLine: 20 + idx, endColumn: 6 },
+                matchedText: `AuthUsage${idx}`,
+                matchKind: 'full-query',
+                sourceToken: 'auth',
+              })),
+            ],
+          },
+        ],
+        specs: mockRawSearchResult.specs,
+        documents: [],
+        omittedCounts: { tests: 0, ignored: 0 },
+      }
+
+      const searchFn = vi.fn().mockResolvedValueOnce(primaryRaw).mockResolvedValueOnce(secondaryRaw)
+      const mockProvider = {
+        search: searchFn,
+        open: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as CodeGraphProvider
+
+      const ctx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => mockProvider,
+      }
+
+      const result = await runGraphSearch(ctx, {
+        query: 'Auth',
+        categories: ['symbols'],
+        limit: 10,
+        provider: mockProvider,
+      })
+
+      expect(searchFn).toHaveBeenCalledTimes(2)
+      expect(searchFn).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          categories: ['files', 'specs', 'documents'],
+          limit: 5,
+          includeSnippet: false,
+        }),
+      )
+
+      const fileMatches = (result.otherMatches ?? []).filter((m) => m.type === 'file')
+      const specMatches = (result.otherMatches ?? []).filter((m) => m.type === 'spec')
+      const docMatches = (result.otherMatches ?? []).filter((m) => m.type === 'document')
+
+      expect(fileMatches).toHaveLength(5)
+      expect(fileMatches.some((m) => m.line === 10)).toBe(false)
+      expect(specMatches).toHaveLength(1)
+      expect(docMatches).toHaveLength(0)
+    })
+
+    it('projects member symbol qualifiedName selectors and omits otherMatches when all 4 categories requested', async () => {
+      const rawMember = {
+        ...mockRawSearchResult,
+        symbols: [
+          {
+            ...mockRawSearchResult.symbols[0]!,
+            logicalTarget: {
+              ...mockRawSearchResult.symbols[0]!.logicalTarget,
+              name: 'read',
+              qualifiedName: 'Reader.read',
+              surface: 'core:src/service.ts',
+            },
+            declarations: [
+              {
+                logicalSymbolId: 'logical:Reader.read',
+                declaration: {
+                  logicalId: 'logical:Reader.read',
+                  symbolId: 'core:src/service.ts:method:read:12:2',
+                  kind: 'method',
+                  location: {
+                    filePath: 'core:src/service.ts',
+                    projectRelativePath: 'packages/core/src/service.ts',
+                    line: 12,
+                    column: 2,
+                  },
+                },
+              },
+            ],
+            hits: [
+              {
+                ...mockRawSearchResult.symbols[0]!.hits[0]!,
+                symbol: {
+                  ...mockRawSearchResult.symbols[0]!.hits[0]!.symbol,
+                  name: 'read',
+                  kind: 'method',
+                  filePath: 'core:src/service.ts',
+                  projectRelativePath: 'packages/core/src/service.ts',
+                  line: 12,
+                },
+              },
+            ],
+          },
+        ],
+      }
+      const mockProvider = {
+        search: vi.fn().mockResolvedValue(rawMember),
+        open: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as CodeGraphProvider
+      const ctx: SdkHostContext = {
+        kernel: {
+          project: {
+            getConfig: {
+              execute: vi.fn().mockReturnValue(mockConfig),
+            },
+          },
+        } as any,
+        createGraphProvider: () => mockProvider,
+      }
+
+      const result = await runGraphSearch(ctx, {
+        query: 'Reader.read',
+        categories: ['symbols', 'files', 'specs', 'documents'],
+        provider: mockProvider,
+      })
+
+      expect(result.symbols[0]!.selector).toBe('packages/core/src/service.ts:method:Reader.read')
+      expect(result.symbols[0]!.hits[0]!.symbol.selector).toBe(
+        'packages/core/src/service.ts:method:Reader.read',
+      )
+      expect(result.otherMatches).toBeUndefined()
+    })
+  })
 })

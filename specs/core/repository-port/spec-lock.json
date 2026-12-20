@@ -16,7 +16,7 @@
   ],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Abstract Repository base: workspace/ownership/isExternal/configPath accessors + shared list pagination types.",
+      "value": "Abstract Repository base with immutable workspace, ownership, locality, configPath, shared pagination, cache invalidation.",
       "schema": {
         "name": "schema-std",
         "version": 1
@@ -27,13 +27,13 @@
           "lastModified": "2026-07-22T19:10:28.108Z"
         },
         "verify.md": {
-          "hash": "sha256:3e4d91bd1ea9f300b64582c79dca3638e0e2fa791778e4fd2a0826ab5aa8fd87",
-          "lastModified": "2026-07-22T19:10:28.108Z"
+          "hash": "sha256:23515883227c4a69c11138937695d9034b74c789fec1cbd58f0537e54f398223",
+          "lastModified": "2026-12-18T10:55:20.707Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# Repository\n\n## Rules\n- `RepositoryConfig`: `workspace`, `ownership: owned|shared|readOnly`, `isExternal`, `configPath` (abs config dir).\n- Abstract class (not interface); ctor sets four invariants; accessors: `workspace()`, `ownership()`, `isExternal()`, `configPath()` — immutable, private fields.\n- Subclasses declare storage ops; base has none. Export `ReadOnlyWorkspaceError extends DomainError` (message-only ctor).\n- Shared types: `ListCursor { key, id? }`, `ListOptions { limit?, page?, after? }`, `ListMeta`, `ListResult<T>`.\n- Omit `limit` → full set; `meta.limit`=`meta.count`=`meta.total`. `page` 1-based XOR `after`; `page` without `limit` invalid. `after` exclusive keyset; with/without limit as specified.\n- `meta.after` = cursor of last returned item when more remain; omit at end. Never echo request cursor.\n- Cursor keys: Active/Drafts/Discarded/Archive ISO timestamps + change `name`; Specs capability path, no id.\n- `invalidateCache()`: default no-op; subclasses MAY invalidate adapter caches.\n\n## Constraints\n- No storage ops on base. Accessors are methods not props. `RepositoryConfig` plain interface. List types exported from module.",
+      "value": "# Repository\n\n## Rules\n- `RepositoryConfig` readonly fields: `workspace: string`, `ownership: 'owned' | 'shared' | 'readOnly'`, `isExternal: boolean`, `configPath: string` (absolute config directory; derives repository runtime paths).\n- Ownership: owned unrestricted; shared writes recorded in change manifest `touchedSharedSpecs`; readOnly reads only. External data outside current git repo may be inaccessible to root-restricted agents.\n- `Repository` abstract class; ctor from `RepositoryConfig`; private immutable backing fields. Method accessors `workspace()`, `ownership()`, `isExternal()`, `configPath()`. Subclasses (`ChangeRepository`, `SpecRepository`, `ArchiveRepository`) declare abstract storage operations.\n- Export `ReadOnlyWorkspaceError extends DomainError`; ctor `message: string` supplied by caller with context; marker for violated ownership invariant.\n- Shared pagination: `ListCursor { key: string, id?: string }`; `ListOptions { limit?: number, page?: number, after?: ListCursor }`; `ListMeta { total: number, count: number, limit: number, page?: number, after?: ListCursor }`; `ListResult<T> { items: T[], meta: ListMeta }`.\n- Omit limit: full filtered canonical set, meta.limit=meta.count=meta.total if unpaginated. Explicit limit caps selected window. Page 1-based, requires limit, mutually exclusive with after. After exclusive keyset; with limit next ≤limit strictly after cursor; without limit all remaining.\n- Canonical sort order owned by index helper; use cases/CLI MUST NOT re-sort. meta.after = cursor of last actual returned item when more remain; omit at end; never echo input cursor. Cursor keys (ISO-8601): Active createdAt, Drafts draftedAt, Discarded discardedAt, Archive archivedAt; id change name. Specs key capability path, omit id.\n- `async invalidateCache(): Promise<void>`: default no-op; subclasses may reset any adapter cache. Call after storage changes outside normal repository writes without knowing adapter internals.\n\n## Constraints\n- Base defines no storage operations. Accessors methods, not property signatures. Fields private. `RepositoryConfig` plain interface.\n- Export error and all shared listing types from repository-port module.",
       "schema": {
         "name": "schema-std",
         "version": 1
@@ -44,8 +44,8 @@
           "lastModified": "2026-07-22T19:10:28.108Z"
         },
         "verify.md": {
-          "hash": "sha256:3e4d91bd1ea9f300b64582c79dca3638e0e2fa791778e4fd2a0826ab5aa8fd87",
-          "lastModified": "2026-07-22T19:10:28.108Z"
+          "hash": "sha256:23515883227c4a69c11138937695d9034b74c789fec1cbd58f0537e54f398223",
+          "lastModified": "2026-12-18T10:55:20.707Z"
         }
       }
     }

@@ -117,36 +117,25 @@
 
 ### Requirement: Output format
 
-#### Scenario: Text output shows ranked hotspot table
+#### Scenario: Compact default JSON and TOON share identical flat rows without JSDoc comments
 
-- **GIVEN** hotspot results exist
-- **WHEN** `specd graph hotspots` is run in text mode
-- **THEN** stdout shows the total returned entry count and total symbol count
-- **AND** each row includes score, risk level, cross-workspace caller count, kind, symbol name, and workspace-qualified file location
+- **GIVEN** a graph with 100 ranked symbols whose entries have multiline JSDoc comments
+- **WHEN** `specd graph hotspots --limit 5 --format json` and `--format toon` are run without `--detailed` or `--docs`
+- **THEN** both outputs serialize the exact same object with `totalSymbols`, `entries` rows containing `score`, `risk`, `selector`, `line`, `directCallers`, and `fileImporters`, `meta: { limit: 5, hasMore: true }`, and `omitted`
+- **AND** multiline `comment`, `selectionRange`, and `displayPath` are omitted
 
-#### Scenario: Empty result set in text mode
+#### Scenario: Text output shows compact ranked table and empty-state message
 
-- **GIVEN** no hotspots match the active filters
-- **WHEN** `specd graph hotspots` is run in text mode
-- **THEN** stdout shows `No hotspots found.`
+- **WHEN** `specd graph hotspots --limit 5 --format text` is run
+- **THEN** the output renders a compact ranked table with `score`, `risk`, `selector`, `line`, and total/omitted hints
+- **AND** when no entries match, the output is `No hotspots found.`
 
-#### Scenario: JSON output includes derived workspace field
+#### Scenario: Docs and detailed flags expand hotspot metadata
 
-- **WHEN** `specd graph hotspots --format json` is run
-- **THEN** stdout is a JSON object containing `totalSymbols` and `entries`
-- **AND** each entry includes `symbol`, `score`, `directCallers`, `crossWorkspaceCallers`, `fileImporters`, `riskLevel`, `workspace`, and `projectRelativePath`
-- **AND** entry does not include `displayPath`
-
-#### Scenario: Text output shows omission notice when items excluded
-
-- **GIVEN** a hotspot run where 12 test files were excluded
-- **WHEN** `specd graph hotspots` is run in text mode
-- **THEN** stdout includes `Excluded from results: 12 test files`
-
-#### Scenario: JSON output includes omittedCounts
-
-- **WHEN** `specd graph hotspots --format json` is run
-- **THEN** stdout JSON contains `omittedCounts` with test and ignored counts
+- **WHEN** `specd graph hotspots --limit 5 --docs --format toon` is run
+- **THEN** cleaned comments are included on compact entries
+- **WHEN** `specd graph hotspots --limit 5 --detailed --format json` is run
+- **THEN** full SDK hotspot entries including nested `symbol` metadata and `selectionRange` are returned without `displayPath`
 
 ### Requirement: Backpressure-safe hotspot presentation
 
@@ -183,21 +172,12 @@
 
 ### Requirement: CLI reference documentation
 
-#### Scenario: Command help documents default and explicit kind semantics
+#### Scenario: Command help documents compact output, --detailed, --docs, and kind semantics
 
 - **WHEN** `specd graph hotspots --help` is inspected
-- **THEN** the help text documents `--kind` as a comma-separated list
-- **AND** it documents the default kind set used when `--kind` is omitted
-- **AND** it explains that an explicit `--kind` value fully replaces the default set
-- **AND** it documents `--include-importer-only` as the explicit widening switch
+- **THEN** the help text documents `--detailed`, `--docs`, the compact default schema (`selector`, `line`, `meta`, `omitted`), default and explicit `--kind` semantics, and `--include-importer-only`
 
-#### Scenario: CLI reference documents graph hotspots bootstrap and kind semantics
+#### Scenario: CLI reference documents graph hotspots compact output and bootstrap semantics
 
-- **WHEN** `docs/cli/cli-reference.md` is inspected
-- **THEN** the `graph hotspots` documentation includes the command signature
-- **AND** it documents `--kind` as a comma-separated list
-- **AND** it documents the default kind set used when `--kind` is omitted
-- **AND** it explains that an explicit `--kind` value fully replaces the default set
-- **AND** it documents `--include-importer-only` as the explicit widening switch
-- **AND** it documents `--config` and `--path`
-- **AND** it states that `--path` and no-config fallback are bootstrap-only modes rather than the normal configured mode
+- **WHEN** `docs/cli/cli-reference.md`, `docs/cli/graph.md`, and `docs/guide/code-graph.md` are inspected
+- **THEN** they document the command signature including `--detailed` and `--docs`, the compact default schema vs `--detailed`, default and explicit `--kind` semantics, and `--config`/`--path` bootstrap behavior
