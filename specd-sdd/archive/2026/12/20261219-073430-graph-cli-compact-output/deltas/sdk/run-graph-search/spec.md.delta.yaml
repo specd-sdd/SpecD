@@ -1,0 +1,49 @@
+- op: added
+  description: 'Add universal selector projection to runGraphSearch symbol results'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Explicit symbol summary with declarationText'
+  content: |
+    ### Requirement: Universal selector projection
+
+    `runGraphSearch` SHALL project a deterministic, reusable `selector` string in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format onto every returned symbol group and symbol hit, where `<qualifiedIdentifier>` is `<Owner>.<member>` for member symbols and `<name>` for root symbols.
+
+    Selector projection SHALL be pure and derived from projected symbol metadata and configuration without extra graph store queries.
+
+- op: added
+  description: 'Add cross-category otherMatches (up to 5 per non-requested category) with deduplication'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Universal selector projection'
+  content: |
+    ### Requirement: Cross-category secondary matches
+
+    When `input.categories` restricts search to a strict subset of the four categories (`symbols`, `files`, `specs`, `documents`), `runGraphSearch` SHALL also query the non-requested categories with a per-category cap of 5 and return non-empty secondary results under `otherMatches`.
+
+    Each `otherMatches` entry SHALL carry its category (`type`: `symbol` | `file` | `spec` | `document`), `projectRelativePath` (or `path`), primary `line`, and a concise `label` (such as symbol selector/name, matched text, or `specId`).
+
+    `runGraphSearch` SHALL deduplicate `otherMatches` against primary results so that file matches falling on the exact `projectRelativePath` and declaration line of an already-returned primary symbol are omitted. Categories with zero remaining secondary matches SHALL be omitted.
+
+    When all four categories are requested (or `input.categories` is omitted), `otherMatches` SHALL NOT be populated.
+
+- op: added
+  description: 'Expose limit and truncation metadata on RunGraphSearchResult'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Cross-category secondary matches'
+  content: |
+    ### Requirement: Limit and truncation metadata
+
+    `RunGraphSearchResult` SHALL expose `meta` containing the effective `limit` applied per category and a `hasMore` boolean indicating whether at least one requested category hit the configured limit and may have additional matching results.

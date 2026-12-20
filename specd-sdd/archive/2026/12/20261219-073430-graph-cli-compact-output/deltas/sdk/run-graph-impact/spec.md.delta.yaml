@@ -1,0 +1,21 @@
+- op: added
+  description: 'Project universal reusable selectors and ambiguity directionApplied flag in runGraphImpact'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Explicit stable symbol summary'
+  content: |
+    ### Requirement: Universal selector projection and ambiguity metadata
+
+    `runGraphImpact` SHALL project a deterministic, reusable `selector` string in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format onto:
+
+    1. Resolved symbol targets (`selector` derived from the target's `projectRelativePath`, `kind`, and qualified symbol name).
+    2. Affected symbols in impact results.
+    3. Every candidate in `SymbolAmbiguousImpactResult.candidates` (`candidates[].selector`).
+
+    For `SymbolAmbiguousImpactResult`, `runGraphImpact` SHALL also expose `directionApplied: false` and preserve the requested `direction` so hosts can unambiguously report that traversal was not performed and render exact retry commands for each candidate.
+
+    Selector projection SHALL be pure and SHALL NOT perform extra graph store queries.

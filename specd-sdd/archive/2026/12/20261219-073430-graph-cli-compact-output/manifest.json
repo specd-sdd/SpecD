@@ -1,0 +1,864 @@
+{
+  "name": "graph-cli-compact-output",
+  "createdAt": "2026-12-19T07:34:30.299Z",
+  "updatedAt": "2026-12-20T10:52:24.593Z",
+  "description": "Compact, rg-style default output across text/json/toon for graph search, impact, and hotspots, with --detailed for full payloads, cross-category otherMatches (max 5), limit/truncation metadata, and unified ambiguity selectors",
+  "schema": {
+    "name": "schema-std",
+    "version": 1
+  },
+  "specIds": [
+    "cli:graph-search",
+    "cli:graph-impact",
+    "cli:graph-hotspots",
+    "sdk:run-graph-search",
+    "sdk:run-graph-impact",
+    "sdk:run-graph-hotspots"
+  ],
+  "specDependsOn": {
+    "cli:graph-search": [
+      "cli:entrypoint",
+      "core:config",
+      "code-graph:composition",
+      "code-graph:document-model",
+      "code-graph:graph-store",
+      "cli:graph-cli-context",
+      "code-graph:resolve-symbol-reference",
+      "sdk:run-graph-search"
+    ],
+    "cli:graph-impact": [
+      "cli:entrypoint",
+      "cli:graph-cli-context",
+      "core:config",
+      "code-graph:traversal",
+      "code-graph:workspace-integration",
+      "code-graph:resolve-symbol-reference",
+      "sdk:run-graph-impact"
+    ],
+    "cli:graph-hotspots": [
+      "cli:entrypoint",
+      "cli:graph-cli-context",
+      "core:config",
+      "code-graph:composition",
+      "sdk:run-graph-hotspots"
+    ],
+    "sdk:run-graph-search": [
+      "sdk:host-context",
+      "sdk:with-open-graph-provider",
+      "core:config",
+      "code-graph:composition",
+      "code-graph:document-model"
+    ],
+    "sdk:run-graph-impact": [
+      "sdk:host-context",
+      "sdk:with-open-graph-provider",
+      "core:config",
+      "code-graph:traversal",
+      "code-graph:workspace-integration"
+    ],
+    "sdk:run-graph-hotspots": [
+      "sdk:host-context",
+      "sdk:with-open-graph-provider",
+      "core:config",
+      "code-graph:composition",
+      "code-graph:hotspots"
+    ]
+  },
+  "invalidationPolicy": "downstream",
+  "implementationTrackingStartedAt": "2026-12-19T09:00:48.023Z",
+  "trackedImplementationFiles": [
+    {
+      "file": "EXPLORATION_CODE_GRAPH_FLOWS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_GRAPH_CLI_OUTPUT_OPTIMIZATION.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_KERNEL_PLUGINS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_SpecD — Análisis de identidad LogicalSymbol dependencias y casos de uso.md",
+      "state": "ignored"
+    },
+    {
+      "file": "EXPLORATION_VERIFY_FOLLOWUPS.md",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/graph-file-doc.js",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/index.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/vcs-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/spec-metadata-diff-poc/working-copy-spec-repository.ts",
+      "state": "ignored"
+    },
+    {
+      "file": "dev/scripts/symbol-inspect-poc.mjs",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/schema-std/test/.gitkeep",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/composition/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/code-graph/graph-path-identity/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/change/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/repository-port/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "specs/core/spec-lock/spec-lock.json",
+      "state": "ignored"
+    },
+    {
+      "file": "test-min.md",
+      "state": "ignored"
+    },
+    {
+      "file": "test.md",
+      "state": "ignored"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/graph-selector.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/run-graph-search.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/run-graph-impact.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/run-graph-hotspots.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/src/commands/graph/compact-views.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/src/commands/graph/search.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/src/commands/graph/impact.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/src/commands/graph/hotspots.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "docs/cli/cli-reference.md",
+      "state": "resolved"
+    },
+    {
+      "file": "docs/cli/graph.md",
+      "state": "resolved"
+    },
+    {
+      "file": "docs/guide/code-graph.md",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/test/commands/graph-hotspots.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/test/commands/graph-impact.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/cli/test/commands/graph-search.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/index.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/src/orchestration/index.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/graph-selector.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/run-graph-hotspots.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/run-graph-impact.spec.ts",
+      "state": "resolved"
+    },
+    {
+      "file": "packages/sdk/test/orchestration/run-graph-search.spec.ts",
+      "state": "resolved"
+    }
+  ],
+  "implementationLinks": [
+    {
+      "specId": "sdk:run-graph-search",
+      "file": "packages/sdk/src/orchestration/graph-selector.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["formatUniversalSelector", "normalizeDeclarationText"]
+    },
+    {
+      "specId": "sdk:run-graph-search",
+      "file": "packages/sdk/src/orchestration/run-graph-search.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["runGraphSearch"]
+    },
+    {
+      "specId": "sdk:run-graph-impact",
+      "file": "packages/sdk/src/orchestration/run-graph-impact.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["runGraphImpact"]
+    },
+    {
+      "specId": "sdk:run-graph-hotspots",
+      "file": "packages/sdk/src/orchestration/run-graph-hotspots.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["runGraphHotspots"]
+    },
+    {
+      "specId": "cli:graph-search",
+      "file": "packages/cli/src/commands/graph/compact-views.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["projectCompactSearch", "formatCompactSearchText"]
+    },
+    {
+      "specId": "cli:graph-search",
+      "file": "packages/cli/src/commands/graph/search.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["registerGraphSearch"]
+    },
+    {
+      "specId": "cli:graph-impact",
+      "file": "packages/cli/src/commands/graph/compact-views.ts",
+      "fileLinkExplicit": false,
+      "symbols": [
+        "projectCompactResolvedImpact",
+        "formatCompactResolvedImpactText",
+        "projectCompactAmbiguousImpact",
+        "formatCompactAmbiguousImpactText"
+      ]
+    },
+    {
+      "specId": "cli:graph-impact",
+      "file": "packages/cli/src/commands/graph/impact.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["registerGraphImpact", "handleSymbolImpact"]
+    },
+    {
+      "specId": "cli:graph-hotspots",
+      "file": "packages/cli/src/commands/graph/compact-views.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["projectCompactHotspots", "formatCompactHotspotsText"]
+    },
+    {
+      "specId": "cli:graph-hotspots",
+      "file": "packages/cli/src/commands/graph/hotspots.ts",
+      "fileLinkExplicit": false,
+      "symbols": ["registerGraphHotspots"]
+    },
+    {
+      "specId": "sdk:run-graph-search",
+      "file": "packages/sdk/src/index.ts",
+      "fileLinkExplicit": true
+    },
+    {
+      "specId": "sdk:run-graph-search",
+      "file": "packages/sdk/src/orchestration/index.ts",
+      "fileLinkExplicit": true
+    }
+  ],
+  "artifacts": [
+    {
+      "type": "proposal",
+      "optional": false,
+      "requires": [],
+      "state": "complete",
+      "files": [
+        {
+          "key": "proposal",
+          "filename": "proposal.md",
+          "state": "complete",
+          "validatedHash": "sha256:7895aaabbfeff4dd8e6eb3c42f6b0b3f5e85ef8a8062282e8cdd5f46c66b505f"
+        }
+      ]
+    },
+    {
+      "type": "specs",
+      "optional": false,
+      "requires": ["proposal"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "cli:graph-search",
+          "filename": "deltas/cli/graph-search/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:059c57e4e7444791e2dd6980b72fd568a7ed6c23d42b2e4ad443862b211466fb"
+        },
+        {
+          "key": "cli:graph-impact",
+          "filename": "deltas/cli/graph-impact/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:382d490b72d9a10108b7156c2dfb86f0b68e1ae233f5dc22fbbccdd615537198"
+        },
+        {
+          "key": "cli:graph-hotspots",
+          "filename": "deltas/cli/graph-hotspots/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:ca651bd65f17a67a721eea3bc64ff7cce232b15788efe745d929a35e681e2b58"
+        },
+        {
+          "key": "sdk:run-graph-search",
+          "filename": "deltas/sdk/run-graph-search/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:727a6bb9908c9fcead0a51fdb875c91b5e98cdee9086f273f0cdc44c9a938fbb"
+        },
+        {
+          "key": "sdk:run-graph-impact",
+          "filename": "deltas/sdk/run-graph-impact/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:bcf428737805ac4172059b9fa8a0e1527ac68a5a8ad0ff4bd52624b1901a3dfe"
+        },
+        {
+          "key": "sdk:run-graph-hotspots",
+          "filename": "deltas/sdk/run-graph-hotspots/spec.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:42e2486674e6ed88b8d379662bc1fa44cbf6e0dd8837881676d107b6b2eaf042"
+        }
+      ]
+    },
+    {
+      "type": "verify",
+      "optional": false,
+      "requires": ["specs"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "cli:graph-search",
+          "filename": "deltas/cli/graph-search/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:d30460995d6870416d37bf6a2b873001e33f3f57600179bc3c8ec7c36f956b81"
+        },
+        {
+          "key": "cli:graph-impact",
+          "filename": "deltas/cli/graph-impact/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:4d78fed8e1c1ce1eff404e1cc962dc5deccd0fc61be07beaf4e699dfcd14135b"
+        },
+        {
+          "key": "cli:graph-hotspots",
+          "filename": "deltas/cli/graph-hotspots/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:43b31f81a21ca6f19ff569ce07b17099e3cfbb3fa96212d24364d11180be2b14"
+        },
+        {
+          "key": "sdk:run-graph-search",
+          "filename": "deltas/sdk/run-graph-search/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:7ed917ef24140b977677cb41fcdfe6aa54d849d43ea1331125868eb8af745245"
+        },
+        {
+          "key": "sdk:run-graph-impact",
+          "filename": "deltas/sdk/run-graph-impact/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:62ddb27ea0eba407e3acc96b4e687d21bc4e88602ad9d610e4ee4214a4820d55"
+        },
+        {
+          "key": "sdk:run-graph-hotspots",
+          "filename": "deltas/sdk/run-graph-hotspots/verify.md.delta.yaml",
+          "state": "complete",
+          "validatedHash": "sha256:f9891942731f259ab76da96350109fb38bb8e4473022273e570ba3cadc50f544"
+        }
+      ]
+    },
+    {
+      "type": "design",
+      "optional": false,
+      "requires": ["proposal", "specs", "verify"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "design",
+          "filename": "design.md",
+          "state": "complete",
+          "validatedHash": "sha256:d326104f22a785cc2a18537b6b91ec01fd4fc3af426f0d753ed12a65918eb387"
+        }
+      ]
+    },
+    {
+      "type": "tasks",
+      "optional": false,
+      "requires": ["specs", "verify", "design"],
+      "state": "complete",
+      "files": [
+        {
+          "key": "tasks",
+          "filename": "tasks.md",
+          "state": "complete",
+          "validatedHash": "sha256:f32d6583227fa0acc06d64360220bb4af2d3cdf2af190ab970fe89be69ab631c"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "type": "created",
+      "at": "2026-12-19T07:34:30.299Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "specIds": [
+        "cli:graph-search",
+        "cli:graph-impact",
+        "cli:graph-hotspots",
+        "sdk:run-graph-search",
+        "sdk:run-graph-impact",
+        "sdk:run-graph-hotspots"
+      ],
+      "schemaName": "schema-std",
+      "schemaVersion": 1
+    },
+    {
+      "type": "artifacts-synced",
+      "at": "2026-12-19T07:34:30.330Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "typesAdded": ["proposal", "specs", "verify", "design", "tasks"],
+      "typesRemoved": [],
+      "filesAdded": [
+        {
+          "type": "proposal",
+          "key": "proposal"
+        },
+        {
+          "type": "specs",
+          "key": "cli:graph-search"
+        },
+        {
+          "type": "specs",
+          "key": "cli:graph-impact"
+        },
+        {
+          "type": "specs",
+          "key": "cli:graph-hotspots"
+        },
+        {
+          "type": "specs",
+          "key": "sdk:run-graph-search"
+        },
+        {
+          "type": "specs",
+          "key": "sdk:run-graph-impact"
+        },
+        {
+          "type": "specs",
+          "key": "sdk:run-graph-hotspots"
+        },
+        {
+          "type": "verify",
+          "key": "cli:graph-search"
+        },
+        {
+          "type": "verify",
+          "key": "cli:graph-impact"
+        },
+        {
+          "type": "verify",
+          "key": "cli:graph-hotspots"
+        },
+        {
+          "type": "verify",
+          "key": "sdk:run-graph-search"
+        },
+        {
+          "type": "verify",
+          "key": "sdk:run-graph-impact"
+        },
+        {
+          "type": "verify",
+          "key": "sdk:run-graph-hotspots"
+        },
+        {
+          "type": "design",
+          "key": "design"
+        },
+        {
+          "type": "tasks",
+          "key": "tasks"
+        }
+      ],
+      "filesRemoved": []
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T07:36:41.542Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "drafting",
+      "to": "designing"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-19T07:40:50.585Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-19T08:16:50.241Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-19T08:21:55.226Z",
+      "by": {
+        "name": "specd",
+        "email": "system@getspecd.dev",
+        "provider": "system"
+      },
+      "cause": "artifact-drift",
+      "message": "Invalidated because validated artifacts drifted: proposal [proposal]",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T08:41:07.404Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T09:00:48.023Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:21:41.078Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:24:04.643Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:25:21.472Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "invalidated",
+      "at": "2026-12-19T12:37:04.453Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "cause": "artifact-review-required",
+      "message": "Invalidated because the change returned to designing and all artifacts require review.",
+      "affectedArtifacts": [
+        {
+          "type": "proposal",
+          "files": ["proposal"]
+        },
+        {
+          "type": "specs",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "verify",
+          "files": [
+            "cli:graph-search",
+            "cli:graph-impact",
+            "cli:graph-hotspots",
+            "sdk:run-graph-search",
+            "sdk:run-graph-impact",
+            "sdk:run-graph-hotspots"
+          ]
+        },
+        {
+          "type": "design",
+          "files": ["design"]
+        },
+        {
+          "type": "tasks",
+          "files": ["tasks"]
+        }
+      ]
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:37:04.453Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "designing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:37:39.723Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "designing",
+      "to": "ready"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:37:40.472Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "ready",
+      "to": "implementing"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:42:01.404Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "implementing",
+      "to": "verifying"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:42:03.565Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "verifying",
+      "to": "done"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-19T12:42:05.951Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "done",
+      "to": "archivable"
+    },
+    {
+      "type": "transitioned",
+      "at": "2026-12-20T10:52:24.591Z",
+      "by": {
+        "name": "M***a",
+        "email": "1***i@u***.com",
+        "provider": "git"
+      },
+      "from": "archivable",
+      "to": "archiving"
+    }
+  ],
+  "archivedAt": "2026-12-20T10:52:24.897Z",
+  "archivedBy": {
+    "name": "M***a",
+    "email": "1***i@u***.com",
+    "provider": "git"
+  }
+}

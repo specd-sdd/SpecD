@@ -1,0 +1,15 @@
+- op: added
+  description: 'Project universal reusable selectors and limit metadata in runGraphHotspots'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Explicit stable symbol summary'
+  content: |
+    ### Requirement: Universal selector and limit metadata projection
+
+    `runGraphHotspots` SHALL project a deterministic, reusable `selector` string in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format onto every hotspot entry (`entries[].selector`), derived purely from projected symbol metadata without extra graph store queries.
+
+    `RunGraphHotspotsResult` SHALL also expose `meta` containing the effective `limit` and a `hasMore` boolean indicating whether additional ranked symbols exist beyond the returned `entries`.

@@ -1,0 +1,18 @@
+- op: added
+  description: 'Verify universal selector and limit metadata projection in runGraphHotspots'
+  position:
+    parent:
+      type: section
+      matches: 'Requirements'
+    after:
+      type: section
+      matches: 'Requirement: Explicit stable symbol summary'
+  content: |
+    ### Requirement: Universal selector and limit metadata projection
+
+    #### Scenario: Hotspot entries expose universal selectors and truncation metadata
+
+    - **GIVEN** a graph with 100 ranked symbols queried with `limit: 5`
+    - **WHEN** `runGraphHotspots` returns
+    - **THEN** each entry exposes `selector` in `<projectRelativePath>:<kind>:<qualifiedIdentifier>` format without extra graph store reads
+    - **AND** `meta.limit` equals `5` and `meta.hasMore` is `true`

@@ -1,0 +1,41 @@
+- op: modified
+  description: 'Verify compact default hotspots output, json/toon parity, --docs, and --detailed'
+  selector:
+    type: section
+    matches: 'Requirement: Output format'
+  content: |
+    #### Scenario: Compact default JSON and TOON share identical flat rows without JSDoc comments
+
+    - **GIVEN** a graph with 100 ranked symbols whose entries have multiline JSDoc comments
+    - **WHEN** `specd graph hotspots --limit 5 --format json` and `--format toon` are run without `--detailed` or `--docs`
+    - **THEN** both outputs serialize the exact same object with `totalSymbols`, `entries` rows containing `score`, `risk`, `selector`, `line`, `directCallers`, and `fileImporters`, `meta: { limit: 5, hasMore: true }`, and `omitted`
+    - **AND** multiline `comment`, `selectionRange`, and `displayPath` are omitted
+
+    #### Scenario: Text output shows compact ranked table and empty-state message
+
+    - **WHEN** `specd graph hotspots --limit 5 --format text` is run
+    - **THEN** the output renders a compact ranked table with `score`, `risk`, `selector`, `line`, and total/omitted hints
+    - **AND** when no entries match, the output is `No hotspots found.`
+
+    #### Scenario: Docs and detailed flags expand hotspot metadata
+
+    - **WHEN** `specd graph hotspots --limit 5 --docs --format toon` is run
+    - **THEN** cleaned comments are included on compact entries
+    - **WHEN** `specd graph hotspots --limit 5 --detailed --format json` is run
+    - **THEN** full SDK hotspot entries including nested `symbol` metadata and `selectionRange` are returned without `displayPath`
+
+- op: modified
+  description: 'Verify CLI help and reference docs cover --detailed, --docs, and compact schema'
+  selector:
+    type: section
+    matches: 'Requirement: CLI reference documentation'
+  content: |
+    #### Scenario: Command help documents compact output, --detailed, --docs, and kind semantics
+
+    - **WHEN** `specd graph hotspots --help` is inspected
+    - **THEN** the help text documents `--detailed`, `--docs`, the compact default schema (`selector`, `line`, `meta`, `omitted`), default and explicit `--kind` semantics, and `--include-importer-only`
+
+    #### Scenario: CLI reference documents graph hotspots compact output and bootstrap semantics
+
+    - **WHEN** `docs/cli/cli-reference.md`, `docs/cli/graph.md`, and `docs/guide/code-graph.md` are inspected
+    - **THEN** they document the command signature including `--detailed` and `--docs`, the compact default schema vs `--detailed`, default and explicit `--kind` semantics, and `--config`/`--path` bootstrap behavior
