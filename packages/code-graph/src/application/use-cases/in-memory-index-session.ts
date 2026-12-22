@@ -261,6 +261,9 @@ export class InMemoryIndexSession implements IndexSession {
 
   /**
    * Hydrates an unchanged persisted file and its symbols without parser analysis.
+   * Always stores a compact analysis so Pass 2 can read language and namespace,
+   * including for a namespace-less file. The qualified-name map is filled only
+   * when a namespace is present; simple names such as `Parent` are never inserted.
    * @param file - Persisted file node.
    * @param file.path - Canonical file path.
    * @param file.projectRelativePath - Project-relative selector path.
@@ -302,23 +305,24 @@ export class InMemoryIndexSession implements IndexSession {
       this.symbolsByName.set(symbol.name, named)
     }
 
+    this.analyses.set(file.path, {
+      fileId,
+      filePath: file.path,
+      contentHash: file.contentHash,
+      workspace: file.workspace,
+      projectRelativePath: file.projectRelativePath,
+      language: file.language,
+      ...(file.namespace ? { namespace: file.namespace } : {}),
+      ...(file.namespace && file.namespaceSeparator !== undefined
+        ? { namespaceSeparator: file.namespaceSeparator }
+        : {}),
+      symbols: lightweightSymbols,
+      imports: [],
+      bindingFacts: [],
+      callFacts: [],
+    })
+
     if (file.namespace) {
-      this.analyses.set(file.path, {
-        fileId,
-        filePath: file.path,
-        contentHash: file.contentHash,
-        workspace: file.workspace,
-        projectRelativePath: file.projectRelativePath,
-        language: file.language,
-        namespace: file.namespace,
-        ...(file.namespaceSeparator !== undefined
-          ? { namespaceSeparator: file.namespaceSeparator }
-          : {}),
-        symbols: lightweightSymbols,
-        imports: [],
-        bindingFacts: [],
-        callFacts: [],
-      })
       const targetMap =
         file.category === 'test' ? this.testQualifiedNameSymbolMap : this.qualifiedNameSymbolMap
       const separator = file.namespaceSeparator ?? '.'

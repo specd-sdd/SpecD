@@ -315,7 +315,7 @@ No change to the indexer is needed for this language to resolve package imports 
 Complete the steps in order. None of them touches the indexer, the index session, the resolver, or the graph stores.
 
 1. Implement the required core: `languages`, `extensions`, `resolutionManifests`, `analyzeFile`, `resolveImports`, `buildRelations`. In `analyzeFile`, register parser-owned resources in `session.parserResources` immediately after parsing, and return only plain data.
-2. Declare `capabilities()` and `declarationPolicy()` truthfully for the semantic categories the adapter can prove. See [Identity and adapter contract](./index.md#identity-and-adapter-contract) for the rules about declaration classification, parser authority, ranges, and hierarchy provenance.
+2. Declare `capabilities()` and `declarationPolicy()` truthfully for the semantic categories the adapter can prove. See [Identity and adapter contract](./index.md#identity-and-adapter-contract) for the rules about declaration classification, parser authority, ranges, and hierarchy provenance. PHP `extends`, `implements`, and trait `use` also resolve an unqualified name, and a leading-backslash global name such as `\Parent`, to the unique same-workspace class-like declaration on the applicable namespace surface; that fallback is not import provenance. See [Imported hierarchy evidence](./index.md#imported-hierarchy-evidence).
 3. Provide each facet the language supports, with every member. Skip a facet when the language has no equivalent concept. Never provide a partial facet.
 4. List every manifest your facets read in `resolutionManifests()`, and nothing else.
 5. Register the adapter and fix every `INVALID_LANGUAGE_ADAPTER` error.

@@ -73,6 +73,30 @@ describe('InMemoryIndexSession qualified names', () => {
     ).toBe('sym-test')
   })
 
+  it('given a hydrated namespace-less PHP file, when analysis is restored, then compact analysis is stored without filling the qualified-name map', () => {
+    const session = new InMemoryIndexSession()
+    const parent = dummySymbol('sym-parent', 'Parent', 'core:src/Parent.php')
+    session.hydratePersistedFile(
+      {
+        path: 'core:src/Parent.php',
+        projectRelativePath: 'packages/core/src/Parent.php',
+        language: 'php',
+        contentHash: 'hash-parent',
+        workspace: 'core',
+        category: 'source',
+      },
+      [parent],
+    )
+
+    const analysis = session.getAnalysis('core:src/Parent.php')
+    expect(analysis).toBeDefined()
+    expect(analysis?.namespace).toBeUndefined()
+    expect(session.findSymbolsByFile('core:src/Parent.php').map((symbol) => symbol.name)).toEqual([
+      'Parent',
+    ])
+    expect(session.findSymbolByQualifiedName('Parent')).toBeUndefined()
+  })
+
   it('Production importers never resolve to a test symbol', () => {
     const session = new InMemoryIndexSession()
 

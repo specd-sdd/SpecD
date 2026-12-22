@@ -530,6 +530,286 @@
 - **WHEN** the composed member is resolved
 - **THEN** no arbitrary trait member is selected
 
+### Requirement: PHP unqualified and global hierarchy resolution
+
+#### Scenario: A unique same-namespace parent resolves without a use import
+
+- **GIVEN** two indexed files in the same workspace both declare `namespace App\Demo`
+- **AND** one file declares class `Parent`
+- **AND** the other file has no `use` import and writes `class Child extends Parent`
+- **AND** no other indexed class-like declaration of `Parent` exists on that namespace surface
+- **WHEN** the calling file is analyzed
+- **THEN** an `EXTENDS` edge is emitted from `Child` to `Parent`
+- **AND** that edge is not recorded as an import
+- **AND** its metadata does not set import provenance kind `import`
+- **AND** its metadata carries hierarchy precedence and, when the parser recorded the clause range, that source range
+- **AND** on a non-compact session the edge has matching shared hierarchy evidence with that resolved target
+
+#### Scenario: Unique same-namespace implements and trait use resolve the same way
+
+- **GIVEN** namespace `App\Demo` contains exactly one interface `Contract` and exactly one trait `Loggable` in other files of the same workspace
+- **AND** a third file in `App\Demo` writes `class Impl implements Contract` and `class UsesTrait { use Loggable; }` with no matching `use` import
+- **WHEN** the calling file is analyzed
+- **THEN** an `IMPLEMENTS` edge is emitted from `Impl` to `Contract`
+- **AND** a trait `USES_TYPE` edge is emitted from `UsesTrait` to `Loggable`
+- **AND** neither edge requires the candidate to match the clause kind beyond the class-like set
+- **AND** both edges carry hierarchy precedence and, when the parser recorded the clause range, that source range
+- **AND** neither edge sets import provenance kind `import`
+- **AND** on a non-compact session each edge has matching shared hierarchy evidence with its resolved target
+
+#### Scenario: Implements and trait use resolve a unique class-like candidate of another kind
+
+- **GIVEN** namespace `App\Demo` contains exactly one class `Contract` and exactly one class `Loggable` in other files of the same workspace
+- **AND** a third file in `App\Demo` writes `class Impl implements Contract` and `class UsesTrait { use Loggable; }` with no matching `use` import
+- **WHEN** the calling file is analyzed
+- **THEN** an `IMPLEMENTS` edge is emitted from `Impl` to the class `Contract`
+- **AND** a trait `USES_TYPE` edge is emitted from `UsesTrait` to the class `Loggable`
+
+#### Scenario: A unique enum candidate resolves as a class-like hierarchy target
+
+- **GIVEN** namespace `App\Demo` contains exactly one enum `Status` in another file of the same workspace
+- **AND** a second file in `App\Demo` writes `class Child extends Status` with no `use` import
+- **WHEN** the calling file is analyzed
+- **THEN** an `EXTENDS` edge is emitted from `Child` to the enum `Status`
+- **AND** that edge is not recorded as an import
+
+#### Scenario: A unique global parent resolves when both files have no namespace
+
+- **GIVEN** two indexed files in the same workspace declare no namespace
+- **AND** one file declares class `Parent`
+- **AND** the other file writes `class Child extends Parent` with no `use` import
+- **AND** no other non-test top-level class-like `Parent` exists in that workspace with no namespace
+- **WHEN** the calling file is analyzed
+- **THEN** an `EXTENDS` edge is emitted from `Child` to `Parent`
+- **AND** its metadata does not set import provenance kind `import`
+- **AND** its metadata carries hierarchy precedence and, when the parser recorded the clause range, that source range
+
+#### Scenario: A leading-backslash global name resolves from a namespaced caller
+
+- **GIVEN** one indexed file in the workspace declares no namespace and class `Parent`
+- **AND** a second file in the same workspace declares `namespace App\Demo` and writes `class Child extends \Parent`
+- **AND** exactly one non-test top-level class-like `Parent` exists on the global-namespace surface
+- **WHEN** the namespaced file is analyzed
+- **THEN** an `EXTENDS` edge is emitted from `Child` to the global `Parent`
+- **AND** that lookup does not depend on a qualified-name map that omits namespace-less files
+- **AND** its metadata does not set import provenance kind `import`
+- **AND** its metadata carries reason `php-global-namespace`, hierarchy precedence, and, when the parser recorded the clause range, that source range
+
+#### Scenario: A leading-backslash global name ignores a use alias of the short name
+
+- **GIVEN** one indexed file in the workspace declares no namespace and class `Parent`
+- **AND** a second indexed class `Parent` exists in namespace `Other\Ns` of the same workspace
+- **AND** a namespaced file writes `use Other\Ns\Parent;` and `class Child extends \Parent`
+- **WHEN** the namespaced file is analyzed
+- **THEN** the `EXTENDS` edge targets the global `Parent`
+- **AND** no edge is emitted to `Other\Ns\Parent`
+
+#### Scenario: A namespace-less caller resolves same-file leading-backslash Parent
+
+- **GIVEN** one indexed file declares no namespace
+- **AND** that file declares class `Parent` and class `Child extends \Parent`
+- **AND** another file in the same workspace also declares a global class `Parent`
+- **WHEN** the first file is analyzed
+- **THEN** exactly one `EXTENDS` edge is emitted from `Child` to the same-file `Parent`
+- **AND** this requirement does not add a second hierarchy edge for that clause
+
+#### Scenario: A namespaced same-file Parent does not satisfy a leading-backslash Parent clause
+
+- **GIVEN** one indexed file declares `namespace App\Demo` and class `Parent`
+- **AND** that same file writes `class Child extends \Parent`
+- **AND** exactly one non-test top-level class-like `Parent` exists on the global-namespace surface of the same workspace
+- **WHEN** the namespaced file is analyzed
+- **THEN** the `EXTENDS` edge targets the global `Parent`
+- **AND** no edge is emitted to the namespaced same-file `Parent`
+
+#### Scenario: Ambiguous same-surface names emit no hierarchy edge
+
+- **GIVEN** two indexed class-like declarations named `Parent` on the same namespace surface in the caller's workspace
+- **AND** a third file on that surface writes `class Child extends Parent` with no `use` import
+- **WHEN** the calling file is analyzed
+- **THEN** no `EXTENDS` edge is emitted for that clause
+- **AND** the same absence holds when the two candidates are on the global-namespace surface and the clause is `extends Parent` or `extends \Parent`
+
+#### Scenario: Zero candidates emit no hierarchy edge
+
+- **GIVEN** a file writes `class Child extends Missing` with no `use` import
+- **AND** no indexed class-like declaration named `Missing` exists on the applicable namespace surface
+- **WHEN** the file is analyzed
+- **THEN** no `EXTENDS` edge is emitted for that clause
+
+#### Scenario: A use import wins over a unique same-surface declaration
+
+- **GIVEN** exactly one indexed class `Parent` in namespace `App\Demo`
+- **AND** a second indexed class `Parent` in namespace `Other\Ns`
+- **AND** a file in `App\Demo` imports `Other\Ns\Parent` with a class-like `use` and writes `class Child extends Parent`
+- **WHEN** the calling file is analyzed
+- **THEN** the `EXTENDS` edge targets `Other\Ns\Parent`
+- **AND** no fallback edge is emitted to `App\Demo\Parent`
+
+#### Scenario: An unresolved matching use suppresses unqualified fallback
+
+- **GIVEN** exactly one indexed class `Parent` in namespace `App\Demo`
+- **AND** a file in `App\Demo` writes `use Other\Ns\Missing as Parent;`
+- **AND** that file writes `class Child extends Parent`
+- **WHEN** the calling file is analyzed
+- **THEN** no `EXTENDS` edge is emitted to `App\Demo\Parent`
+- **AND** the adapter does not fall through to unique same-surface lookup for that clause
+
+#### Scenario: An unresolved simple use suppresses unqualified fallback
+
+- **GIVEN** exactly one indexed class `Parent` in namespace `App\Demo`
+- **AND** a file in `App\Demo` writes `use Parent;`
+- **AND** that written class-like `use` has an unresolved import target
+- **AND** that file writes `class Child extends Parent`
+- **WHEN** the calling file is analyzed
+- **THEN** no `EXTENDS` edge is emitted to `App\Demo\Parent`
+- **AND** the adapter does not fall through to unique same-surface lookup for that clause
+
+#### Scenario: An unresolved grouped use suppresses unqualified fallback
+
+- **GIVEN** exactly one indexed class `Parent` in namespace `App\Demo`
+- **AND** a file in `App\Demo` writes `use Other\Ns\{Missing as Parent};`
+- **AND** that written class-like `use` has an unresolved import target
+- **AND** that file writes `class Child extends Parent`
+- **WHEN** the calling file is analyzed
+- **THEN** no `EXTENDS` edge is emitted to `App\Demo\Parent`
+- **AND** the adapter does not fall through to unique same-surface lookup for that clause
+
+#### Scenario: An unresolved qualified use suppresses unqualified fallback
+
+- **GIVEN** exactly one indexed class `Parent` in namespace `App\Demo`
+- **AND** a file in `App\Demo` writes `use Other\Ns\Parent;`
+- **AND** that written class-like `use` has an unresolved import target
+- **AND** that file writes `class Child extends Parent`
+- **WHEN** the calling file is analyzed
+- **THEN** no `EXTENDS` edge is emitted to `App\Demo\Parent`
+- **AND** the adapter does not fall through to unique same-surface lookup for that clause
+
+#### Scenario: A function or const use does not occupy class-hierarchy step 1
+
+- **GIVEN** exactly one indexed class `Parent` in namespace `App\Demo`
+- **AND** a file in `App\Demo` writes `use function Other\Ns\Parent;` or `use const Other\Ns\Parent;`
+- **AND** that file writes `class Child extends Parent` with no matching class-like `use` of `Parent`
+- **WHEN** the calling file is analyzed
+- **THEN** an `EXTENDS` edge is emitted from `Child` to `App\Demo\Parent`
+- **AND** the function or const `use` does not suppress that unique class-like candidate
+
+#### Scenario: A same-file declaration keeps the existing type map and adds no second edge
+
+- **GIVEN** one file declares class `Parent` and class `Child extends Parent`
+- **AND** another file on the same namespace surface also declares class `Parent`
+- **WHEN** the first file is analyzed
+- **THEN** exactly one `EXTENDS` edge is emitted from `Child` to the same-file `Parent`
+- **AND** this requirement does not add a second hierarchy edge for that clause
+
+#### Scenario: A relative qualified name stays on the qualified path
+
+- **GIVEN** exactly one indexed class `Base` in namespace `Other` of the same workspace
+- **AND** a namespaced caller in `App\Demo` writes `class Child extends Other\Base` with no matching `use` import
+- **AND** a unique class `Base` also exists on the `App\Demo` surface
+- **AND** a namespace-less caller writes `class GlobalChild extends Other\Base` with no matching `use` import
+- **WHEN** the calling files are analyzed
+- **THEN** both clauses are resolved only through the existing qualified-name path
+- **AND** the namespaced caller looks up `App\Demo\Other\Base`
+- **AND** the adapter does not fall back to unqualified simple-name matching for `Base`
+- **AND** the namespaced caller emits no `EXTENDS` edge to `Other\Base` or to the `App\Demo` `Base`
+- **AND** the namespace-less caller emits an `EXTENDS` edge to `Other\Base`
+- **AND** that emitted edge does not set import provenance kind `import`
+- **AND** that edge carries hierarchy precedence and, when the parser recorded the clause range, that source range
+- **AND** on a non-compact session that emitted edge has matching shared hierarchy evidence with that resolved target
+
+#### Scenario: A nested leading-backslash qualified name does not set import provenance
+
+- **GIVEN** exactly one indexed class `Base` in namespace `A` of the same workspace
+- **AND** a caller writes `class Child extends \A\Base` with no matching `use` import
+- **WHEN** the calling file is analyzed
+- **THEN** the clause is resolved only through the existing qualified-name path
+- **AND** the resulting hierarchy edge does not set import provenance kind `import`
+- **AND** that edge carries hierarchy precedence and, when the parser recorded the clause range, that source range
+- **AND** on a non-compact session that edge has matching shared hierarchy evidence with that resolved target
+
+#### Scenario: A resolved matching use still sets import provenance
+
+- **GIVEN** a file writes `use Other\Ns\Parent;` and `class Child extends Parent`
+- **AND** that class-like `use` resolves to indexed `Other\Ns\Parent`
+- **WHEN** the calling file is analyzed
+- **THEN** the `EXTENDS` edge targets `Other\Ns\Parent`
+- **AND** that edge sets import provenance kind `import`
+
+#### Scenario: A function homonym does not suppress a unique class-like candidate
+
+- **GIVEN** namespace `App\Demo` contains exactly one class `Helper` and a function `Helper`
+- **AND** another file in that namespace writes `class Child extends Helper` with no `use` import
+- **WHEN** the calling file is analyzed
+- **THEN** an `EXTENDS` edge is emitted from `Child` to the class `Helper`
+- **AND** the function is not treated as a hierarchy candidate
+
+#### Scenario: Test-category files stay out of the candidate set
+
+- **GIVEN** a production file writes `class Child extends Parent` with no `use` import
+- **AND** the only other indexed class `Parent` on that surface is registered with category `test`
+- **WHEN** the production file is analyzed
+- **THEN** no `EXTENDS` edge is emitted to the test-category `Parent`
+- **AND** a test-category caller may still resolve to a unique non-test candidate of the same name
+
+#### Scenario: The same namespace in another workspace stays unresolved
+
+- **GIVEN** workspace `ws-a` indexes class `Parent` in namespace `App\Demo`
+- **AND** workspace `ws-b` has no `Parent` declaration and a file in namespace `App\Demo` writes `class Child extends Parent` with no `use` import
+- **WHEN** the `ws-b` file is analyzed
+- **THEN** no `EXTENDS` edge is emitted to the `ws-a` class
+
+#### Scenario: A leading-backslash global name in another workspace stays unresolved
+
+- **GIVEN** workspace `ws-a` indexes a namespace-less class `Parent`
+- **AND** workspace `ws-b` has no global `Parent` and a namespaced file writes `class Child extends \Parent`
+- **WHEN** the `ws-b` file is analyzed
+- **THEN** no `EXTENDS` edge is emitted to the `ws-a` class
+
+#### Scenario: Fallback hierarchy still derives cross-file overrides
+
+- **GIVEN** a unique same-namespace `Parent` declares method `save`
+- **AND** a child in another file of that namespace writes `class Child extends Parent` with no `use` import and also declares `save`
+- **WHEN** hierarchy relations and derived overrides are built
+- **THEN** the `EXTENDS` edge is present
+- **AND** a cross-file `OVERRIDES` edge is derived from that `EXTENDS` edge under the existing hierarchy override rules
+
+#### Scenario: A hydrated parent with compact analysis still resolves
+
+- **GIVEN** a compact indexing session in which the parent file was not reanalyzed
+- **AND** that parent is visible through hydrated session symbols and the compact analysis stored for that hydrated file
+- **AND** hydration stored that compact analysis even when the parent has no namespace
+- **AND** a reanalyzed child writes an unqualified or leading-backslash hierarchy name that uniquely matches that parent
+- **WHEN** Pass 2 builds relations for the child
+- **THEN** the hierarchy edge is emitted
+- **AND** the adapter does not require the parent file's Pass 1 parser state to remain in the compact session
+
+#### Scenario: An incremental index hydrates a namespace-less parent
+
+- **GIVEN** a first full index of a PHP workspace whose parent file declares no namespace and class `Parent`
+- **AND** a later incremental index in which that parent file is unchanged and is hydrated
+- **AND** a changed child writes `class Child extends Parent` or `class Child extends \Parent` with no matching `use` import
+- **WHEN** the incremental index completes
+- **THEN** the hierarchy edge from the child to the hydrated global `Parent` is present
+- **AND** the parent file did not need to be reanalyzed for that edge
+
+#### Scenario: Compact indexing still records a fallback hierarchy resolution step
+
+- **GIVEN** a compact indexing session and a unique same-namespace `Parent`
+- **AND** a child writes `class Child extends Parent` with no `use` import
+- **WHEN** Pass 2 builds relations for the child
+- **THEN** the fallback `EXTENDS` edge is emitted
+- **AND** a hierarchy resolution step is recorded from the child to that parent
+- **AND** the same compact-session step is recorded when a namespaced child writes `class Child extends \Parent` against a unique global `Parent`
+
+#### Scenario: Pass 2 hierarchy candidate groups perform no filesystem I/O
+
+- **GIVEN** a PHP session whose files include an unqualified or leading-backslash hierarchy clause
+- **AND** package metadata was already prepared
+- **WHEN** Pass 2 `buildRelations` constructs or reuses the class-like hierarchy candidate groups
+- **THEN** that Pass 2 work performs no filesystem read
+- **AND** the hierarchy edge is resolved from session files, compact analysis, and session symbols
+
 ### Requirement: Public surface and capability truthfulness
 
 #### Scenario: Hierarchy capability requires shared evidence
@@ -593,3 +873,14 @@
 - **THEN** Pass 1 collects AST buckets without duplicate scope-write or require full-AST walks
 - **AND** Pass 2 computes workspace namespace symbol groups once per session in adapter state
 - **AND** all extracted symbols, bindings, calls, and relations remain identical
+
+#### Scenario: Hierarchy candidate groups are cached once and include the global surface
+
+- **GIVEN** a multi-file PHP workspace that mixes namespaced files, files with no namespace, and unqualified or leading-backslash hierarchy clauses
+- **AND** at least one parent file is hydrated with session symbols and compact analysis, including a parent whose compact analysis has no namespace
+- **WHEN** Pass 2 `buildRelations` executes for more than one PHP file
+- **THEN** class-like hierarchy candidate groups are computed once per indexing session and reused
+- **AND** those groups include the global-namespace surface
+- **AND** a hydrated parent with compact analysis remains a usable candidate
+- **AND** the adapter does not scan every indexed file once per hierarchy clause
+- **AND** building or reusing those groups performs no filesystem read

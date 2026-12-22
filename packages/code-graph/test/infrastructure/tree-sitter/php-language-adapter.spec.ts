@@ -2762,6 +2762,985 @@ $top = new C();
     })
   })
 
+  describe('unqualified and global hierarchy resolution', () => {
+    const registerAnalyzed = (
+      session: InMemoryIndexSession,
+      filePath: string,
+      content: string,
+      category?: 'source' | 'test',
+    ): FileAnalysis => {
+      const workspace = filePath.includes(':') ? filePath.slice(0, filePath.indexOf(':')) : 'ws'
+      session.registerFile({
+        filePath,
+        projectRelativePath: filePath.includes(':')
+          ? filePath.slice(filePath.indexOf(':') + 1)
+          : filePath,
+        language: 'php',
+        contentHash: 'abc',
+        workspace,
+        ...(category === undefined ? {} : { category }),
+      })
+      return session.registerAnalysis({
+        filePath,
+        analysis: baseAdapter.analyzeFile(filePath, content, {
+          session,
+          workspaceName: workspace,
+        }),
+      })
+    }
+
+    const emptyResolvedImports = (): {
+      importMap: Map<string, string>
+      fileImports: string[]
+      steps: []
+      diagnostics: []
+    } => ({
+      importMap: new Map<string, string>(),
+      fileImports: [],
+      steps: [],
+      diagnostics: [],
+    })
+
+    const hierarchyOf = (
+      analysis: FileAnalysis,
+      session: InMemoryIndexSession,
+      resolvedImports: ReturnType<typeof emptyResolvedImports> = emptyResolvedImports(),
+    ): Relation[] =>
+      baseAdapter
+        .buildRelations(analysis, { session, resolvedImports })
+        .filter(
+          (relation) =>
+            relation.type === RelationType.Extends ||
+            relation.type === RelationType.Implements ||
+            (relation.type === RelationType.UsesType &&
+              relation.metadata?.['hierarchyKind'] === 'trait'),
+        )
+
+    const symbolNamed = (analysis: FileAnalysis, name: string): SymbolNode =>
+      analysis.symbols.find((symbol) => symbol.name === name && symbol.parentId === undefined)!
+
+    const logicalIdOf = (analysis: FileAnalysis, name: string): string => {
+      const symbolId = symbolNamed(analysis, name).id
+      const logicalId = analysis.referenceFacts?.declarations.find(
+        (declaration) => declaration.symbolId === symbolId,
+      )?.logicalId
+      expect(logicalId).toBeDefined()
+      return logicalId!
+    }
+
+    const writtenNameRange = (
+      line: number,
+      prefix: string,
+      written: string,
+    ): { startLine: number; startColumn: number; endLine: number; endColumn: number } => ({
+      startLine: line,
+      startColumn: prefix.length,
+      endLine: line,
+      endColumn: prefix.length + written.length,
+    })
+
+    it('given a unique same-namespace parent, when the child extends it without use, then EXTENDS is a same-namespace fallback', () => {
+      const session = new InMemoryIndexSession()
+      const parent = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      const expectedSourceRange = writtenNameRange(3, 'class Child extends ', 'Parent')
+      expect(edges).toHaveLength(1)
+      expect(edges[0]).toMatchObject({
+        type: RelationType.Extends,
+        source: symbolNamed(child, 'Child').id,
+        target: symbolNamed(parent, 'Parent').id,
+        metadata: {
+          reason: 'php-same-namespace',
+          precedence: 0,
+          sourceRange: expectedSourceRange,
+        },
+      })
+      expect(edges[0]?.metadata?.['importProvenance']).toBeUndefined()
+      const facts = session.getHierarchyFacts()
+      expect(facts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            childId: logicalIdOf(child, 'Child'),
+            parentId: logicalIdOf(parent, 'Parent'),
+            kind: 'extends',
+            precedence: 0,
+            sourceRange: expectedSourceRange,
+          }),
+        ]),
+      )
+      expect(facts.every((fact) => fact.importProvenance === undefined)).toBe(true)
+    })
+
+    it('given unique same-namespace Contract and Loggable, when implements and trait use omit use, then both hierarchy edges resolve', () => {
+      const session = new InMemoryIndexSession()
+      const contract = registerAnalyzed(
+        session,
+        'ws:src/Contract.php',
+        `<?php\nnamespace App\\Demo;\ninterface Contract {}\n`,
+      )
+      const trait = registerAnalyzed(
+        session,
+        'ws:src/Loggable.php',
+        `<?php\nnamespace App\\Demo;\ntrait Loggable {}\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nclass Impl implements Contract {}\nclass UsesTrait { use Loggable; }\n`,
+      )
+      const edges = hierarchyOf(caller, session)
+      const implementsRange = writtenNameRange(3, 'class Impl implements ', 'Contract')
+      const traitRange = writtenNameRange(4, 'class UsesTrait { use ', 'Loggable')
+      const implementsEdge = edges.find(
+        (relation) =>
+          relation.type === RelationType.Implements &&
+          relation.source === symbolNamed(caller, 'Impl').id &&
+          relation.target === symbolNamed(contract, 'Contract').id,
+      )
+      const traitEdge = edges.find(
+        (relation) =>
+          relation.type === RelationType.UsesType &&
+          relation.source === symbolNamed(caller, 'UsesTrait').id &&
+          relation.target === symbolNamed(trait, 'Loggable').id &&
+          relation.metadata?.['hierarchyKind'] === 'trait',
+      )
+      expect(implementsEdge).toMatchObject({
+        metadata: {
+          reason: 'php-same-namespace',
+          precedence: 0,
+          sourceRange: implementsRange,
+        },
+      })
+      expect(implementsEdge?.metadata?.['importProvenance']).toBeUndefined()
+      expect(traitEdge).toMatchObject({
+        metadata: {
+          reason: 'php-same-namespace',
+          precedence: 0,
+          sourceRange: traitRange,
+          hierarchyKind: 'trait',
+        },
+      })
+      expect(traitEdge?.metadata?.['importProvenance']).toBeUndefined()
+      const facts = session.getHierarchyFacts()
+      expect(facts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            childId: logicalIdOf(caller, 'Impl'),
+            parentId: logicalIdOf(contract, 'Contract'),
+            kind: 'implements',
+            precedence: 0,
+            sourceRange: implementsRange,
+          }),
+          expect.objectContaining({
+            childId: logicalIdOf(caller, 'UsesTrait'),
+            parentId: logicalIdOf(trait, 'Loggable'),
+            kind: 'trait',
+            precedence: 0,
+            sourceRange: traitRange,
+          }),
+        ]),
+      )
+      expect(facts.every((fact) => fact.importProvenance === undefined)).toBe(true)
+    })
+
+    it('given unique class Contract and class Loggable, when implements and trait use omit use, then both edges target the classes', () => {
+      const session = new InMemoryIndexSession()
+      const contract = registerAnalyzed(
+        session,
+        'ws:src/Contract.php',
+        `<?php\nnamespace App\\Demo;\nclass Contract {}\n`,
+      )
+      const loggable = registerAnalyzed(
+        session,
+        'ws:src/Loggable.php',
+        `<?php\nnamespace App\\Demo;\nclass Loggable {}\n`,
+      )
+      const caller = registerAnalyzed(
+        session,
+        'ws:src/Caller.php',
+        `<?php\nnamespace App\\Demo;\nclass Impl implements Contract {}\nclass UsesTrait { use Loggable; }\n`,
+      )
+      const edges = hierarchyOf(caller, session)
+      expect(
+        edges.some(
+          (relation) =>
+            relation.type === RelationType.Implements &&
+            relation.source === symbolNamed(caller, 'Impl').id &&
+            relation.target === symbolNamed(contract, 'Contract').id,
+        ),
+      ).toBe(true)
+      expect(
+        edges.some(
+          (relation) =>
+            relation.type === RelationType.UsesType &&
+            relation.source === symbolNamed(caller, 'UsesTrait').id &&
+            relation.target === symbolNamed(loggable, 'Loggable').id &&
+            relation.metadata?.['hierarchyKind'] === 'trait',
+        ),
+      ).toBe(true)
+    })
+
+    it('given a unique same-namespace enum Status, when the child extends Status without use, then EXTENDS targets the enum', () => {
+      const session = new InMemoryIndexSession()
+      const status = registerAnalyzed(
+        session,
+        'ws:src/Status.php',
+        `<?php\nnamespace App\\Demo;\nenum Status {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Status {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]).toMatchObject({
+        type: RelationType.Extends,
+        source: symbolNamed(child, 'Child').id,
+        target: symbolNamed(status, 'Status').id,
+      })
+      expect(edges[0]?.metadata?.['importProvenance']).toBeUndefined()
+    })
+
+    it('given two global files, when the child extends Parent without use, then EXTENDS uses the global surface', () => {
+      const session = new InMemoryIndexSession()
+      const parent = registerAnalyzed(session, 'ws:src/Parent.php', `<?php\nclass Parent {}\n`)
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nclass Child extends Parent {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      const expectedSourceRange = writtenNameRange(2, 'class Child extends ', 'Parent')
+      expect(edges).toHaveLength(1)
+      expect(edges[0]).toMatchObject({
+        type: RelationType.Extends,
+        target: symbolNamed(parent, 'Parent').id,
+        metadata: {
+          reason: 'php-global-namespace',
+          precedence: 0,
+          sourceRange: expectedSourceRange,
+        },
+      })
+      expect(edges[0]?.metadata?.['importProvenance']).toBeUndefined()
+    })
+
+    it('given a namespaced child and a global Parent, when the clause is extends \\Parent, then EXTENDS targets the global class', () => {
+      const session = new InMemoryIndexSession()
+      const parent = registerAnalyzed(session, 'ws:src/Parent.php', `<?php\nclass Parent {}\n`)
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends \\Parent {}\n`,
+      )
+      expect(session.findSymbolByQualifiedName('Parent')).toBeUndefined()
+      const edges = hierarchyOf(child, session)
+      const expectedSourceRange = writtenNameRange(3, 'class Child extends ', '\\Parent')
+      expect(edges).toHaveLength(1)
+      expect(edges[0]).toMatchObject({
+        type: RelationType.Extends,
+        target: symbolNamed(parent, 'Parent').id,
+        metadata: {
+          reason: 'php-global-namespace',
+          precedence: 0,
+          sourceRange: expectedSourceRange,
+        },
+      })
+      expect(edges[0]?.metadata?.['importProvenance']).toBeUndefined()
+    })
+
+    it('given a use alias of Parent, when a namespaced child extends \\Parent, then EXTENDS targets the global class', () => {
+      const session = new InMemoryIndexSession()
+      const globalParent = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nclass Parent {}\n`,
+      )
+      const aliasedParent = registerAnalyzed(
+        session,
+        'ws:src/AliasedParent.php',
+        `<?php\nnamespace Other\\Ns;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse Other\\Ns\\Parent;\nclass Child extends \\Parent {}\n`,
+      )
+      const aliasedId = symbolNamed(aliasedParent, 'Parent').id
+      const edges = hierarchyOf(child, session, {
+        importMap: new Map([['Parent', aliasedId]]),
+        fileImports: ['ws:src/AliasedParent.php'],
+        steps: [],
+        diagnostics: [],
+      })
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(globalParent, 'Parent').id)
+      expect(edges[0]?.target).not.toBe(aliasedId)
+    })
+
+    it('given a namespace-less file with Parent and another global Parent, when Child extends \\Parent, then EXTENDS targets the same-file class', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(session, 'ws:src/OtherParent.php', `<?php\nclass Parent {}\n`)
+      const childFile = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nclass Parent {}\nclass Child extends \\Parent {}\n`,
+      )
+      const edges = hierarchyOf(childFile, session).filter(
+        (relation) => relation.type === RelationType.Extends,
+      )
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(childFile, 'Parent').id)
+    })
+
+    it('given a namespaced same-file Parent and a unique global Parent, when Child extends \\Parent, then EXTENDS targets the global class', () => {
+      const session = new InMemoryIndexSession()
+      const globalParent = registerAnalyzed(
+        session,
+        'ws:src/GlobalParent.php',
+        `<?php\nclass Parent {}\n`,
+      )
+      const childFile = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\nclass Child extends \\Parent {}\n`,
+      )
+      const edges = hierarchyOf(childFile, session)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(globalParent, 'Parent').id)
+      expect(edges[0]?.target).not.toBe(symbolNamed(childFile, 'Parent').id)
+    })
+
+    it('given two Parent declarations on the same surface, when a child extends Parent or \\Parent, then no EXTENDS is emitted', () => {
+      const namespaced = new InMemoryIndexSession()
+      registerAnalyzed(
+        namespaced,
+        'ws:src/ParentA.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      registerAnalyzed(
+        namespaced,
+        'ws:src/ParentB.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const namespacedChild = registerAnalyzed(
+        namespaced,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(namespacedChild, namespaced)).toEqual([])
+
+      const globalSession = new InMemoryIndexSession()
+      registerAnalyzed(globalSession, 'ws:src/ParentA.php', `<?php\nclass Parent {}\n`)
+      registerAnalyzed(globalSession, 'ws:src/ParentB.php', `<?php\nclass Parent {}\n`)
+      const globalChild = registerAnalyzed(
+        globalSession,
+        'ws:src/Child.php',
+        `<?php\nclass Child extends Parent {}\n`,
+      )
+      const leadingChild = registerAnalyzed(
+        globalSession,
+        'ws:src/Leading.php',
+        `<?php\nnamespace App\\Demo;\nclass Leading extends \\Parent {}\n`,
+      )
+      expect(hierarchyOf(globalChild, globalSession)).toEqual([])
+      expect(hierarchyOf(leadingChild, globalSession)).toEqual([])
+    })
+
+    it('given no class-like Missing, when a child extends Missing, then no EXTENDS is emitted', () => {
+      const session = new InMemoryIndexSession()
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Missing {}\n`,
+      )
+      expect(hierarchyOf(child, session)).toEqual([])
+    })
+
+    it('given an unresolved matching use of Parent, when the child extends Parent, then same-namespace fallback is suppressed', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse Other\\Ns\\Missing as Parent;\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(child, session)).toEqual([])
+    })
+
+    it('given an unresolved simple use of Parent, when the child extends Parent, then same-namespace fallback is suppressed', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse Parent;\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(child, session)).toEqual([])
+    })
+
+    it('given an unresolved grouped use of Parent, when the child extends Parent, then same-namespace fallback is suppressed', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse Other\\Ns\\{Missing as Parent};\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(child, session)).toEqual([])
+    })
+
+    it('given an unresolved qualified use of Parent, when the child extends Parent, then same-namespace fallback is suppressed', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse Other\\Ns\\Parent;\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(child, session)).toEqual([])
+    })
+
+    it('given a function use of Parent, when the child extends Parent, then same-namespace fallback still resolves', () => {
+      const session = new InMemoryIndexSession()
+      const parent = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse function Other\\Ns\\Parent;\nclass Child extends Parent {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]).toMatchObject({
+        type: RelationType.Extends,
+        source: symbolNamed(child, 'Child').id,
+        target: symbolNamed(parent, 'Parent').id,
+      })
+    })
+
+    it('given a const use of Parent, when the child extends Parent, then same-namespace fallback still resolves', () => {
+      const session = new InMemoryIndexSession()
+      const parent = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse const Other\\Ns\\Parent;\nclass Child extends Parent {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]).toMatchObject({
+        type: RelationType.Extends,
+        source: symbolNamed(child, 'Child').id,
+        target: symbolNamed(parent, 'Parent').id,
+      })
+    })
+
+    it('given a use import of Other\\Ns\\Parent, when App\\Demo also declares Parent, then EXTENDS targets the imported parent', () => {
+      const session = new InMemoryIndexSession()
+      const sameSurface = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const imported = registerAnalyzed(
+        session,
+        'ws:src/ImportedParent.php',
+        `<?php\nnamespace Other\\Ns;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nuse Other\\Ns\\Parent;\nclass Child extends Parent {}\n`,
+      )
+      const importedId = symbolNamed(imported, 'Parent').id
+      const edges = hierarchyOf(child, session, {
+        importMap: new Map([['Parent', importedId]]),
+        fileImports: ['ws:src/ImportedParent.php'],
+        steps: [],
+        diagnostics: [],
+      })
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(importedId)
+      expect(edges[0]?.target).not.toBe(symbolNamed(sameSurface, 'Parent').id)
+      expect(edges[0]?.metadata?.['importProvenance']).toMatchObject({ kind: 'import' })
+    })
+
+    it('given a same-file Parent and another same-surface Parent, when Child extends Parent, then exactly one EXTENDS targets the same-file class', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws:src/OtherParent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const childFile = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\nclass Child extends Parent {}\n`,
+      )
+      const edges = hierarchyOf(childFile, session).filter(
+        (relation) => relation.type === RelationType.Extends,
+      )
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(childFile, 'Parent').id)
+    })
+
+    it('given extends Other\\Base, when a unique Base exists on another surface, then the clause stays on the qualified path', () => {
+      const session = new InMemoryIndexSession()
+      const qualified = registerAnalyzed(
+        session,
+        'ws:src/Base.php',
+        `<?php\nnamespace Other;\nclass Base {}\n`,
+      )
+      const decoy = registerAnalyzed(
+        session,
+        'ws:src/Decoy.php',
+        `<?php\nnamespace App\\Demo;\nclass Base {}\n`,
+      )
+      const namespacedChild = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Other\\Base {}\n`,
+      )
+      const namespacedEdges = hierarchyOf(namespacedChild, session)
+      expect(
+        namespacedEdges.some((relation) => relation.target === symbolNamed(qualified, 'Base').id),
+      ).toBe(false)
+      expect(
+        namespacedEdges.some((relation) => relation.target === symbolNamed(decoy, 'Base').id),
+      ).toBe(false)
+      expect(
+        namespacedEdges.every((relation) => relation.metadata?.['importProvenance'] === undefined),
+      ).toBe(true)
+
+      const prefixedSession = new InMemoryIndexSession()
+      const unprefixed = registerAnalyzed(
+        prefixedSession,
+        'ws:src/Base.php',
+        `<?php\nnamespace Other;\nclass Base {}\n`,
+      )
+      registerAnalyzed(
+        prefixedSession,
+        'ws:src/Decoy.php',
+        `<?php\nnamespace App\\Demo;\nclass Base {}\n`,
+      )
+      const prefixed = registerAnalyzed(
+        prefixedSession,
+        'ws:src/PrefixedBase.php',
+        `<?php\nnamespace App\\Demo\\Other;\nclass Base {}\n`,
+      )
+      const prefixedChild = registerAnalyzed(
+        prefixedSession,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Other\\Base {}\n`,
+      )
+      const prefixedEdges = hierarchyOf(prefixedChild, prefixedSession)
+      expect(prefixedEdges).toHaveLength(1)
+      expect(prefixedEdges[0]?.target).toBe(symbolNamed(prefixed, 'Base').id)
+      expect(prefixedEdges[0]?.target).not.toBe(symbolNamed(unprefixed, 'Base').id)
+
+      const globalChild = registerAnalyzed(
+        session,
+        'ws:src/GlobalChild.php',
+        `<?php\nclass GlobalChild extends Other\\Base {}\n`,
+      )
+      const globalEdges = hierarchyOf(globalChild, session)
+      const globalRange = writtenNameRange(2, 'class GlobalChild extends ', 'Other\\Base')
+      expect(
+        globalEdges.some((relation) => relation.target === symbolNamed(decoy, 'Base').id),
+      ).toBe(false)
+      expect(globalEdges[0]?.target).toBe(symbolNamed(qualified, 'Base').id)
+      expect(globalEdges[0]?.metadata).toMatchObject({
+        precedence: 0,
+        sourceRange: globalRange,
+      })
+      expect(globalEdges[0]?.metadata?.['importProvenance']).toBeUndefined()
+      const facts = session.getHierarchyFacts()
+      expect(facts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            childId: logicalIdOf(globalChild, 'GlobalChild'),
+            parentId: logicalIdOf(qualified, 'Base'),
+            kind: 'extends',
+            precedence: 0,
+            sourceRange: globalRange,
+          }),
+        ]),
+      )
+      expect(
+        facts.some(
+          (fact) =>
+            fact.childId === logicalIdOf(globalChild, 'GlobalChild') &&
+            fact.parentId === logicalIdOf(qualified, 'Base') &&
+            fact.importProvenance !== undefined,
+        ),
+      ).toBe(false)
+    })
+
+    it('given extends \\A\\Base without use, when A\\Base is indexed, then EXTENDS is not import provenance', () => {
+      const session = new InMemoryIndexSession()
+      const qualified = registerAnalyzed(
+        session,
+        'ws:src/Base.php',
+        `<?php\nnamespace A;\nclass Base {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends \\A\\Base {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      const expectedSourceRange = writtenNameRange(3, 'class Child extends ', '\\A\\Base')
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(qualified, 'Base').id)
+      expect(edges[0]?.metadata).toMatchObject({
+        precedence: 0,
+        sourceRange: expectedSourceRange,
+      })
+      expect(edges[0]?.metadata?.['importProvenance']).toBeUndefined()
+      const facts = session.getHierarchyFacts()
+      expect(facts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            childId: logicalIdOf(child, 'Child'),
+            parentId: logicalIdOf(qualified, 'Base'),
+            kind: 'extends',
+            precedence: 0,
+            sourceRange: expectedSourceRange,
+          }),
+        ]),
+      )
+      expect(
+        facts.some(
+          (fact) =>
+            fact.childId === logicalIdOf(child, 'Child') &&
+            fact.parentId === logicalIdOf(qualified, 'Base') &&
+            fact.importProvenance !== undefined,
+        ),
+      ).toBe(false)
+    })
+
+    it('given a class Helper and a function Helper, when Child extends Helper, then EXTENDS targets the class', () => {
+      const session = new InMemoryIndexSession()
+      const helper = registerAnalyzed(
+        session,
+        'ws:src/Helper.php',
+        `<?php\nnamespace App\\Demo;\nclass Helper {}\nfunction Helper() {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Helper {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(helper, 'Helper').id)
+    })
+
+    it('given the only Parent is a test file, when a production child extends Parent, then no EXTENDS is emitted', () => {
+      const productionSession = new InMemoryIndexSession()
+      registerAnalyzed(
+        productionSession,
+        'ws:tests/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+        'test',
+      )
+      const productionChild = registerAnalyzed(
+        productionSession,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(productionChild, productionSession)).toEqual([])
+
+      const testCallerSession = new InMemoryIndexSession()
+      const sourceParent = registerAnalyzed(
+        testCallerSession,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const testChild = registerAnalyzed(
+        testCallerSession,
+        'ws:tests/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass TestChild extends Parent {}\n`,
+        'test',
+      )
+      const edges = hierarchyOf(testChild, testCallerSession)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(sourceParent, 'Parent').id)
+    })
+
+    it('given Parent in ws-a, when a ws-b child extends Parent, then no EXTENDS crosses the workspace', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(
+        session,
+        'ws-a:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws-b:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(child, session)).toEqual([])
+    })
+
+    it('given a global Parent in ws-a, when a ws-b namespaced child extends \\Parent, then no EXTENDS crosses the workspace', () => {
+      const session = new InMemoryIndexSession()
+      registerAnalyzed(session, 'ws-a:src/Parent.php', `<?php\nclass Parent {}\n`)
+      const child = registerAnalyzed(
+        session,
+        'ws-b:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends \\Parent {}\n`,
+      )
+      expect(hierarchyOf(child, session)).toEqual([])
+    })
+
+    it('given a compact session, when unique same-namespace extends and \\Parent are resolved, then edges emit without parent typeInfos', () => {
+      const session = new InMemoryIndexSession({ compactMemory: true })
+      const parent = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      const globalParent = registerAnalyzed(
+        session,
+        'ws:src/GlobalParent.php',
+        `<?php\nclass Parent {}\n`,
+      )
+      const leadingChild = registerAnalyzed(
+        session,
+        'ws:src/Leading.php',
+        `<?php\nnamespace App\\Demo;\nclass Leading extends \\Parent {}\n`,
+      )
+      expect(session.getAnalysis('ws:src/Parent.php')?.parserState).toBeUndefined()
+      expect(hierarchyOf(child, session)[0]?.target).toBe(symbolNamed(parent, 'Parent').id)
+      expect(hierarchyOf(leadingChild, session)[0]?.target).toBe(
+        symbolNamed(globalParent, 'Parent').id,
+      )
+    })
+
+    it('given a compact session and a unique same-namespace Parent, when the child extends Parent without use, then a hierarchy resolution step is recorded', () => {
+      const session = new InMemoryIndexSession({ compactMemory: true })
+      const parent = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(parent, 'Parent').id)
+      expect(edges[0]?.metadata?.['reason']).toBe('php-same-namespace')
+      expect(session.getResolutionSteps()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fromId: logicalIdOf(child, 'Child'),
+            toId: logicalIdOf(parent, 'Parent'),
+            kind: 'extends:0',
+          }),
+        ]),
+      )
+    })
+
+    it('given a compact session and a unique global Parent, when a namespaced child extends \\Parent, then a hierarchy resolution step is recorded', () => {
+      const session = new InMemoryIndexSession({ compactMemory: true })
+      const parent = registerAnalyzed(session, 'ws:src/Parent.php', `<?php\nclass Parent {}\n`)
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends \\Parent {}\n`,
+      )
+      const edges = hierarchyOf(child, session)
+      expect(edges).toHaveLength(1)
+      expect(edges[0]?.target).toBe(symbolNamed(parent, 'Parent').id)
+      expect(edges[0]?.metadata?.['reason']).toBe('php-global-namespace')
+      expect(session.getResolutionSteps()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fromId: logicalIdOf(child, 'Child'),
+            toId: logicalIdOf(parent, 'Parent'),
+            kind: 'extends:0',
+          }),
+        ]),
+      )
+    })
+
+    it('given a hydrated parent, when only the child is reanalyzed, then namespaced and global parents still resolve', () => {
+      const first = new InMemoryIndexSession()
+      const namespacedParent = registerAnalyzed(
+        first,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const compact = new InMemoryIndexSession({ compactMemory: true })
+      compact.hydratePersistedFile(
+        {
+          path: 'ws:src/Parent.php',
+          projectRelativePath: 'src/Parent.php',
+          language: 'php',
+          contentHash: 'abc',
+          workspace: 'ws',
+          category: 'source',
+          namespace: namespacedParent.namespace,
+          namespaceSeparator: namespacedParent.namespaceSeparator,
+        },
+        namespacedParent.symbols,
+      )
+      expect(compact.getAnalysis('ws:src/Parent.php')).toBeDefined()
+      expect(compact.getAnalysis('ws:src/Parent.php')?.namespace).toBe('App\\Demo')
+      const namespacedChild = registerAnalyzed(
+        compact,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      expect(hierarchyOf(namespacedChild, compact)[0]?.target).toBe(
+        symbolNamed(namespacedParent, 'Parent').id,
+      )
+
+      const globalFirst = new InMemoryIndexSession()
+      const globalParent = registerAnalyzed(
+        globalFirst,
+        'ws:src/GlobalParent.php',
+        `<?php\nclass Parent {}\n`,
+      )
+      const globalCompact = new InMemoryIndexSession({ compactMemory: true })
+      globalCompact.hydratePersistedFile(
+        {
+          path: 'ws:src/GlobalParent.php',
+          projectRelativePath: 'src/GlobalParent.php',
+          language: 'php',
+          contentHash: 'abc',
+          workspace: 'ws',
+          category: 'source',
+        },
+        globalParent.symbols,
+      )
+      expect(globalCompact.getAnalysis('ws:src/GlobalParent.php')).toBeDefined()
+      expect(globalCompact.getAnalysis('ws:src/GlobalParent.php')?.namespace).toBeUndefined()
+      const leadingChild = registerAnalyzed(
+        globalCompact,
+        'ws:src/Leading.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends \\Parent {}\n`,
+      )
+      expect(hierarchyOf(leadingChild, globalCompact)[0]?.target).toBe(
+        symbolNamed(globalParent, 'Parent').id,
+      )
+    })
+
+    it('given mixed namespaced, global, and hydrated parents, when Pass 2 runs twice, then hierarchy candidate groups are cached once', () => {
+      const first = new InMemoryIndexSession()
+      const hydratedParent = registerAnalyzed(
+        first,
+        'ws:src/Hydrated.php',
+        `<?php\nclass Hydrated {}\n`,
+      )
+      const session = new InMemoryIndexSession({ compactMemory: true })
+      session.hydratePersistedFile(
+        {
+          path: 'ws:src/Hydrated.php',
+          projectRelativePath: 'src/Hydrated.php',
+          language: 'php',
+          contentHash: 'abc',
+          workspace: 'ws',
+          category: 'source',
+        },
+        hydratedParent.symbols,
+      )
+      expect(session.getAnalysis('ws:src/Hydrated.php')).toBeDefined()
+      expect(session.getAnalysis('ws:src/Hydrated.php')?.namespace).toBeUndefined()
+      registerAnalyzed(session, 'ws:src/GlobalParent.php', `<?php\nclass Parent {}\n`)
+      const namespacedChild = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends \\Parent {}\n`,
+      )
+      const hydratedChild = registerAnalyzed(
+        session,
+        'ws:src/UsesHydrated.php',
+        `<?php\nclass UsesHydrated extends Hydrated {}\n`,
+      )
+      hierarchyOf(namespacedChild, session)
+      const cached = session.getAdapterState('php-hierarchy-candidate-groups')
+      expect(cached).toBeDefined()
+      hierarchyOf(hydratedChild, session)
+      expect(session.getAdapterState('php-hierarchy-candidate-groups')).toBe(cached)
+      expect(hierarchyOf(hydratedChild, session)[0]?.target).toBe(
+        symbolNamed(hydratedParent, 'Hydrated').id,
+      )
+    })
+
+    it('given a hierarchy clause, when Pass 2 builds relations, then candidate groups perform no filesystem I/O', () => {
+      const session = new InMemoryIndexSession()
+      const parent = registerAnalyzed(
+        session,
+        'ws:src/Parent.php',
+        `<?php\nnamespace App\\Demo;\nclass Parent {}\n`,
+      )
+      const child = registerAnalyzed(
+        session,
+        'ws:src/Child.php',
+        `<?php\nnamespace App\\Demo;\nclass Child extends Parent {}\n`,
+      )
+      const readSpy = vi.spyOn(fs, 'readFileSync')
+      const existsSpy = vi.spyOn(fs, 'existsSync')
+      const realpathSpy = vi.spyOn(fs, 'realpathSync')
+      try {
+        const edges = hierarchyOf(child, session)
+        expect(readSpy).not.toHaveBeenCalled()
+        expect(existsSpy).not.toHaveBeenCalled()
+        expect(realpathSpy).not.toHaveBeenCalled()
+        expect(edges).toHaveLength(1)
+        expect(edges[0]?.target).toBe(symbolNamed(parent, 'Parent').id)
+        expect(session.getAdapterState('php-hierarchy-candidate-groups')).toBeDefined()
+      } finally {
+        readSpy.mockRestore()
+        existsSpy.mockRestore()
+        realpathSpy.mockRestore()
+      }
+    })
+  })
+
   describe('imported hierarchy provenance', () => {
     it('pairs each persisted EXTENDS edge with exactly one matching shared fact', () => {
       const session = new InMemoryIndexSession()
@@ -3233,9 +4212,9 @@ describe('PHP imported clause-name ranges', () => {
     const edges = hierarchyRanges(
       'php',
       {
-        'ws:I.php': '<?php\ninterface I {}\n',
-        'ws:T.php': '<?php\ntrait T {}\n',
-        'ws:C.php': `<?php\n${classLine}\n${useLine}\n}\n`,
+        'ws:I.php': '<?php\nnamespace Iface;\ninterface I {}\n',
+        'ws:T.php': '<?php\nnamespace Traits;\ntrait T {}\n',
+        'ws:C.php': `<?php\nuse Iface\\I;\nuse Traits\\T;\n${classLine}\n${useLine}\n}\n`,
       },
       'ws:C.php',
       (session) =>
@@ -3249,11 +4228,11 @@ describe('PHP imported clause-name ranges', () => {
       expect.arrayContaining([
         expect.objectContaining({
           type: RelationType.Implements,
-          range: at(2, classLine, 'I'),
+          range: at(4, classLine, 'I'),
         }),
         expect.objectContaining({
           type: RelationType.UsesType,
-          range: at(3, useLine, 'T'),
+          range: at(5, useLine, 'T'),
         }),
       ]),
     )

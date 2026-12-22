@@ -336,7 +336,8 @@ Opening storage checks the schema version before any DDL runs and the column sha
 every ordinary table after it. Storage uses schema version 16, which persists nullable
 `files.namespace` and `files.namespace_separator` columns so that files hydrated from the
 store contribute their qualified names during incremental indexing without needing
-re-analysis. An existing database at schema version 15 or earlier lacks these columns and
+re-analysis. Hydration also stores compact analysis even when the persisted file has no
+namespace, so language and symbols remain available for Pass 2. An existing database at schema version 15 or earlier lacks these columns and
 opening it raises a `GraphStorageRecoveryRequiredError` with reason `'SCHEMA_INCOMPATIBLE'`,
 exactly like an older version. It is recovered by `graph index` (or `graph index --force`),
 which recreates storage and rebuilds the graph. `recreate()` removes only the database
@@ -393,6 +394,24 @@ one shared hierarchy fact. Both carry the parser range of the written clause exp
 (`Base` in `class C(Base)`, the heritage type in `extends ns.Base`, the name in PHP
 `extends`/`implements`/`use`), not the range of the whole child declaration, so two bases of
 one class never share a range.
+
+PHP also resolves an unqualified hierarchy name to exactly one class-like declaration on the
+applicable namespace surface of the same workspace. That fallback runs only when there is no
+matching class-like `use` import, including simple, qualified, aliased, and grouped class-like
+`use` forms, and after a same-file declaration miss. An unresolved matching class-like `use`
+emits no fallback. `use function` and `use const` do not occupy that class-hierarchy step.
+A leading-backslash global name such as `\Parent` uses the global-namespace surface and does
+not consult a `use` alias of the short name. A relative qualified name such as `Other\Base`,
+and a nested leading-backslash name such as `\A\Base`, stay on the qualified-name path.
+When the calling file declares a namespace, a relative name such as `Other\Base` is looked
+up with the current-namespace prefix. A namespaced caller does not treat `Other\Base` as an
+unqualified `Base`.
+A qualified-name hierarchy hit with no matching class-like `use` is unique identity resolution
+through the exact qualified-name map, including a match in another workspace. Import
+provenance kind `import` is written only when a matching class-like `use` resolved to that
+hierarchy target. Fallback edges are unique same-workspace resolution and carry no import
+provenance. A no-`use` qualified-name edge carries no import provenance. A resolved matching
+class-like `use` still writes import provenance.
 
 ### Public and local bindings
 

@@ -163,6 +163,39 @@ const PHP_INDEXED_KINDS: ReadonlySet<string> = new Set([
 /** Session state key caching workspace-scoped namespace-to-symbols groups for Pass 2. */
 const PHP_NAMESPACE_SYMBOL_GROUPS_KEY = 'php-namespace-symbol-groups'
 
+/** Session state key caching class-like hierarchy candidates for Pass 2. */
+const PHP_HIERARCHY_CANDIDATE_GROUPS_KEY = 'php-hierarchy-candidate-groups'
+
+/** Empty string is the global-namespace surface. */
+type PhpHierarchySurface = string
+
+/** Workspace-keyed class-like hierarchy candidates grouped by namespace surface and simple name. */
+interface PhpHierarchyCandidateGroups {
+  readonly byWorkspace: ReadonlyMap<
+    string,
+    ReadonlyMap<PhpHierarchySurface, ReadonlyMap<string, readonly SymbolNode[]>>
+  >
+}
+
+/**
+ * Returns whether a written hierarchy name is a leading-backslash global simple name.
+ * `\Parent` is a global-surface lookup. `\A\Base` and `Other\Base` are not.
+ * @param written - Clause spelling.
+ * @returns True for names such as `\Parent`. False for `\A\Base` and `Other\Base`.
+ */
+function isPhpLeadingBackslashSimpleName(written: string): boolean {
+  return written.startsWith('\\') && !written.slice(1).includes('\\') && written.length > 1
+}
+
+/**
+ * Returns the simple name of a leading-backslash global spelling.
+ * @param written - Spelling that starts with `\` and contains no further `\`.
+ * @returns The remainder after the leading `\`.
+ */
+function phpLeadingBackslashSimpleName(written: string): string {
+  return written.slice(1)
+}
+
 /**
  * Returns whether a symbol kind represents a PHP class-like type declaration.
  * @param kind - Symbol kind to check.
@@ -1580,6 +1613,97 @@ function inspectComposerManifest(
 }
 
 /**
+ * Returns whether a PHP `use` declaration or clause imports the function or constant namespace.
+ * @param node - A `namespace_use_declaration` or `namespace_use_clause`.
+ * @returns True when a direct child is `function` or `const`.
+ */
+function isPhpFunctionOrConstUse(node: SgNode): boolean {
+  return node.children().some((child) => {
+    const kind = nodeKind(child)
+    return kind === 'function' || kind === 'const'
+  })
+}
+
+/**
+ * Collects class-like `namespace_use_clause` nodes from a `use` declaration.
+ * Includes direct clauses and clauses nested under a `namespace_use_group`.
+ * @param declaration - A `namespace_use_declaration`.
+ * @returns Class-like use clauses in source order.
+ */
+function collectPhpClassLikeUseClauses(declaration: SgNode): SgNode[] {
+  const clauses: SgNode[] = []
+  for (const child of declaration.children()) {
+    const kind = nodeKind(child)
+    if (kind === 'namespace_use_clause') {
+      clauses.push(child)
+      continue
+    }
+    if (kind !== 'namespace_use_group') continue
+    for (const groupChild of child.children()) {
+      if (nodeKind(groupChild) === 'namespace_use_clause') clauses.push(groupChild)
+    }
+  }
+  return clauses
+}
+
+/**
+ * Reads the namespace prefix of a grouped PHP `use` declaration.
+ * @param declaration - A `namespace_use_declaration`.
+ * @returns The `namespace_name` text, or an empty string when the declaration is not grouped.
+ */
+function phpNamespaceUseGroupPrefix(declaration: SgNode): string {
+  const hasGroup = declaration.children().some((child) => nodeKind(child) === 'namespace_use_group')
+  if (!hasGroup) return ''
+  const prefix = declaration.children().find((child) => nodeKind(child) === 'namespace_name')
+  return prefix?.text() ?? ''
+}
+
+/**
+ * Reads the imported spelling and optional alias from a class-like PHP `use` clause.
+ * @param clause - A `namespace_use_clause`.
+ * @returns The imported spelling and alias, or undefined when the spelling cannot be read.
+ */
+function parsePhpClassLikeUseClause(
+  clause: SgNode,
+): { importedSpelling: string; alias: string | undefined } | undefined {
+  let importedSpelling: string | undefined
+  let alias: string | undefined
+  let seenAs = false
+  for (const part of clause.children()) {
+    const partKind = nodeKind(part)
+    if (partKind === 'qualified_name') {
+      importedSpelling = part.text()
+    } else if (!part.isNamed() && part.text() === 'as') {
+      seenAs = true
+    } else if (seenAs && partKind === 'name') {
+      alias = part.text()
+    } else if (partKind === 'namespace_aliasing_clause') {
+      for (const aliasChild of part.children()) {
+        if (nodeKind(aliasChild) === 'name') alias = aliasChild.text()
+      }
+    } else if (partKind === 'name' && importedSpelling === undefined && !seenAs) {
+      importedSpelling = part.text()
+    }
+  }
+  if (importedSpelling === undefined) return undefined
+  return { importedSpelling, alias }
+}
+
+/**
+ * Builds the import specifier for a class-like PHP `use` clause.
+ * @param importedSpelling - Clause spelling, which may already be qualified.
+ * @param groupPrefix - Grouped-use namespace prefix, or empty for a non-grouped declaration.
+ * @returns The specifier stored on the import declaration.
+ */
+function phpClassLikeUseSpecifier(importedSpelling: string, groupPrefix: string): string {
+  if (groupPrefix.length === 0) return importedSpelling
+  if (importedSpelling === groupPrefix || importedSpelling.startsWith(`${groupPrefix}\\`)) {
+    return importedSpelling
+  }
+  return `${groupPrefix}\\${importedSpelling}`
+}
+
+/**
  * Language adapter for PHP files using tree-sitter via ast-grep.
  * Extracts functions, classes, methods, interfaces, enums, traits, and constants.
  */
@@ -2290,6 +2414,80 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
+   * Builds or returns the session-cached class-like hierarchy candidate groups.
+   * Includes namespaced files, the global-namespace surface, and hydrated parents
+   * whose analysis has no namespace. Does not read another file's parser state.
+   * @param session - Current indexing session.
+   * @returns Workspace-keyed candidate groups.
+   */
+  private getOrBuildHierarchyCandidateGroups(session: IndexSession): PhpHierarchyCandidateGroups {
+    const cached = session.getAdapterState<PhpHierarchyCandidateGroups>(
+      PHP_HIERARCHY_CANDIDATE_GROUPS_KEY,
+    )
+    if (cached !== undefined) return cached
+
+    const byWorkspace = new Map<string, Map<PhpHierarchySurface, Map<string, SymbolNode[]>>>()
+    for (const filePath of session.getAllFilePaths()) {
+      const analysis = session.getAnalysis(filePath)
+      if (analysis?.language !== 'php') continue
+      if (session.getFileCategory(filePath) === 'test') continue
+      const workspace = splitWorkspaceIdentity(filePath)?.workspace
+      if (workspace === undefined) continue
+
+      const surface: PhpHierarchySurface =
+        analysis.namespace !== undefined && analysis.namespace.length > 0 ? analysis.namespace : ''
+      const symbols = analysis.symbols ?? session.findSymbolsByFile(filePath)
+      let surfaces = byWorkspace.get(workspace)
+      if (surfaces === undefined) {
+        surfaces = new Map<PhpHierarchySurface, Map<string, SymbolNode[]>>()
+        byWorkspace.set(workspace, surfaces)
+      }
+      let names = surfaces.get(surface)
+      if (names === undefined) {
+        names = new Map<string, SymbolNode[]>()
+        surfaces.set(surface, names)
+      }
+      for (const symbol of symbols) {
+        if (symbol.parentId !== undefined) continue
+        if (!isPhpClassLikeKind(symbol.kind)) continue
+        let list = names.get(symbol.name)
+        if (list === undefined) {
+          list = []
+          names.set(symbol.name, list)
+        }
+        list.push(symbol)
+      }
+    }
+
+    const groups: PhpHierarchyCandidateGroups = { byWorkspace }
+    session.setAdapterState(PHP_HIERARCHY_CANDIDATE_GROUPS_KEY, groups)
+    return groups
+  }
+
+  /**
+   * Looks up exactly one class-like candidate on one workspace surface.
+   * Zero or more than one candidate yields no fallback target. Clause kind is not a filter.
+   * @param session - Current indexing session.
+   * @param workspace - Caller workspace.
+   * @param surface - Declared namespace, or `''` for the global surface.
+   * @param simpleName - Unqualified type name.
+   * @returns The unique candidate id, or undefined when the count is not one.
+   */
+  private lookupUniqueHierarchyCandidate(
+    session: IndexSession,
+    workspace: string,
+    surface: PhpHierarchySurface,
+    simpleName: string,
+  ): string | undefined {
+    const candidates = this.getOrBuildHierarchyCandidateGroups(session)
+      .byWorkspace.get(workspace)
+      ?.get(surface)
+      ?.get(simpleName)
+    if (candidates === undefined || candidates.length !== 1) return undefined
+    return candidates[0]?.id
+  }
+
+  /**
    * Appends CALLS or CONSTRUCTS for unqualified names that exist once in the file namespace.
    * Skips names already bound by a same-file declaration or a use import.
    * @param analysis - Analysis of the calling file.
@@ -2395,6 +2593,8 @@ export class PhpLanguageAdapter implements LanguageAdapter {
 
   /**
    * Extracts hierarchy relations from state.
+   * Target selection is `importedId ?? qualifiedId ?? localTarget ?? fallbackId`.
+   * Import provenance is attached only when a resolved class-like `use` produced `importedId`.
    * @param analysis - File analysis.
    * @param context - Relation build context.
    * @returns Array of hierarchy relations.
@@ -2413,14 +2613,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
 
     for (const info of infos) {
       for (const [precedence, parentName] of info.extendsNames.entries()) {
-        const { importedId, localTarget } = this.resolveWrittenType(
-          parentName,
-          analysis,
-          context,
-          infos,
-          infoByName,
-        )
-        const targetId = importedId ?? localTarget?.symbolId
+        const { importedId, qualifiedId, localTarget, fallbackId, fallbackReason } =
+          this.resolveWrittenType(parentName, analysis, context, infos, infoByName)
+        const targetId = importedId ?? qualifiedId ?? localTarget?.symbolId ?? fallbackId
         if (!targetId) continue
 
         const key = `${info.symbolId}:${RelationType.Extends}:${targetId}`
@@ -2431,15 +2626,17 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               source: info.symbolId,
               target: targetId,
               type: RelationType.Extends,
-              metadata:
-                importedId === targetId && info.extendsRanges[precedence] !== undefined
-                  ? createImportedHierarchyMetadata({
-                      clauseRange: info.extendsRanges[precedence],
-                      precedence,
-                      requestedName: parentName,
-                      resolvedTargetSymbolId: targetId,
-                    })
-                  : { precedence },
+              metadata: this.hierarchyClauseMetadata({
+                importedId,
+                qualifiedId,
+                fallbackId,
+                fallbackReason,
+                targetId,
+                precedence,
+                clauseRange: info.extendsRanges[precedence],
+                requestedName: parentName,
+                trait: false,
+              }),
             }),
           )
         }
@@ -2450,14 +2647,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       }
 
       for (const [precedence, contractName] of info.implementsNames.entries()) {
-        const { importedId, localTarget } = this.resolveWrittenType(
-          contractName,
-          analysis,
-          context,
-          infos,
-          infoByName,
-        )
-        const targetId = importedId ?? localTarget?.symbolId
+        const { importedId, qualifiedId, localTarget, fallbackId, fallbackReason } =
+          this.resolveWrittenType(contractName, analysis, context, infos, infoByName)
+        const targetId = importedId ?? qualifiedId ?? localTarget?.symbolId ?? fallbackId
         if (!targetId) continue
 
         const key = `${info.symbolId}:${RelationType.Implements}:${targetId}`
@@ -2468,15 +2660,17 @@ export class PhpLanguageAdapter implements LanguageAdapter {
               source: info.symbolId,
               target: targetId,
               type: RelationType.Implements,
-              metadata:
-                importedId === targetId && info.implementsRanges[precedence] !== undefined
-                  ? createImportedHierarchyMetadata({
-                      clauseRange: info.implementsRanges[precedence],
-                      precedence,
-                      requestedName: contractName,
-                      resolvedTargetSymbolId: targetId,
-                    })
-                  : { precedence },
+              metadata: this.hierarchyClauseMetadata({
+                importedId,
+                qualifiedId,
+                fallbackId,
+                fallbackReason,
+                targetId,
+                precedence,
+                clauseRange: info.implementsRanges[precedence],
+                requestedName: contractName,
+                trait: false,
+              }),
             }),
           )
         }
@@ -2487,14 +2681,9 @@ export class PhpLanguageAdapter implements LanguageAdapter {
       }
 
       for (const [precedence, traitName] of info.traitNames.entries()) {
-        const { importedId, localTarget } = this.resolveWrittenType(
-          traitName,
-          analysis,
-          context,
-          infos,
-          infoByName,
-        )
-        const targetId = importedId ?? localTarget?.symbolId
+        const { importedId, qualifiedId, localTarget, fallbackId, fallbackReason } =
+          this.resolveWrittenType(traitName, analysis, context, infos, infoByName)
+        const targetId = importedId ?? qualifiedId ?? localTarget?.symbolId ?? fallbackId
         if (!targetId) continue
         const key = `${info.symbolId}:${RelationType.UsesType}:${targetId}:trait`
         if (seen.has(key)) continue
@@ -2504,18 +2693,17 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             source: info.symbolId,
             target: targetId,
             type: RelationType.UsesType,
-            metadata:
-              importedId === targetId && info.traitRanges[precedence] !== undefined
-                ? {
-                    ...createImportedHierarchyMetadata({
-                      clauseRange: info.traitRanges[precedence],
-                      precedence,
-                      requestedName: traitName,
-                      resolvedTargetSymbolId: targetId,
-                    }),
-                    hierarchyKind: 'trait',
-                  }
-                : { precedence, hierarchyKind: 'trait' },
+            metadata: this.hierarchyClauseMetadata({
+              importedId,
+              qualifiedId,
+              fallbackId,
+              fallbackReason,
+              targetId,
+              precedence,
+              clauseRange: info.traitRanges[precedence],
+              requestedName: traitName,
+              trait: true,
+            }),
           }),
         )
       }
@@ -2525,15 +2713,98 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
+   * Builds hierarchy relation metadata for an import, a qualified-name hit, a fallback, or a same-file target.
+   * Import provenance is written only for a resolved matching class-like `use`. A qualified-name hit
+   * carries precedence and optional source range without import provenance. Fallback edges never set
+   * import provenance kind `import`.
+   * @param input - Resolved hierarchy clause evidence.
+   * @param input.importedId - Target proven by a resolved class-like `use` of an unqualified name.
+   * @param input.qualifiedId - Target proven by the qualified-name map, when proven.
+   * @param input.fallbackId - Unique same-workspace fallback target, when proven.
+   * @param input.fallbackReason - Fallback reason for same-namespace or global lookup.
+   * @param input.targetId - Chosen physical target id.
+   * @param input.precedence - Clause precedence.
+   * @param input.clauseRange - Parser range of the written name, when recorded.
+   * @param input.requestedName - Written clause spelling.
+   * @param input.trait - Whether the relation is trait use.
+   * @returns Relation metadata for the hierarchy edge.
+   */
+  private hierarchyClauseMetadata(input: {
+    readonly importedId: string | undefined
+    readonly qualifiedId: string | undefined
+    readonly fallbackId: string | undefined
+    readonly fallbackReason: 'php-same-namespace' | 'php-global-namespace' | undefined
+    readonly targetId: string
+    readonly precedence: number
+    readonly clauseRange: SourceRange | undefined
+    readonly requestedName: string
+    readonly trait: boolean
+  }): Readonly<Record<string, unknown>> {
+    if (input.importedId === input.targetId && input.clauseRange !== undefined) {
+      const imported = createImportedHierarchyMetadata({
+        clauseRange: input.clauseRange,
+        precedence: input.precedence,
+        requestedName: input.requestedName,
+        resolvedTargetSymbolId: input.targetId,
+      })
+      return input.trait ? { ...imported, hierarchyKind: 'trait' } : imported
+    }
+    if (input.fallbackId === input.targetId) {
+      return {
+        precedence: input.precedence,
+        ...(input.fallbackReason !== undefined ? { reason: input.fallbackReason } : {}),
+        ...(input.clauseRange !== undefined
+          ? {
+              sourceRange: {
+                startLine: input.clauseRange.startLine,
+                startColumn: input.clauseRange.startColumn,
+                endLine: input.clauseRange.endLine,
+                endColumn: input.clauseRange.endColumn,
+              },
+            }
+          : {}),
+        ...(input.trait ? { hierarchyKind: 'trait' } : {}),
+      }
+    }
+    if (input.qualifiedId === input.targetId) {
+      return {
+        precedence: input.precedence,
+        ...(input.clauseRange !== undefined
+          ? {
+              sourceRange: {
+                startLine: input.clauseRange.startLine,
+                startColumn: input.clauseRange.startColumn,
+                endLine: input.clauseRange.endLine,
+                endColumn: input.clauseRange.endColumn,
+              },
+            }
+          : {}),
+        ...(input.trait ? { hierarchyKind: 'trait' } : {}),
+      }
+    }
+    return input.trait
+      ? { precedence: input.precedence, hierarchyKind: 'trait' }
+      : { precedence: input.precedence }
+  }
+
+  /**
    * Resolves a hierarchy name exactly as written in the source.
-   * Unqualified names use imports and same-file types. Qualified names resolve through the
-   * namespace-qualified symbol map only, so `Other\\Base` never matches an unrelated `Base`.
+   * Unqualified names use a matching class-like `use` import, then a same-file type, then exactly one
+   * same-workspace class-like declaration on the applicable namespace surface. A written matching
+   * class-like `use` occupies that first step even when the import target is unresolved, including
+   * simple, qualified, aliased, and grouped class-like uses. An unresolved matching class-like `use`
+   * emits no fallback. `use function` and `use const` do not occupy that step. A leading-backslash
+   * simple name such as `\Parent` uses the global surface and does not treat a `use` alias of the
+   * short name as a match. Relative names such as `Other\Base` stay on the qualified-name path.
+   * A qualified-name identity hit is returned as `qualifiedId`. `importedId` is reserved for a
+   * resolved matching class-like `use` of an unqualified name. A no-`use` qualified-name hit is
+   * not an import. Fallback targets are not imports.
    * @param written - Type name spelling from the extends/implements/use clause.
    * @param analysis - Analyzed file carrying its namespace and `use` imports.
    * @param context - Relation build context holding resolved imports and the session.
    * @param infos - Same-file type declarations.
    * @param infoByName - Same-file type declarations keyed by simple name.
-   * @returns The imported target id and same-file target, when proven.
+   * @returns The imported target id, qualified-name target id, same-file target, and optional fallback target.
    */
   private resolveWrittenType(
     written: string,
@@ -2541,13 +2812,83 @@ export class PhpLanguageAdapter implements LanguageAdapter {
     context: RelationBuildContext,
     infos: readonly SerializedPhpTypeInfo[],
     infoByName: ReadonlyMap<string, SerializedPhpTypeInfo>,
-  ): { importedId: string | undefined; localTarget: SerializedPhpTypeInfo | undefined } {
-    if (!written.includes('\\')) {
+  ): {
+    importedId: string | undefined
+    qualifiedId: string | undefined
+    localTarget: SerializedPhpTypeInfo | undefined
+    fallbackId: string | undefined
+    fallbackReason: 'php-same-namespace' | 'php-global-namespace' | undefined
+  } {
+    const emptyFallback = {
+      qualifiedId: undefined,
+      fallbackId: undefined,
+      fallbackReason: undefined,
+    } as const
+
+    if (isPhpLeadingBackslashSimpleName(written)) {
+      const simpleName = phpLeadingBackslashSimpleName(written)
+      const callerIsGlobal = analysis.namespace === undefined || analysis.namespace.length === 0
+      const localTarget = callerIsGlobal ? infoByName.get(simpleName) : undefined
+      if (localTarget !== undefined) {
+        return { importedId: undefined, localTarget, ...emptyFallback }
+      }
+      const workspace = splitWorkspaceIdentity(analysis.filePath)?.workspace
+      const fallbackId =
+        workspace === undefined
+          ? undefined
+          : this.lookupUniqueHierarchyCandidate(context.session, workspace, '', simpleName)
       return {
-        importedId: context.resolvedImports.importMap.get(written),
-        localTarget: infoByName.get(written),
+        importedId: undefined,
+        localTarget: undefined,
+        fallbackId,
+        fallbackReason: fallbackId === undefined ? undefined : 'php-global-namespace',
+        qualifiedId: undefined,
       }
     }
+
+    if (!written.includes('\\')) {
+      const matchingUse = analysis.imports.find(
+        (declaration) =>
+          declaration.kind === ImportDeclarationKind.Named && declaration.localName === written,
+      )
+      const importedId = context.resolvedImports.importMap.get(written)
+      const localTarget = infoByName.get(written)
+      if (matchingUse !== undefined) {
+        if (importedId !== undefined) {
+          return { importedId, localTarget, ...emptyFallback }
+        }
+        return { importedId: undefined, localTarget: undefined, ...emptyFallback }
+      }
+      if (localTarget !== undefined) {
+        return { importedId: undefined, localTarget, ...emptyFallback }
+      }
+      const workspace = splitWorkspaceIdentity(analysis.filePath)?.workspace
+      if (workspace === undefined) {
+        return { importedId: undefined, localTarget: undefined, ...emptyFallback }
+      }
+      const declaredNamespace = analysis.namespace
+      const namespaced = declaredNamespace !== undefined && declaredNamespace.length > 0
+      const surface = namespaced ? declaredNamespace : ''
+      const fallbackId = this.lookupUniqueHierarchyCandidate(
+        context.session,
+        workspace,
+        surface,
+        written,
+      )
+      return {
+        importedId: undefined,
+        localTarget: undefined,
+        fallbackId,
+        fallbackReason:
+          fallbackId === undefined
+            ? undefined
+            : namespaced
+              ? 'php-same-namespace'
+              : 'php-global-namespace',
+        qualifiedId: undefined,
+      }
+    }
+
     let qualified: string
     if (written.startsWith('\\')) {
       qualified = written.slice(1)
@@ -2561,11 +2902,14 @@ export class PhpLanguageAdapter implements LanguageAdapter {
             ? `${analysis.namespace}\\${written}`
             : written
     }
-    const importedId = context.session.findSymbolByQualifiedName(qualified)
+    const qualifiedId = context.session.findSymbolByQualifiedName(qualified)
     return {
-      importedId,
+      importedId: undefined,
+      qualifiedId,
       localTarget:
-        importedId === undefined ? undefined : infos.find((info) => info.symbolId === importedId),
+        qualifiedId === undefined ? undefined : infos.find((info) => info.symbolId === qualifiedId),
+      fallbackId: undefined,
+      fallbackReason: undefined,
     }
   }
 
@@ -3287,40 +3631,27 @@ export class PhpLanguageAdapter implements LanguageAdapter {
   }
 
   /**
-   * Extracts namespace `use` import declarations from the pre-built AST index.
+   * Extracts class-like namespace `use` import declarations from the pre-built AST index.
+   * Records simple, qualified, aliased, and grouped class-like `use` forms. Omits
+   * `use function` and `use const` declarations so they do not occupy class-hierarchy step 1.
    * @param astIndex - Pre-built single-pass AST kind index.
    * @param imports - Mutable imports array to populate.
    */
   private extractNamespaceUse(astIndex: AstKindIndex, imports: ImportDeclaration[]): void {
-    for (const child of astIndex.get('namespace_use_declaration')) {
-      for (const clauseChild of child.children()) {
-        if (nodeKind(clauseChild) !== 'namespace_use_clause') continue
-
-        let qualifiedName: string | undefined
-        let alias: string | undefined
-        let seenAs = false
-        for (const part of clauseChild.children()) {
-          const partKind = nodeKind(part)
-          if (partKind === 'qualified_name') {
-            qualifiedName = part.text()
-          } else if (!part.isNamed() && part.text() === 'as') {
-            seenAs = true
-          } else if (seenAs && partKind === 'name') {
-            alias = part.text()
-          } else if (partKind === 'namespace_aliasing_clause') {
-            for (const aliasChild of part.children()) {
-              if (nodeKind(aliasChild) === 'name') alias = aliasChild.text()
-            }
-          }
-        }
-
-        if (!qualifiedName) continue
-        const segments = qualifiedName.split('\\')
-        const originalName = segments[segments.length - 1] ?? qualifiedName
+    for (const declaration of astIndex.get('namespace_use_declaration')) {
+      if (isPhpFunctionOrConstUse(declaration)) continue
+      const groupPrefix = phpNamespaceUseGroupPrefix(declaration)
+      for (const clause of collectPhpClassLikeUseClauses(declaration)) {
+        if (isPhpFunctionOrConstUse(clause)) continue
+        const parsed = parsePhpClassLikeUseClause(clause)
+        if (parsed === undefined) continue
+        const specifier = phpClassLikeUseSpecifier(parsed.importedSpelling, groupPrefix)
+        const segments = specifier.split('\\')
+        const originalName = segments[segments.length - 1] ?? specifier
         imports.push({
           originalName,
-          localName: alias ?? originalName,
-          specifier: qualifiedName,
+          localName: parsed.alias ?? originalName,
+          specifier,
           isRelative: false,
           kind: ImportDeclarationKind.Named,
         })

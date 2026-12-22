@@ -102,6 +102,42 @@ Reference facts SHALL identify child and ancestor, contract, or trait logical ow
 
 Trait aliases and `insteadof` conflict adaptation SHALL affect member identity and precedence only when fully parsed and represented. Until then, a trait conflict or adaptation-dependent lookup SHALL remain ambiguous or unresolved and MUST NOT select an arbitrary trait member. A `use` namespace import MUST NOT be confused with trait use.
 
+### Requirement: PHP unqualified and global hierarchy resolution
+
+The adapter SHALL resolve an `extends`, `implements`, or trait-use name that contains no `\` and has no matching class-like `use` import, and a leading-backslash global name such as `\Parent`, to a physical hierarchy target when PHP semantics identify exactly one declaration.
+
+An unqualified name SHALL resolve in this order:
+
+1. A matching class-like `use` import.
+2. A same-file class-like declaration of that simple name.
+3. Exactly one indexed top-level class, interface, trait, or enum of that simple name on the applicable namespace surface, in the caller's workspace.
+
+A matching class-like `use` import is the written class-like import of that local name. That includes a simple `use Parent;`, a qualified `use Other\Ns\Parent;`, an aliased `use Other\Ns\Missing as Parent;`, and a grouped `use Other\Ns\{Missing as Parent};`. The adapter MUST extract those written class-like `use` forms so they occupy step 1. The adapter MUST treat that import as occupying step 1 even when the import target is unresolved. An unresolved matching class-like `use` MUST NOT fall through to unique same-surface lookup.
+
+`use function` and `use const` import the function or constant namespace. They MUST NOT occupy class-hierarchy step 1 and MUST NOT suppress a unique class-like candidate of the same local name.
+
+A leading-backslash simple name such as `\Parent` SHALL use the global-namespace surface even when the calling file declares a namespace. That lookup MUST NOT consult a `use` alias of the short name. Same-file lookup for `\Parent` SHALL apply only when the calling file has no namespace. Otherwise the adapter SHALL look up exactly one indexed top-level class-like declaration of that simple name on the global-namespace surface of the caller's workspace. `\Parent` is a same-workspace global simple name. It MUST NOT be resolved as an any-workspace qualified-name identity, and the session qualified-name map MUST NOT store a namespace-less simple name such as `Parent`.
+
+The namespace surface SHALL be the file's declared namespace when that namespace is non-empty. When the file has no namespace, the surface SHALL be the global namespace: indexed files in the same workspace that also have no namespace.
+
+Class-like candidates SHALL be top-level symbols of kind class, interface, enum, or trait. PHP traits are class-like candidates; this adapter projects them as `SymbolKind.Type`. A function with the same simple name MUST NOT enter that candidate set and MUST NOT suppress a unique class-like candidate. The adapter MUST NOT apply a further kind filter by clause: `implements` MUST NOT require an interface candidate, and trait use MUST NOT require a trait candidate, beyond the class-like set.
+
+Files registered with category `test` MUST NOT enter the candidate set. A test-category file MAY still be the caller, and MAY resolve to a unique non-test candidate.
+
+The adapter MUST emit the hierarchy edge only when exactly one candidate remains. Zero candidates or more than one candidate MUST emit no edge. A class-like symbol in another workspace MUST NOT count, even when the namespace string and simple name are unique in that other workspace.
+
+A class-like `use` import MUST keep its import target even when exactly one same-namespace or global declaration of the short name also exists. When that import is unresolved, the adapter MUST emit no hierarchy edge for that unqualified clause. A same-file declaration MUST keep resolving through the existing same-file type map, and this requirement MUST NOT add a second edge for that clause.
+
+A relative qualified name that contains `\` and does not start with `\`, such as `Other\Base`, MUST stay on the existing qualified-name path and MUST NOT fall back to unqualified simple-name matching. When the calling file declares a namespace, that relative name SHALL be looked up with the current-namespace prefix, matching existing PHP relative-name resolution. A namespaced caller MUST NOT treat `Other\Base` as an unqualified `Base` on its own surface. A nested leading-backslash name such as `\A\Base` MUST also stay on that qualified-name path.
+
+Import provenance kind `import` SHALL be set only when a matching class-like `use` resolved to that hierarchy target. A qualified-name identity hit with no matching class-like `use` MUST NOT set import provenance kind `import`. When that no-`use` qualified-name lookup emits a hierarchy edge, the edge SHALL carry hierarchy precedence and, when the parser recorded the clause range, that source range. On a non-compact session that emitted edge SHALL have matching shared hierarchy evidence with that range and resolved target.
+
+A fallback edge MUST NOT be recorded as an import. Its metadata MUST NOT set import provenance kind `import`. The edge SHALL carry hierarchy precedence and, when the parser recorded the clause range, that source range. On a non-compact session the fallback edge SHALL have matching shared hierarchy evidence with that range and resolved target. Compact indexing SHALL still record the hierarchy resolution step from child, parent, kind, and precedence. Cross-file `OVERRIDES` derived from the resulting `EXTENDS` and `IMPLEMENTS` edges SHALL follow the existing hierarchy override rules.
+
+This resolution SHALL hold on a full index and on an incremental index in which the parent file was not reanalyzed and is visible through hydrated session symbols and the compact analysis stored for that hydrated file. Hydration SHALL store that compact analysis even when the parent has no namespace, so language and symbols remain available. The adapter MUST NOT require another file's Pass 1 parser state to remain in the compact session.
+
+Pass 2 construction of the class-like hierarchy candidate groups SHALL use session files, compact analysis, and session symbols only. It MUST NOT read the filesystem.
+
 ### Requirement: Public surface and capability truthfulness
 
 Namespace declarations SHALL be addressable through their namespace-qualified logical surfaces. The adapter SHALL not invent module-style public re-export bindings for namespace `use` aliases. It SHALL advertise `hierarchy: true` only while the hierarchy and ordered provenance facts defined here are emitted for supported syntax.
@@ -136,6 +172,7 @@ The PHP language adapter SHALL implement the language-agnostic file-description,
 - **Consolidated Pass 1 AST traversal**: `analyzeFile` MUST collect per-file AST buckets in a single DFS pass rather than running separate full-AST walks across namespace, use, require, symbol, binding, call, and type extractors. `collectPhpScopeVariableWriteCounts` and require extraction MUST each execute at most once per file.
 - **O(1) symbol lookup and cached node reads**: `extractBindingFactsFromData` MUST look up class/promoted-property symbols via indexed maps rather than linear `symbols.find(...)` scans, and `addSymbol`/extractors MUST cache `node.range()` calls.
 - **Session-cached `sameNamespaceRelations` (Pass 2)**: Workspace namespace symbol groups used by `sameNamespaceRelations` MUST be computed once per indexing session and cached via `session.setAdapterState(...)` rather than scanning `session.getAllFilePaths()` for every PHP file.
+- **Session-cached hierarchy candidate groups (Pass 2)**: Class-like candidate groups used to resolve unqualified and leading-backslash hierarchy names MUST be computed once per indexing session and cached on the session rather than scanning every indexed file once per hierarchy clause. Those groups MUST include the global-namespace surface and MUST remain usable when a hydrated parent file has session symbols and compact analysis, including a hydrated file whose compact analysis has no namespace. Building or reusing those groups MUST NOT read the filesystem.
 
 ## Constraints
 

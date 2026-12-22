@@ -17,6 +17,7 @@ import {
   type ProjectWorkspace,
 } from '../../../src/domain/value-objects/index-options.js'
 import { RelationType } from '../../../src/domain/value-objects/relation-type.js'
+import { SymbolKind } from '../../../src/domain/value-objects/symbol-kind.js'
 import { InMemoryGraphStore } from '../../helpers/in-memory-graph-store.js'
 import { makeMockSpecRepository } from '../../helpers/make-mock-spec-repository.js'
 
@@ -542,6 +543,81 @@ export class Repo {
 
       await incrementalStore.close()
       await cleanStore.close()
+    })
+  })
+
+  describe('Scenario: An incremental index hydrates a namespace-less parent', () => {
+    it('given a hydrated namespace-less PHP parent, when only the child is reindexed, then EXTENDS still targets Parent', async () => {
+      const phpDir = join(tempDir, 'php-global-hierarchy')
+      writeFiles(phpDir, {
+        'Parent.php': `<?php
+class Parent {}
+`,
+        'Child.php': `<?php
+class Child extends Parent {}
+`,
+      })
+
+      const incrementalStore = new InMemoryGraphStore(phpDir)
+      await incrementalStore.open()
+      const phpAdapter = new PhpLanguageAdapter()
+      await indexWorkspace(incrementalStore, phpAdapter, phpDir)
+
+      const childPath = join(phpDir, 'Child.php')
+      const original = readFileSync(childPath, 'utf-8')
+      writeFileSync(childPath, `// Modified comment\n\n${original}`)
+
+      await indexWorkspace(incrementalStore, phpAdapter, phpDir)
+
+      const parentClass = (await incrementalStore.findSymbols({ name: 'Parent' })).find(
+        (symbol) => symbol.kind === SymbolKind.Class,
+      )
+      const childClass = (await incrementalStore.findSymbols({ name: 'Child' })).find(
+        (symbol) => symbol.kind === SymbolKind.Class,
+      )
+      expect(parentClass).toBeDefined()
+      expect(childClass).toBeDefined()
+      const extendedTargets = await incrementalStore.getExtendedTargets(childClass!.id)
+      expect(extendedTargets.map((relation) => relation.target)).toContain(parentClass!.id)
+
+      await incrementalStore.close()
+    })
+
+    it('given a hydrated namespace-less PHP parent, when only the namespaced child writing extends \\Parent is reindexed, then EXTENDS still targets Parent', async () => {
+      const phpDir = join(tempDir, 'php-global-leading-hierarchy')
+      writeFiles(phpDir, {
+        'Parent.php': `<?php
+class Parent {}
+`,
+        'Child.php': `<?php
+namespace App\\Demo;
+class Child extends \\Parent {}
+`,
+      })
+
+      const incrementalStore = new InMemoryGraphStore(phpDir)
+      await incrementalStore.open()
+      const phpAdapter = new PhpLanguageAdapter()
+      await indexWorkspace(incrementalStore, phpAdapter, phpDir)
+
+      const childPath = join(phpDir, 'Child.php')
+      const original = readFileSync(childPath, 'utf-8')
+      writeFileSync(childPath, `// Modified comment\n\n${original}`)
+
+      await indexWorkspace(incrementalStore, phpAdapter, phpDir)
+
+      const parentClass = (await incrementalStore.findSymbols({ name: 'Parent' })).find(
+        (symbol) => symbol.kind === SymbolKind.Class,
+      )
+      const childClass = (await incrementalStore.findSymbols({ name: 'Child' })).find(
+        (symbol) => symbol.kind === SymbolKind.Class,
+      )
+      expect(parentClass).toBeDefined()
+      expect(childClass).toBeDefined()
+      const extendedTargets = await incrementalStore.getExtendedTargets(childClass!.id)
+      expect(extendedTargets.map((relation) => relation.target)).toContain(parentClass!.id)
+
+      await incrementalStore.close()
     })
   })
 })

@@ -8,6 +8,7 @@ import { type GraphStore } from '../../../src/domain/ports/graph-store.js'
 import { type IndexOptions } from '../../../src/domain/value-objects/index-options.js'
 import { AdapterRegistry } from '../../../src/infrastructure/tree-sitter/adapter-registry.js'
 import { TypeScriptLanguageAdapter } from '../../../src/infrastructure/tree-sitter/typescript-language-adapter.js'
+import { PhpLanguageAdapter } from '../../../src/infrastructure/tree-sitter/php-language-adapter.js'
 import { emptyResolutionManifestSource } from '../../../src/application/ports/resolution-manifest-source.js'
 import { emptyRepositoryRootSource } from '../../../src/application/ports/repository-root-source.js'
 import { NodeWorkspaceAccessibilitySource } from '../../../src/infrastructure/fs/node-workspace-accessibility-source.js'
@@ -187,5 +188,90 @@ export enum UserRole {
     for (const prop of properties) {
       expect(definedTargetIds).toContain(prop.id)
     }
+  })
+})
+
+describe('IndexCodeGraph PHP fallback hierarchy overrides', () => {
+  let tempDir: string
+  let store: GraphStore
+  let registry: AdapterRegistry
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'specd-index-php-hierarchy-'))
+    store = new InMemoryGraphStore(tempDir)
+    await store.open()
+    registry = new AdapterRegistry()
+    registry.register(new PhpLanguageAdapter())
+  })
+
+  afterEach(async () => {
+    await store.close()
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('given a unique same-namespace PHP parent, when the child extends Parent without use, then EXTENDS and OVERRIDES are derived', async () => {
+    const wsDir = createWorkspaceDir(tempDir, 'ws', {
+      [join('src', 'Parent.php')]: `<?php
+namespace App\\Demo;
+class Parent {
+  public function save() {}
+}
+`,
+      [join('src', 'Child.php')]: `<?php
+namespace App\\Demo;
+class Child extends Parent {
+  public function save() {}
+}
+`,
+    })
+
+    const indexer = new IndexCodeGraph(
+      store,
+      registry,
+      emptyResolutionManifestSource,
+      emptyRepositoryRootSource,
+      new NodeWorkspaceAccessibilitySource(),
+    )
+    const options: IndexOptions = {
+      projectRoot: tempDir,
+      vcsRoot: tempDir,
+      workspaces: [
+        {
+          name: 'ws',
+          prefix: null,
+          codeRoot: wsDir,
+          specRepo: makeMockSpecRepository(),
+          ownership: 'owned',
+          isExternal: false,
+        },
+      ],
+      graphConfig: { includePaths: [], workspaces: new Map() },
+    }
+
+    const result = await indexer.execute(options)
+    expect(result.filesIndexed).toBe(2)
+
+    const parentClass = (await store.findSymbols({ name: 'Parent' })).find(
+      (symbol) => symbol.kind === SymbolKind.Class,
+    )
+    const childClass = (await store.findSymbols({ name: 'Child' })).find(
+      (symbol) => symbol.kind === SymbolKind.Class,
+    )
+    expect(parentClass).toBeDefined()
+    expect(childClass).toBeDefined()
+
+    const extendedTargets = await store.getExtendedTargets(childClass!.id)
+    expect(extendedTargets.map((relation) => relation.target)).toContain(parentClass!.id)
+
+    const childSave = (await store.findSymbols({ name: 'save' })).find((symbol) =>
+      symbol.filePath.includes('Child.php'),
+    )
+    const parentSave = (await store.findSymbols({ name: 'save' })).find((symbol) =>
+      symbol.filePath.includes('Parent.php'),
+    )
+    expect(childSave).toBeDefined()
+    expect(parentSave).toBeDefined()
+    const overrideTargets = await store.getOverriddenTargets(childSave!.id)
+    expect(overrideTargets.map((relation) => relation.target)).toContain(parentSave!.id)
   })
 })
