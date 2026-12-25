@@ -1,0 +1,38 @@
+- op: modified
+  description: Gate stack traces on per-invocation diagnostics instead of SPECD_DEBUG or the project log level.
+  selector:
+    type: section
+    matches: 'Requirement: Error message format'
+  content: |
+    User and domain errors (exit code 1) are printed to stderr as a single human-readable line prefixed with `error:`. System errors (exit code 3) are printed to stderr with a `fatal:` prefix followed by the error message.
+
+    A stack trace is printed to stderr only when the invocation requests diagnostics: `-v` / `--verbose` is present, or the `SPECD_LOG_LEVEL` environment variable is `debug` or `trace`. The rule applies to every error, domain and system alike. The project `logging.level` configures the log file and MUST NOT by itself add stack traces to stderr.
+- op: modified
+  description: Emit structured output for unexpected errors and keep logs off stdout.
+  selector:
+    type: section
+    matches: 'Requirement: Structured error output'
+  content: |
+    The CLI SHALL ensure all user-facing errors (validation, format, configuration) use typed error classes that follow the "Specd Error Contract" defined in [`default:_global/error-handling-conventions`](../../_global/error-handling-conventions/spec.md).
+
+    `@specd/cli` SHALL define its own `SpecdCliError` base class (extending `SpecdError`) for CLI-specific errors. Generic `Error` throws MUST be eliminated from formatters, command helpers, and argument validation logic to ensure the global `handleError` can emit structured JSON/TOON output without stack traces.
+
+    When `--format` is `json` or `toon`, an error that does not follow the Specd Error Contract (an unexpected error or a non-error throw) SHALL also be written to stdout as `{ result: "error", code: "UNEXPECTED_ERROR", message, exitCode: 3 }`. Stdout MUST NOT carry log entries or stack traces.
+- op: modified
+  description: Use the shared stack-trace rule.
+  selector:
+    type: section
+    matches: 'Requirement: Guide SDK Command Registration'
+  content: |
+    The CLI MUST register `guide-sdk` as a top-level command, sibling to `guide`:
+
+    - `specd guide-sdk` MUST be resolvable as a top-level command and MUST appear in the root help output alongside the other command families.
+    - The command MUST participate in the standard configuration discovery behaviour: it MUST resolve `specd.yaml` by walking up from the working directory and MUST honour the `--config` override in both its global and local position.
+    - The command MUST follow the standard output conventions: successful output to stdout, errors to stderr.
+    - The command MUST follow the standard exit codes: success `0`, guide domain errors `1`, hook failure and unhandled system errors per the existing contract.
+    - The command MUST follow the standard CLI error convention, rendering expected guide failures as `error: [<CODE>] <message>` and gating stack traces as defined in `Requirement: Error message format`.
+    - The command MUST support the standard `--format` flag and MUST declare its `json` and `toon` output schema in its help text.
+    - The command MUST reject excess positional arguments in the same way as other top-level commands, except where a documented positional argument is defined.
+    - The command MUST back its catalog with the `@specd/guide/sdk` subpath so that the SDK collection is not reachable from the main `@specd/guide` entry point.
+    - The command MUST load the SDK collection lazily, so that a CLI invocation that does not run a `guide-sdk` subcommand does not load the SDK catalog.
+    - The command MUST NOT alter the behaviour of any existing command.

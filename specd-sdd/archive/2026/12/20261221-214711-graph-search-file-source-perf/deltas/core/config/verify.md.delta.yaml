@@ -1,0 +1,23 @@
+- op: modified
+  description: Graph persistence and scratch directories are derived from configPath.
+  selector:
+    type: section
+    matches: 'Scenario: specdPath defaults to repo-local .specd directory'
+  content: |
+    - **GIVEN** `specd.yaml` omits `specdPath`
+    - **WHEN** the config is loaded
+    - **THEN** `specdPath` resolves to `.specd` relative to the config file
+    - **AND** `configPath` resolves to `.specd/config`
+    - **AND** the derived directories are `{configPath}/graph` and `{configPath}/tmp`
+
+- op: modified
+  description: Explicit specdPath still derives graph directories from configPath.
+  selector:
+    type: section
+    matches: 'Scenario: Explicit specdPath stays project-level'
+  content: |
+    - **GIVEN** `specd.yaml` declares `specdPath: custom-specd`
+    - **WHEN** the config is loaded
+    - **THEN** `specdPath` resolves to `custom-specd` relative to the config file
+    - **AND** `configPath` resolves to `custom-specd/config`
+    - **AND** the derived directories are `{configPath}/graph` and `{configPath}/tmp`

@@ -1,0 +1,118 @@
+- op: modified
+  description: Persist project-relative file identity instead of stale config-relative wording.
+  selector:
+    type: section
+    matches: 'Requirement: Minimum graph semantics'
+  content: |
+    Every `GraphStore` implementation SHALL support the code-graph package's minimum persisted semantics, regardless of its backend-specific physical schema or file layout.
+
+    At minimum, the abstract store contract MUST support:
+
+    - file nodes carrying the `FileNode` data needed by indexing, traversal, and CLI queries, including both canonical workspace-prefixed paths and `projectRelativePath`, the full textual **content**, and semantic **category** (`source` | `test` | `ignored`)
+    - symbol nodes carrying the `SymbolNode` data needed by indexing, traversal, and CLI queries
+    - spec nodes carrying the `SpecNode` data needed by spec indexing and search
+    - **document nodes** carrying the `DocumentNode` data (textual non-code resources)
+    - persisted relations for the relation families used by the package: `IMPORTS`, `DEFINES`, `CALLS`, `CONSTRUCTS`, `USES_TYPE`, `EXPORTS`, `DEPENDS_ON`, `COVERS_FILE`, `COVERS_SYMBOL`, `EXTENDS`, `IMPLEMENTS`, and `OVERRIDES`
+    - store-level metadata sufficient to satisfy abstract statistics and derivation-freshness fields such as `lastIndexedAt`, `lastIndexedRef`, and the persisted graph fingerprint
+
+    `COVERS_FILE` and `COVERS_SYMBOL` are the abstract relation families used for requirement-aware graph linkage. `COVERS_FILE` links a spec to a covered implementation file. `COVERS_SYMBOL` links a spec to a covered implementation symbol. A `COVERS_SYMBOL` relation never carries a `stale` flag: a symbol-level link whose symbol no longer resolves to a live logical symbol is not persisted, and the indexer reports it as a `SYMBOL_NOT_FOUND` coverage diagnostic instead.
+
+    The `files` storage SHALL persist the full textual content of indexed source files to enable match-aware snippet extraction without re-reading from disk at query time. It SHALL also persist and index the `category` attribute (defaulting to `'source'`) to support low-latency filtering during graph traversal and search.
+
+    The store MUST provide operations for upserting and removing `DocumentNode` entries, as well as searching them via full-text search.
+
+    The store SHALL support incremental indexing by matching `contentHash` values before updating node properties or relations.
+
+    Backends MAY represent those concepts differently internally, but they MUST preserve the observable semantics exposed by the `GraphStore` API. Storage-agnostic consumers MUST rely on these abstract semantics rather than any backend-specific table, label, or index shape.
+
+- op: modified
+  description: Apply filePattern to document search as well as symbol search.
+  selector:
+    type: section
+    matches: 'Requirement: Search with primary-identity prioritization'
+  content: |
+    `GraphStore` SHALL provide:
+
+    - **`searchSymbols(options: SearchOptions)`** — search symbols using normalized search text and symbol comments, returning results ranked by relevance in descending order
+    - **`searchSpecs(options: SearchOptions)`** — search spec title, description, and content, returning results ranked by relevance in descending order
+    - **`searchDocuments(options: SearchOptions)`** — search document paths and textual content, returning results ranked by relevance in descending order
+    - **`rebuildFtsIndexes(): Promise<void>`** — a store-maintenance hook used by implementations whose search indexes require explicit rebuilding after bulk data changes
+
+    Search results MUST return match-aware **snippets** and the corresponding 1-based **line range** (`startLine` to `endLine`) from the source content.
+
+    Primary identity fields are:
+
+    - **specs** — canonical `specId`
+    - **symbols** — declared symbol `name` and canonical symbol `id`
+
+    Search ranking MUST prioritize primary-identity matches ahead of generic content-only matches, but MUST NOT narrow candidate retrieval to identity fields only. Generic text matching across the backend's searchable fields remains part of discovery.
+
+    Implementations MAY supplement their backend-native full-text candidate set with additional identity-derived candidates when the backend tokenizer would otherwise miss a strong identity hit required by this contract. Identity-aware logic may therefore affect both candidate coverage and final ordering, as long as generic text retrieval remains available.
+
+    Implementations MUST expand query tokens with a shared specd/code-aware lexical policy before applying identity-aware ranking. That expansion is lexical only — it does not classify user intent as “symbol”, “spec”, or “document”.
+
+    Required expansion behavior:
+
+    - preserve each normalized original token
+    - split on whitespace
+    - split useful specd/code separators such as `:`, `/`, `_`, `.`, and `-`
+    - split CamelCase and PascalCase boundaries
+
+    Examples:
+
+    - `core:change` expands to tokens including `core:change`, `core`, and `change`
+    - `ArchiveChange` expands to tokens including `archivechange`, `archive`, and `change`
+
+    Required observable ordering:
+
+    - **Exact canonical identity match** — prioritized first in its category.
+    - **Exact primary-name or alternate identity match** — prioritized ahead of body-only/comment-only/content-only matches.
+    - **Primary-identity prefix, suffix, or substring token match** — prioritized ahead of results whose relevance comes only from generic description, comment, or body-content frequency.
+    - **Structured identity component or path-component match** — prioritized ahead of arbitrary substring-only matches on the same identity field.
+
+    When a backend compares expanded query tokens against selected identity fields, token-strength MUST follow this order:
+
+    1. exact token match: `x`
+    2. prefix token match: `x%`
+    3. suffix token match: `%x`
+    4. substring token match: `%x%`
+
+    For structured identities such as spec ids and paths, a real component match (for example `core` in `core:change`) MUST rank above an arbitrary substring match (for example `core` in `score`).
+
+    When multiple expanded query tokens match the same candidate's selected identity fields, that higher token coverage MUST improve ranking ahead of candidates matching fewer identity tokens.
+
+    This means, for example:
+
+    - a spec whose `specId` contains the queried capability path MUST outrank unrelated specs that match only because the same word appears many times in their content
+    - a symbol whose declared name matches the query intent MUST outrank symbols that match only through attached comments
+    - a document whose path identity matches the query intent MUST outrank documents that match only through body text
+
+    `SearchOptions` is a value object with:
+
+    - **`query`** — the search query string (required)
+    - **`limit`** — maximum results to return (default `20`)
+    - **`kind`** — filter symbols by `SymbolKind` (symbols only)
+    - **`filePattern`** — filter symbols and documents by file path glob (supports `*` wildcards, case-insensitive)
+    - **`workspace`** — filter results to a single workspace
+    - **`excludePaths`** — array of glob patterns to exclude by file path (supports `*` wildcards, case-insensitive)
+    - **`excludeWorkspaces`** — array of workspace names to exclude
+
+    All filters (kind, filePattern, workspace, excludePaths, excludeWorkspaces) are applied before the result limit. `searchSymbols` and `searchDocuments` SHALL honour `filePattern` against the canonical path and `projectRelativePath`. In `filePattern`, `*` is the only wildcard and every other character matches literally. Score calculation and index-maintenance strategy are implementation concerns.
+
+    Generic text matching (BM25 or equivalent) SHALL still participate in retrieval and SHALL rank the remaining hits after primary-identity preference is applied.
+
+    - **documents** — canonical `path`, and any persisted alternate path identity such as `projectRelativePath` when the backend exposes it to search
+
+- op: modified
+  description: Describe source-content candidate queries as bounded pages over persisted content, without category-limit or snippet ownership in the store.
+  selector:
+    type: section
+    matches: 'Requirement: Source-content search candidates'
+  content: |
+    `GraphStore` SHALL persist complete symbol construct and selection ranges and SHALL expose a backend-neutral source-content candidate query over persisted `FileNode.content`.
+
+    Candidate input SHALL carry the shared normalized complete query, raw terms, expanded terms, a bounded page size, an optional cursor, path/workspace filters, and exclusions. The page size is a store fetch bound. It is not the caller category limit. A backend MAY clamp the requested page size; the SQLite store SHALL clamp it to 512. When `filePattern` is present, a source-content candidate SHALL remain only when the pattern matches the file canonical path or `projectRelativePath`, with `*` as the only wildcard and every other character literal. The backend SHALL apply this filter inside the candidate query, before the page bound, so that serving a page does not require the store to hand back and re-filter candidates of earlier pages. Candidate output SHALL identify the file, backend relevance, persisted content or precise occurrence evidence, and a next cursor when more candidates remain, so Code Graph can verify and group exact matches without reading files from the live filesystem.
+
+    The candidate query SHALL NOT carry snippet preference. Snippet construction, when requested, SHALL be performed by the Code Graph application use case from persisted `FileNode.content`.
+
+    The Store SHALL use a substring-capable content index for queries of three or more characters and a defined bounded fallback for shorter queries. It MUST NOT scan and return every stored file to the application layer for ordinary searches. Store results are candidates only: cross-category merging, match provenance, symbol-aware suppression, snippet construction, final ranking, grouping, and post-suppression limits belong to the Code Graph application use case.

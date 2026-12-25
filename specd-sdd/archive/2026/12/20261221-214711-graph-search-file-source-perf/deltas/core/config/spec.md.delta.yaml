@@ -1,0 +1,25 @@
+- op: modified
+  description: Align the graph persistence root with the implemented configPath location.
+  selector:
+    type: section
+    matches: 'Requirement: Config path and derived directories'
+  content: |
+    `specd.yaml` MAY declare a top-level `specdPath` field for the specd workspace folder and derived temporary/graph/storage artifacts.
+
+    ```yaml
+    specdPath: .specd
+    ```
+
+    When omitted, `specdPath` defaults to `.specd` relative to the directory containing `specd.yaml`.
+    In memory, `SpecdConfig` is resolved with:
+
+    - `specdPath: string` (absolute path to data directory, e.g. `<projectRoot>/.specd`)
+    - `configPath: string` (absolute path to config directory, e.g. `<specdPath>/config`)
+
+    The following derived directories are defined from them:
+
+    - **`{configPath}/graph`** — graph persistence root used by code-graph backends
+    - **`{configPath}/tmp`** — temporary scratch directory for graph/indexing artifacts
+    - **`{configPath}/tmp/change-locks`** — change lock files for serialized change mutations
+
+    When loading the configuration, the loader MUST verify the physical existence of all resolved absolute directory paths in `SpecdConfig` (including `specdPath`, all storage staging paths, and workspace paths). If any directory does not exist on disk, the loader MUST throw a `StorageDirectoryNotFoundError`.

@@ -1,0 +1,10 @@
+releases:
+  cli:graph-search: minor
+  sdk:run-graph-search: patch
+  code-graph:graph-store: patch
+  core:config: patch
+  code-graph:composition: minor
+  code-graph:document-model: patch
+  cli:graph-cli-context: patch
+  cli:entrypoint: minor
+  core:pino-logger: patch

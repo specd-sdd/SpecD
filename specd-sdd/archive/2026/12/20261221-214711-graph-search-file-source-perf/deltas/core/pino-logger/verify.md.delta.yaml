@@ -1,0 +1,31 @@
+- op: modified
+  description: Console entries go to stderr.
+  selector:
+    type: section
+    matches: 'Requirement: Implementation of Destinations'
+  content: |
+    #### Scenario: Console output in TTY
+
+    - **GIVEN** a `console` destination with `pretty` format
+    - **AND** the process is running in a TTY
+    - **WHEN** logging a message
+    - **THEN** the output to `stderr` MUST be human-readable and colored
+
+    #### Scenario: Console never writes to stdout
+
+    - **GIVEN** a `console` destination with `json` or `pretty` format
+    - **WHEN** messages of every level are logged
+    - **THEN** they are written to `stderr`
+    - **AND** nothing is written to `stdout`
+
+    #### Scenario: JSON file persistence
+
+    - **GIVEN** a `file` destination
+    - **WHEN** logging a message
+    - **THEN** the entry in the specified file MUST be a valid, single-line JSON object
+
+    #### Scenario: Callback invocation
+
+    - **GIVEN** a `callback` destination with an `onLog` handler
+    - **WHEN** logging a message
+    - **THEN** the `onLog` handler MUST be called with a correctly populated `LogEntry` object

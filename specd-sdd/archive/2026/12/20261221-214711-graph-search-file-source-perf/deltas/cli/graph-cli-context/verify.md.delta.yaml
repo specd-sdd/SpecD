@@ -1,0 +1,16 @@
+- op: added
+  description: Host-context construction failures before provider open remain format-aware.
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: withProvider delegates to withOpenGraphProvider'
+    after:
+      type: section
+      matches: 'Scenario: Successful command returns after cleanup'
+  content: |
+    #### Scenario: Host-context failure before provider open is format-aware
+
+    - **GIVEN** a graph command whose SDK host-context construction fails
+    - **WHEN** `withProvider` reports that failure with `--format json` or `--format toon`
+    - **THEN** stdout contains the structured error for the active format
+    - **AND** the provider is not left open

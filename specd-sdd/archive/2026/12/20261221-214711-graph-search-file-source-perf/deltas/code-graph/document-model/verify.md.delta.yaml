@@ -1,0 +1,16 @@
+- op: added
+  description: Document search honours the unified search path filter.
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Search category'
+    after:
+      type: section
+      matches: 'Scenario: Documents are searchable separately'
+  content: |
+    #### Scenario: Document search honours filePattern
+
+    - **GIVEN** matching documents whose paths fall inside and outside a `filePattern`
+    - **WHEN** document search runs with that selector
+    - **THEN** only documents whose canonical `path` or `projectRelativePath` matches the selector are returned
+    - **AND** wildcard selectors retain case-insensitive pattern semantics

@@ -1,0 +1,153 @@
+- op: added
+  description: Require source-file ranges and snippets to treat LF and CRLF as equivalent line breaks, and to keep a lone CR inside the line.
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: 'Requirement: Search behaviour'
+  content: |
+    ### Requirement: Source line endings
+
+    Source-file match ranges and snippet previews SHALL treat LF (`\n`) and CRLF (`\r\n`) as equivalent line breaks. Indexed source content that differs only in those line endings SHALL produce identical 1-based `startLine`/`endLine` and identical `startColumn`/`endColumn` for corresponding occurrences. A `\r` that belongs to a CRLF pair MUST NOT increment the column. Offsets and columns SHALL remain UTF-16 code units.
+
+    A lone CR (`\r`) that is not part of a CRLF pair MUST NOT start a new line. It SHALL remain inside the current line for both match ranges and snippet splitting. This file-search line model is the scoped rule for source-content locations in this command. Hash and marker normalization remain owned by `default:_global/cross-platform`.
+
+    Snippet previews SHALL split persisted source lines with the same line-break rule and SHALL join preview lines with `\n`. Without `--snippet`, structured output SHALL still expose precise match ranges computed with this line-ending rule.
+
+    LF and CRLF versions of the same source SHALL keep identical file ranking, occurrence suppression, `totalMatches`, retained matches, and `omittedMatches`. Search MUST continue to derive these locations from persisted indexed content and MUST NOT read live source files.
+
+- op: modified
+  description: Apply --file to symbols, source files, and documents.
+  selector:
+    type: section
+    matches: 'Requirement: Command signature$'
+  content: |
+    ```text
+    specd graph search <query> [--symbols] [--files] [--specs] [--documents] [--snippet] [--kind <kinds>] [--file <path>] [--workspace <name>] [--exclude-path <pattern>] [--exclude-workspace <name>] [--limit <n>] [--include-tests] [--include-ignored] [--all] [--category <categories>] [--spec-content] [--config <path> | --path <path>] [--format text|json|toon]
+    ```
+
+    `<query>` is required and supports multiple whitespace-delimited terms plus the shared separator/CamelCase expansion. `--symbols`, `--files`, `--specs`, and `--documents` select only those categories; when none is supplied, all four are searched.
+
+    `--files` selects arbitrary indexed source-content results. It is distinct from `--file <path>`, which remains a path filter and applies to symbol, source-file, and document categories. It does not apply to specs (see `Requirement: Command signature (filters)`). An exact file selector SHALL accept canonical workspace-relative, config/project-relative, and absolute path forms. A selector containing wildcards SHALL retain case-insensitive pattern semantics and SHALL match when the pattern matches the resource canonical graph path or its `projectRelativePath`. Existing workspace, exclusion, kind, limit, snippet, spec-content, context, and format options retain their meanings.
+
+    The command SHALL support category inclusion and restriction options:
+
+    - `--include-tests`: include `test` category files and symbols alongside `source`
+    - `--include-ignored`: include `ignored` category files and symbols
+    - `--all`: include all categories (`source`, `test`, `ignored`)
+    - `--category <categories>`: restrict admitted categories strictly to the specified category or comma-separated list of categories (e.g. `test`, `source,test`, `ignored`)
+
+    Category flags MAY be combined. The CLI SHALL send the query, selected categories, filters, per-category limit, and snippet preference in one unified Code Graph search request. `--config` and `--path` remain mutually exclusive.
+
+    The requested limit is per category and SHALL be applied by Code Graph after logical grouping and symbol/file occurrence suppression. The CLI MUST NOT pre-limit, merge, rerank, or deduplicate category results.
+
+- op: modified
+  description: Distinguish compact default output from the detailed SDK payload, including omission fields and notices.
+  selector:
+    type: section
+    matches: 'Requirement: Output format'
+  content: |
+    The command SHALL delegate graph querying and path projection to `sdk:run-graph-search`.
+
+    Default output, when `--detailed` is not passed, SHALL follow `Requirement: Compact default output and --detailed flag`. Compact JSON and TOON SHALL use `omitted` and SHALL omit zero-valued counts. When every omitted count is zero and there is no `expandCommand`, compact JSON and TOON MAY omit the `omitted` key. Compact text SHALL display `ℹ Excluded: <count> test files` and/or `<count> ignored files` with the `--include-tests / --include-ignored / --all` hint when those counts are greater than zero. Compact file matches SHALL expose `line`, `col`, and `text`, plus `snippet` only when `--snippet` is passed. Compact symbol rows SHALL expose `workspace`, `selector`, and `line`. When every selected category is empty, compact text output SHALL be `No results found for "<query>".`
+
+    When `--detailed` is passed, text, JSON, and TOON SHALL remain category-grouped in deterministic `symbols`, `files`, `specs`, and `documents` order. Detailed text category headers SHALL show the number returned and active per-category limit.
+
+    Detailed structured symbol entries SHALL expose logical identity, declarations, bindings, directly matched bindings, match tier/reasons, the symbol's complete construct plus declared-name selection ranges, and `projectRelativePath` on every declaration location (`location.projectRelativePath`), symbol hit (`symbol.projectRelativePath`), and logical target / public binding surface (`projectRelativePath`). Detailed text symbol entries SHALL show real declaration locations and SHALL NOT print serialized canonical identifiers by default. When a public export or barrel alias caused the match, detailed text SHALL show `matched export: <project-relative-path>::<exported-name>` followed by the underlying declaration location; other bindings MAY be summarized by count rather than enumerated.
+
+    Detailed source-file entries SHALL expose file identity (`workspace` and canonical `path`), `projectRelativePath`, retained precise matches, `totalMatches`, and `omittedMatches`; each match identifies whether it came from the complete query, a raw term, or an expanded term. Source-file entries in structured output SHALL NOT expose `configRelativePath`. General and wildcard-path output SHALL preserve the relevance-tier ordering of retained occurrences, while exact single-file output SHALL preserve source order. Detailed text SHALL render `N more matches in this file` when matches were omitted. Spec and document entries retain their existing identities and match locations; document entries in structured output SHALL expose `projectRelativePath` and SHALL NOT expose `configRelativePath`.
+
+    Without `--snippet`, structured output omits snippet content but retains precise match ranges, and text renders compact locations. With `--snippet`, every category MAY include sanitized match-centered preview blocks with a snippet range distinct from the underlying match or symbol range.
+
+    A file containing several occurrences SHALL be rendered once with its ordered matches. A file whose declaration occurrence duplicates a symbol result but also contains a call, string, comment, or other non-symbol occurrence SHALL render only the remaining occurrences.
+
+    `--spec-content` continues to include full spec content only in JSON/TOON. When every selected category is empty, detailed text output SHALL be `No results found.`
+
+    When detailed `omittedCounts` indicates that results were filtered out (`tests > 0` or `ignored > 0`), detailed text mode output SHALL display an omission notice:
+    `ℹ Excluded from results: <count> test files, <count> ignored files. Use --include-tests, --include-ignored, or --all to view them.`
+
+    In detailed `json` or `toon` mode, the output object SHALL include `omittedCounts: { tests: number, ignored: number }`.
+
+- op: modified
+  description: Reject --file when specs are the only selected category.
+  selector:
+    type: section
+    matches: 'Requirement: Error cases'
+  content: |
+    If `--file` is given and `--specs` is the only category selector (`--symbols`, `--files`, and `--documents` are absent), the command SHALL fail before opening the provider and exit with code 1. The message SHALL say that `--file` does not apply to specs. With `--format json` or `--format toon`, stdout SHALL carry the structured error.
+
+    If the provider cannot be opened, the command exits with code 3 (same as other graph commands).
+
+    If the provider reports `GRAPH_BUSY` or `GRAPH_PROVIDER_STALE` while serving the search request, the command SHALL exit with code 3 through the standard infrastructure error path.
+
+- op: modified
+  description: Require --file to constrain symbols, source files, and documents, and allow a public-binding surface match.
+  selector:
+    type: section
+    matches: 'Requirement: Command signature \(filters\)'
+  content: |
+    The command accepts the following filter options applied at the store level:
+
+    - `--kind <kinds>` — filter symbols by kind (e.g., `class,method`)
+    - `--file <path>` — filter symbols, source files, and documents by file path pattern (supports `*` wildcards)
+    - `--workspace <name>` — filter to a single workspace
+    - `--exclude-path <pattern>` — exclude symbols/specs matching the glob pattern
+    - `--exclude-workspace <name>` — exclude results from the given workspace
+    - `--include-tests` — include `test` category files alongside `source`
+    - `--include-ignored` — include `ignored` category files alongside `source`
+    - `--all` — include all categories (`source`, `test`, `ignored`)
+    - `--category <categories>` — restrict search results to the given category or comma-separated categories (e.g. `test`, `source,test`)
+
+    `--file` SHALL constrain every symbol candidate lane, including full-text hits, public-binding lookups, logical-id lookups, and `otherMatches` symbol entries. It SHALL also constrain source-file results, document results, and `otherMatches` document entries. An exact file selector SHALL accept canonical workspace-relative, config/project-relative, and absolute path forms. A selector containing wildcards SHALL retain case-insensitive pattern semantics. `*` is the only wildcard: every other character, including `(`, `)`, `[`, `]`, `+`, `?`, `$`, `^`, `{`, `}`, `|`, `%` and `_`, SHALL match literally. A selector MUST NOT cause a pattern syntax error.
+
+    A path matches a `--file` selector when the selector matches the canonical graph path or the corresponding `projectRelativePath`. A grouped symbol result SHALL remain when at least one declaration path, hit path, or public-binding surface matches the selector on either of those path forms. A source-file or document result SHALL remain when its canonical path or `projectRelativePath` matches the selector. Returned source-file and document results MUST match the selector on at least one of those path forms.
+
+    `--file` does not apply to specs, whose paths are capability paths rather than project files:
+
+    - When `--specs` is given without `--symbols`, `--files`, or `--documents`, combining it with `--file` SHALL be rejected as defined in `Requirement: Error cases`.
+    - When `--specs` is given together with any of `--symbols`, `--files`, or `--documents`, the command SHALL run, apply `--file` to the other categories, return spec results unfiltered, and write one warning to stderr saying that `--file` does not apply to specs. Stdout content and format MUST NOT change because of the warning.
+    - When none of `--symbols`, `--files`, `--specs`, or `--documents` is given, or `--specs` is not among them, the command SHALL NOT emit that error or warning. Any `spec` results or `otherMatches` entries are unfiltered.
+
+- op: modified
+  description: Require the named CLI docs to document compact schema and --file.
+  selector:
+    type: section
+    matches: 'Requirement: Declaration text in search output'
+  content: |
+    In default compact output, `specd graph search` SHALL include `declarationText` (normalized and truncated to a single line, max 120 characters) on `exactSymbols` only (omitting it when `undefined`), and SHALL omit `declarationText` on `relatedSymbols`.
+
+    When `--detailed` is passed, `specd graph search` SHALL surface the full `declarationText` on all symbol summaries in `text`, `json`, and `toon` output.
+
+    The CLI `--help` schema, `docs/cli/graph.md`, `docs/cli/cli-reference.md`, and `docs/guide/code-graph.md` SHALL document the compact default schema, `otherMatches`, `--detailed`, `--docs`, and universal selectors. Those documents SHALL describe compact JSON/TOON omission as `omitted` and detailed JSON/TOON omission as `omittedCounts`. `docs/cli/graph.md` and `docs/cli/cli-reference.md` SHALL list `--file` as a search path filter for symbols, source files, and documents. Those two documents and the `--file` help text SHALL state that `--file` does not apply to specs.
+
+- op: modified
+  description: Compact omitted MAY be absent when every count is zero.
+  selector:
+    type: section
+    matches: 'Requirement: Compact default output and --detailed flag'
+  content: |
+    `specd graph search` SHALL support `--detailed` and `--docs` options alongside existing flags.
+
+    By default (when `--detailed` is not passed), `text`, `json`, and `toon` outputs SHALL render a unified compact view, where `json` and `toon` serialize the exact same flat, tabular-friendly object via `serializeOutput`:
+
+    - Symbol results SHALL group Tier 1 exact matches (`exactSymbols`) and Tier 2 related/discovery matches (`relatedSymbols`), representing each compact symbol row with `workspace`, deterministic reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`), and `line` — without duplicating separate `path`, `kind`, or `name` columns or emitting opaque `logical|2|...` IDs, `selectionRange`, `publicBindings`, `matchedPublicBindings`, `matchTier`, `matchReasons`, or raw BM25 `score` floats.
+    - File results SHALL emit flat match entries (`line`, `col`, `text`, plus `snippet` only when `--snippet` is passed) rather than verbose nested `range`/`matchKind`/`sourceToken` objects.
+    - Empty category arrays SHALL be omitted from compact output.
+    - Compact output SHALL always include `meta` with `limit` and `hasMore`. Compact JSON and TOON SHALL include `omitted` when any omitted count is greater than zero or when an `expandCommand` hint is present, omitting zero-valued counts. When every omitted count is zero and there is no `expandCommand`, compact JSON and TOON MAY omit the `omitted` key.
+    - Compact text with `--snippet` SHALL render every available symbol, file-match, spec, and document preview as a labeled block: a `snippet @ L<start>-L<end>:` header followed by the preview wrapped in `>>>` and `<<<` markers, using the same sanitization and indentation rules as detailed text. Compact JSON and TOON rows are unaffected.
+    - Passing `--docs` SHALL include cleaned symbol comments on compact output without enabling full `--detailed` internals.
+    - Passing `--detailed` SHALL return the full extended SDK search payload (including internal logical IDs, `declarations`, `publicBindings`, `matchedPublicBindings`, `selectionRange`, `matchTier`, `matchReasons`, raw `score`, and `comment`) consistently across `text`, `json`, and `toon`.
+
+- op: modified
+  description: Remove the stale process.exit(0) constraint so search follows the shared graph CLI lifecycle.
+  selector:
+    type: section
+    matches: '^Constraints$'
+  content: |
+    - The CLI contains no search-plan, candidate-merging, ranking, deduplication, or limit logic; it delegates one request to the Code Graph search use case.
+    - Search depends on active graph-store semantic and source-content indexes prepared during indexing or store maintenance.
+    - `--file` remains a Code Graph-normalized path filter; `--files` is the source-content category selector.
+    - Busy and stale availability semantics are enforced by the provider after open.
+    - Successful search completion SHALL return after provider close. The command MUST NOT force `process.exit(0)`.
