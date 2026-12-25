@@ -11,6 +11,20 @@
     },
     {
       "file": "code-graph:test/domain/value-objects/document-node.spec.ts"
+    },
+    {
+      "file": "code-graph:src/infrastructure/sqlite/sqlite-graph-database.ts",
+      "symbols": ["SQLiteGraphDatabase.searchDocuments"]
+    },
+    {
+      "file": "code-graph:src/application/use-cases/search-code-graph.ts",
+      "symbols": ["SearchCodeGraph.execute"]
+    },
+    {
+      "file": "code-graph:test/infrastructure/sqlite/sqlite-graph-store.spec.ts"
+    },
+    {
+      "file": "code-graph:test/application/use-cases/search-code-graph.spec.ts"
     }
   ],
   "optimizations": {

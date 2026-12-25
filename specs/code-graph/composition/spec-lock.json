@@ -34,7 +34,8 @@
         "CodeGraphProvider",
         "CodeGraphProviderImpl",
         "resolveSymbolReferences",
-        "getExactPublicBinding"
+        "getExactPublicBinding",
+        "CodeGraphProviderImpl.search"
       ]
     },
     {
@@ -144,6 +145,23 @@
     },
     {
       "file": "code-graph:src/domain/value-objects/index.ts"
+    },
+    {
+      "file": "code-graph:src/application/use-cases/search-code-graph.ts",
+      "symbols": [
+        "SearchCodeGraph",
+        "executeSymbols",
+        "foldCase",
+        "findSourceMatches",
+        "foldedForms"
+      ]
+    },
+    {
+      "file": "code-graph:src/domain/services/matches-file-pattern.ts",
+      "symbols": ["compileFilePattern", "matchesFilePattern"]
+    },
+    {
+      "file": "code-graph:test/domain/services/matches-file-pattern.spec.ts"
     }
   ],
   "optimizations": {

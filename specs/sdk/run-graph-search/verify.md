@@ -106,6 +106,19 @@
 - **WHEN** `runGraphSearch` executes with `categories` omitted or containing all four categories
 - **THEN** `otherMatches` is omitted or undefined
 
+#### Scenario: otherMatches path and line describe one file
+
+- **GIVEN** a symbol selected through a barrel surface and declared in another file
+- **WHEN** it appears in `otherMatches`
+- **THEN** `line` is a line of the file named by `path`
+- **AND** it is `1` when that file holds no declaration or hit
+
+#### Scenario: otherMatches honour the file filter
+
+- **WHEN** `file` is set and secondary matches exist inside and outside it
+- **THEN** every `symbol`, `file`, and `document` entry path satisfies the selector
+- **AND** `spec` entries are returned unfiltered
+
 ### Requirement: Limit and truncation metadata
 
 #### Scenario: Result exposes effective limit and hasMore flag

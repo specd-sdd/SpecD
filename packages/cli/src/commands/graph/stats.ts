@@ -1,6 +1,6 @@
 import { Command } from 'commander'
 import { output, parseFormat } from '../../formatter.js'
-import { cliError } from '../../handle-error.js'
+import { cliError, handleError } from '../../handle-error.js'
 import { resolveGraphCliContext } from './resolve-graph-cli-context.js'
 import { withProvider } from './with-provider.js'
 
@@ -43,13 +43,7 @@ JSON/TOON output schema:
       const { config, kernel } = await resolveGraphCliContext({
         configPath: opts.config,
         repoPath: opts.path,
-      }).catch((err: unknown) =>
-        cliError(
-          err instanceof Error ? err.message : 'failed to resolve graph context',
-          opts.format,
-          1,
-        ),
-      )
+      }).catch((err: unknown) => handleError(err, opts.format))
       await withProvider(
         config,
         opts.format,

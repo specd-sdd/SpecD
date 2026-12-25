@@ -302,6 +302,7 @@ export {
 
 // Domain services
 export { expandSymbolName } from './domain/services/expand-symbol-name.js'
+export { compileFilePattern, matchesFilePattern } from './domain/services/matches-file-pattern.js'
 export { expandSearchQuery, expandSearchToken } from './domain/services/expand-search-query.js'
 export { isGraphStale } from './domain/services/is-graph-stale.js'
 export { analyzeFilesImpact } from './domain/services/analyze-files-impact.js'

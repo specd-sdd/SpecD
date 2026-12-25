@@ -289,6 +289,8 @@ describe('change run-hooks', () => {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line) as Record<string, unknown>)
+      // The mocked process.exit throws, which adds an UNEXPECTED_ERROR payload.
+      .filter((line) => line.code !== 'UNEXPECTED_ERROR')
 
     expect(lines.at(-1)).toEqual({
       stream: 'run-hooks',

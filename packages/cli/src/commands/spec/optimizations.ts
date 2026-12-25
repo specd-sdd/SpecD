@@ -75,7 +75,8 @@ function parseOptimizationSetInput(
     parsed = JSON.parse(raw)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    cliError(`invalid JSON: ${message}`, format)
+    const stack = error instanceof Error ? error.stack : undefined
+    cliError(`invalid JSON: ${message}`, format, 1, 'CLI_ERROR', { stack })
   }
 
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {

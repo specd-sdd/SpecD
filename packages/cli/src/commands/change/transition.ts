@@ -8,10 +8,22 @@ import {
   InvalidStateTransitionError,
 } from '@specd/sdk'
 import { resolveCliContext } from '../../helpers/cli-context.js'
+import { isDiagnosticsRequested } from '../../helpers/diagnostics.js'
 import { output, parseFormat, serializeOutput, type OutputFormat } from '../../formatter.js'
 import { handleError, cliError } from '../../handle-error.js'
 import { parseCommaSeparatedValues } from '../../helpers/parse-comma-values.js'
 import { createHookProgressPresenter, type HookPresenterEvent } from './_hook-progress-presenter.js'
+
+/**
+ * Writes an error stack to stderr when the invocation requested diagnostics.
+ *
+ * @param err - The error that ended the transition.
+ */
+function writeStackIfRequested(err: Error): void {
+  if (err.stack !== undefined && isDiagnosticsRequested()) {
+    process.stderr.write(`${err.stack}\n`)
+  }
+}
 
 /**
  * Renders the separator written to stderr after transition hooks complete.
@@ -324,6 +336,7 @@ JSON/TOON output schema:
                 process.stderr.write(`  target:  ${status.nextAction.targetStep}\n`)
                 process.stderr.write(`  command: ${status.nextAction.command ?? '(none)'}\n`)
                 process.stderr.write(`  reason:  ${status.nextAction.reason}\n`)
+                writeStackIfRequested(err)
                 process.exit(1)
               } else {
                 writeStructuredRecord(fmt, {
@@ -340,6 +353,7 @@ JSON/TOON output schema:
                     },
                   },
                 })
+                writeStackIfRequested(err)
                 process.exit(1)
               }
             }

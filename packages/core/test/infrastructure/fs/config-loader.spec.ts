@@ -319,6 +319,31 @@ logging:
       const config = await loader.load()
 
       expect(config.configPath).toBe(path.join(tmpDir, '.specd', 'config'))
+      expect(config.specdPath).toBe(path.join(tmpDir, '.specd'))
+      expect(path.join(config.configPath, 'graph')).toBe(
+        path.join(tmpDir, '.specd', 'config', 'graph'),
+      )
+      expect(path.join(config.configPath, 'tmp')).toBe(path.join(tmpDir, '.specd', 'config', 'tmp'))
+    })
+
+    it('derives graph directories from an explicit specdPath config root', async () => {
+      const configPath = await writeConfig(
+        minimalYaml(`
+specdPath: custom-specd
+`),
+      )
+
+      const loader = createLoader({ configPath })
+      const config = await loader.load()
+
+      expect(config.specdPath).toBe(path.join(tmpDir, 'custom-specd'))
+      expect(config.configPath).toBe(path.join(tmpDir, 'custom-specd', 'config'))
+      expect(path.join(config.configPath, 'graph')).toBe(
+        path.join(tmpDir, 'custom-specd', 'config', 'graph'),
+      )
+      expect(path.join(config.configPath, 'tmp')).toBe(
+        path.join(tmpDir, 'custom-specd', 'config', 'tmp'),
+      )
     })
 
     it('resolves an explicit configPath relative to specd.yaml', async () => {

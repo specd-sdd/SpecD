@@ -88,6 +88,7 @@ export {
 export {
   createGetGraphHealth,
   createBootstrapGraphConfig,
+  normalizeFileSelectorPath,
   createCodeGraphProvider,
   createIndexProjectGraph,
   runIsolatedGraphIndex,

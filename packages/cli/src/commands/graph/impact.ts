@@ -6,7 +6,7 @@ import {
   runGraphImpact,
   type SdkHostContext,
 } from '@specd/sdk'
-import { cliError } from '../../handle-error.js'
+import { cliError, handleError } from '../../handle-error.js'
 import { output, parseFormat } from '../../formatter.js'
 import { resolveGraphCliContext } from './resolve-graph-cli-context.js'
 import { createGraphHostContext } from './host-context.js'
@@ -112,7 +112,7 @@ function normalizeImpactResultFilter(
     try {
       return parseGraphKinds(opts.kind)
     } catch (err) {
-      cliError(err instanceof Error ? err.message : 'invalid --kind value', format, 1)
+      handleError(err, format)
     }
   })()
   if (kinds !== undefined && types !== undefined && !types.includes('symbols')) {
@@ -440,13 +440,7 @@ JSON/TOON output schema (compact default; pass --detailed for full SDK payload):
         const { config, kernel } = await resolveGraphCliContext({
           configPath: opts.config,
           repoPath: opts.path,
-        }).catch((err: unknown) =>
-          cliError(
-            err instanceof Error ? err.message : 'failed to resolve graph context',
-            opts.format,
-            1,
-          ),
-        )
+        }).catch((err: unknown) => handleError(err, opts.format))
         const hostContext: SdkHostContext = await createGraphHostContext(config, kernel)
 
         await withProvider(

@@ -8,6 +8,7 @@ import {
   InvalidSpecLockError,
 } from '@specd/sdk'
 import { output } from './formatter.js'
+import { isDiagnosticsRequested } from './helpers/diagnostics.js'
 
 /**
  *
@@ -19,6 +20,8 @@ interface CliErrorOptions {
   metadata?: Record<string, unknown> | undefined
   /** Repair hint written on a line after the error line; never folded into `message`. */
   hint?: string | undefined
+  /** Stack trace, written to stderr only when diagnostics were requested. */
+  stack?: string | undefined
 }
 
 /** Options accepted by {@link handleError}. */
@@ -61,6 +64,9 @@ export function cliError(
   process.stderr.write(`${prefix}: ${message}\n`)
   if (options?.hint !== undefined) {
     process.stderr.write(`${options.hint}\n`)
+  }
+  if (options?.stack !== undefined && isDiagnosticsRequested()) {
+    process.stderr.write(`${options.stack}\n`)
   }
   if (format === 'json' || format === 'toon') {
     const payload: Record<string, unknown> = { result: 'error', code, message, exitCode }
@@ -170,8 +176,8 @@ function isSpecdErrorLike(err: unknown): err is SpecdErrorLike {
  * and optionally emits a structured error to stdout when format is `json`
  * or `toon`.
  *
- * Structured error output is only emitted for known error types (subtypes
- * of `SpecdError`). Generic or unexpected errors are written to stderr only.
+ * Unexpected errors and non-`Error` throws use the `UNEXPECTED_ERROR` code.
+ * Stack traces are printed only when diagnostics were requested.
  *
  * Exit codes:
  * - `1` — domain/user error (change not found, invalid transition, etc.)
@@ -187,6 +193,7 @@ function isSpecdErrorLike(err: unknown): err is SpecdErrorLike {
  */
 export function handleError(err: unknown, format?: string, options?: HandleErrorOptions): never {
   // Known domain/application errors — all extend SpecdError with a machine-readable code
+  const stack = err instanceof Error ? err.stack : undefined
   if (isSpecdErrorLike(err)) {
     const code = err.code
     const metadata = extractErrorMetadata(err)
@@ -195,6 +202,7 @@ export function handleError(err: unknown, format?: string, options?: HandleError
       return cliError(`hook '${err.command}' failed`, format, 2, code, {
         detail: err.stderr,
         metadata,
+        stack,
       })
     }
 
@@ -204,15 +212,15 @@ export function handleError(err: unknown, format?: string, options?: HandleError
       code === 'SCHEMA_NOT_FOUND' ||
       code === 'SCHEMA_VALIDATION_ERROR'
     ) {
-      return cliError(err.message, format, 3, code, { metadata })
+      return cliError(err.message, format, 3, code, { metadata, stack })
     }
 
     if (err instanceof HistoricalImplementationGuardError || code === 'IMPLEMENTATION_DETECTED') {
-      return cliError(err.message, format, 1, code, { metadata })
+      return cliError(err.message, format, 1, code, { metadata, stack })
     }
 
     if (code === 'GRAPH_BUSY' || code === 'GRAPH_PROVIDER_STALE') {
-      return cliError(err.message, format, 3, code, { metadata })
+      return cliError(err.message, format, 3, code, { metadata, stack })
     }
 
     if (err instanceof InvalidSpecLockError || code === 'INVALID_SPEC_LOCK') {
@@ -225,23 +233,21 @@ export function handleError(err: unknown, format?: string, options?: HandleError
       const underDependsOn = fieldPath === 'dependsOn' || fieldPath.startsWith('dependsOn.')
       return cliError(err.message, format, 1, code, {
         metadata,
+        stack,
         ...(options?.lockRepairHint === true && underDependsOn ? { hint: LOCK_REPAIR_HINT } : {}),
       })
     }
 
     // All other SpecdError subtypes → exit 1
-    return cliError(err.message, format, 1, code, { metadata })
+    return cliError(err.message, format, 1, code, { metadata, stack })
   }
 
-  // Generic/unexpected errors — stderr only, no structured output
-  const debug = Logger.isLevelEnabled('debug')
-  if (err instanceof Error) {
-    Logger.error('CLI command failed with unexpected error', { format }, err)
-    process.stderr.write(`fatal: ${err.message}\n${debug && err.stack ? err.stack + '\n' : ''}`)
-    process.exit(3)
-  }
-
-  Logger.error('CLI command failed with non-error throw', { format, value: String(err) })
-  process.stderr.write(`fatal: unexpected error\n${debug ? String(err) + '\n' : ''}`)
-  process.exit(3)
+  // Unexpected errors: the error object is never logged at `error` level, which
+  // would print its stack to the console regardless of what was requested.
+  Logger.debug('CLI command failed with unexpected error', {
+    format,
+    stack: stack ?? String(err),
+  })
+  const message = err instanceof Error ? err.message : 'unexpected error'
+  return cliError(message, format, 3, 'UNEXPECTED_ERROR', { stack })
 }

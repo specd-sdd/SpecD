@@ -292,6 +292,7 @@ describe('@specd/code-graph barrel', () => {
       'createPublicBinding',
       'createSqliteGraphStoreFactory',
       'detectFingerprintMismatch',
+      'matchesFilePattern',
       'expandSearchQuery',
       'expandSearchToken',
       'expandSymbolName',

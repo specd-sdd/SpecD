@@ -2,13 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SearchCodeGraph } from '../../../src/application/use-cases/search-code-graph.js'
 import { createFileNode } from '../../../src/domain/value-objects/file-node.js'
 import { createSymbolNode } from '../../../src/domain/value-objects/symbol-node.js'
+import { type LogicalDeclaration } from '../../../src/domain/ports/symbol-reference-reader.js'
 import {
   assignQualifiedNames,
   createLogicalSymbol,
   createPublicBinding,
   SymbolSpace,
+  type LogicalSymbol,
+  type PublicBinding,
 } from '../../../src/domain/value-objects/symbol-reference.js'
 import { SymbolKind } from '../../../src/domain/value-objects/symbol-kind.js'
+import { createDocumentNode } from '../../../src/domain/value-objects/document-node.js'
 import { InMemoryGraphStore } from '../../helpers/in-memory-graph-store.js'
 
 describe('SearchCodeGraph', () => {
@@ -960,7 +964,795 @@ describe('SearchCodeGraph', () => {
     )
     expect(testOnlyResult.omittedCounts).toEqual({ tests: 0, ignored: 0 })
   })
+
+  it('given LF and CRLF copies of the same source, when file search runs, then match ranges ranking and counts are identical', async () => {
+    const logical = [
+      'needleStart rest',
+      'abXcd',
+      'afterBreak',
+      'tokenA',
+      'tokenB',
+      'smile 😀needle',
+      'endneedle',
+    ].join('\n')
+    const lf = `${logical}\n`
+    const crlf = lf.replaceAll('\n', '\r\n')
+    const lfFile = createFileNode({
+      path: 'code-graph:src/lf-copy.ts',
+      projectRelativePath: 'src/lf-copy.ts',
+      language: 'typescript',
+      contentHash: 'lf-copy',
+      workspace: 'code-graph',
+      content: lf,
+    })
+    const crlfFile = createFileNode({
+      path: 'code-graph:src/crlf-copy.ts',
+      projectRelativePath: 'src/crlf-copy.ts',
+      language: 'typescript',
+      contentHash: 'crlf-copy',
+      workspace: 'code-graph',
+      content: crlf,
+    })
+    await store.upsertFile(lfFile, [], [])
+    await store.upsertFile(crlfFile, [], [])
+    const search = new SearchCodeGraph(store)
+    const queries = [
+      'needleStart',
+      'a',
+      'd',
+      'afterBreak',
+      '😀needle',
+      'endneedle',
+      'tokenA\ntokenB',
+    ]
+
+    for (const query of queries) {
+      const lfQuery = query
+      const crlfQuery = query.replaceAll('\n', '\r\n')
+      const lfResult = await search.execute({
+        query: lfQuery,
+        categories: ['files'],
+        limit: 10,
+        includeSnippet: false,
+        filePattern: lfFile.path,
+        exactFile: true,
+      })
+      const crlfResult = await search.execute({
+        query: crlfQuery,
+        categories: ['files'],
+        limit: 10,
+        includeSnippet: false,
+        filePattern: crlfFile.path,
+        exactFile: true,
+      })
+      expect(lfResult.files).toHaveLength(1)
+      expect(crlfResult.files).toHaveLength(1)
+      expect(crlfResult.files[0]?.matches.map((match) => match.range)).toEqual(
+        lfResult.files[0]?.matches.map((match) => match.range),
+      )
+      expect(crlfResult.files[0]).toMatchObject({
+        score: lfResult.files[0]?.score,
+        totalMatches: lfResult.files[0]?.totalMatches,
+        omittedMatches: lfResult.files[0]?.omittedMatches,
+      })
+    }
+
+    const noTrailingLf = await search.execute({
+      query: 'endneedle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+      filePattern: lfFile.path,
+      exactFile: true,
+    })
+    await store.upsertFile({ ...lfFile, content: logical, contentHash: 'lf-no-nl' }, [], [])
+    await store.upsertFile(
+      { ...crlfFile, content: logical.replaceAll('\n', '\r\n'), contentHash: 'crlf-no-nl' },
+      [],
+      [],
+    )
+    const noTrailingCrlf = await search.execute({
+      query: 'endneedle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+      filePattern: crlfFile.path,
+      exactFile: true,
+    })
+    const noTrailingLfAgain = await search.execute({
+      query: 'endneedle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+      filePattern: lfFile.path,
+      exactFile: true,
+    })
+    expect(noTrailingCrlf.files[0]?.matches.map((match) => match.range)).toEqual(
+      noTrailingLfAgain.files[0]?.matches.map((match) => match.range),
+    )
+    expect(noTrailingLf.files[0]?.matches[0]?.range.startLine).toBe(7)
+
+    await store.upsertFile(
+      createFileNode({
+        path: 'code-graph:src/crlf-column.ts',
+        projectRelativePath: 'src/crlf-column.ts',
+        language: 'typescript',
+        contentHash: 'crlf-column',
+        workspace: 'code-graph',
+        content: 'ab\r\nX',
+      }),
+      [],
+      [],
+    )
+    const crlfColumn = await search.execute({
+      query: 'X',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+      filePattern: 'code-graph:src/crlf-column.ts',
+      exactFile: true,
+    })
+    expect(crlfColumn.files[0]?.matches[0]?.range).toEqual({
+      startLine: 2,
+      startColumn: 0,
+      endLine: 2,
+      endColumn: 1,
+    })
+  })
+
+  it('given lone CR content, when file search runs, then the match stays on line 1 with startColumn 2', async () => {
+    const crFile = createFileNode({
+      path: 'code-graph:src/cr-needle.ts',
+      projectRelativePath: 'src/cr-needle.ts',
+      language: 'typescript',
+      contentHash: 'cr-needle',
+      workspace: 'code-graph',
+      content: 'ab\rneedle',
+    })
+    await store.upsertFile(crFile, [], [])
+    const search = new SearchCodeGraph(store)
+
+    const crResult = await search.execute({
+      query: 'needle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+      filePattern: crFile.path,
+      exactFile: true,
+    })
+
+    expect(crResult.files[0]?.matches[0]?.range).toEqual({
+      startLine: 1,
+      startColumn: 2,
+      endLine: 1,
+      endColumn: 9,
+    })
+  })
+
+  it('given LF and CRLF copies, when snippet search runs, then previews share content range and LF joins', async () => {
+    const logical = ['one', 'two', 'three', 'needle', 'five', 'six', 'seven'].join('\n')
+    const copies = [
+      { path: 'code-graph:src/snip-lf.ts', content: logical },
+      { path: 'code-graph:src/snip-crlf.ts', content: logical.replaceAll('\n', '\r\n') },
+    ]
+    const search = new SearchCodeGraph(store)
+    const snippets: Array<{ content: string; range: unknown }> = []
+
+    for (const copy of copies) {
+      await store.upsertFile(
+        createFileNode({
+          path: copy.path,
+          projectRelativePath: copy.path.slice(copy.path.indexOf(':') + 1),
+          language: 'typescript',
+          contentHash: copy.path,
+          workspace: 'code-graph',
+          content: copy.content,
+        }),
+        [],
+        [],
+      )
+      const result = await search.execute({
+        query: 'needle',
+        categories: ['files'],
+        limit: 10,
+        includeSnippet: true,
+        filePattern: copy.path,
+        exactFile: true,
+      })
+      const snippet = result.files[0]?.matches[0]?.snippet
+      expect(snippet).toBeDefined()
+      expect(snippet?.content.includes('\r')).toBe(false)
+      snippets.push({ content: snippet?.content ?? '', range: snippet?.range })
+    }
+
+    expect(snippets[1]).toEqual(snippets[0])
+    expect(snippets[0]?.content).toBe(['two', 'three', 'needle', 'five', 'six'].join('\n'))
+    expect(snippets[0]?.range).toEqual({
+      startLine: 2,
+      startColumn: 0,
+      endLine: 6,
+      endColumn: 3,
+    })
+  })
+
+  it('given lone CR content, when snippet search runs, then the snippet line still contains CR', async () => {
+    const content = 'ab\rneedle'
+    await store.upsertFile(
+      createFileNode({
+        path: 'code-graph:src/snip-cr.ts',
+        projectRelativePath: 'src/snip-cr.ts',
+        language: 'typescript',
+        contentHash: 'snip-cr',
+        workspace: 'code-graph',
+        content,
+      }),
+      [],
+      [],
+    )
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'needle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: true,
+      filePattern: 'code-graph:src/snip-cr.ts',
+      exactFile: true,
+    })
+    const snippet = result.files[0]?.matches[0]?.snippet
+    expect(snippet?.content).toBe(content.split(/\r?\n/).join('\n'))
+    expect(snippet?.content.includes('\r')).toBe(true)
+    expect(snippet?.range).toEqual({
+      startLine: 1,
+      startColumn: 0,
+      endLine: 1,
+      endColumn: content.length,
+    })
+  })
+
+  it('given CRLF content, when snippet search is off, then precise ranges remain and snippets are omitted', async () => {
+    await store.upsertFile(
+      createFileNode({
+        path: 'code-graph:src/nosnip-crlf.ts',
+        projectRelativePath: 'src/nosnip-crlf.ts',
+        language: 'typescript',
+        contentHash: 'nosnip-crlf',
+        workspace: 'code-graph',
+        content: 'ab\r\nneedle',
+      }),
+      [],
+      [],
+    )
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'needle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+      filePattern: 'code-graph:src/nosnip-crlf.ts',
+      exactFile: true,
+    })
+    expect(result.files[0]?.matches[0]?.snippet).toBeUndefined()
+    expect(result.files[0]?.matches[0]?.range).toEqual({
+      startLine: 2,
+      startColumn: 0,
+      endLine: 2,
+      endColumn: 6,
+    })
+  })
+
+  it('given mixed line endings, when file search returns matches, then every range equals the split oracle', async () => {
+    const content = 'alpha\nbeta\r\ngamma\rneedle 😀\r\nomega'
+    const file = createFileNode({
+      path: 'code-graph:src/oracle.ts',
+      projectRelativePath: 'src/oracle.ts',
+      language: 'typescript',
+      contentHash: 'oracle',
+      workspace: 'code-graph',
+      content,
+    })
+    await store.upsertFile(file, [], [])
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'needle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+      filePattern: file.path,
+      exactFile: true,
+    })
+    const lower = content.toLowerCase()
+    const expected: Array<{
+      startLine: number
+      startColumn: number
+      endLine: number
+      endColumn: number
+    }> = []
+    let offset = 0
+    while (offset <= lower.length - 'needle'.length) {
+      const index = lower.indexOf('needle', offset)
+      if (index < 0) break
+      expected.push(oracleRange(content, index, index + 'needle'.length))
+      offset = index + 'needle'.length
+    }
+
+    expect(result.files[0]?.matches.map((match) => match.range)).toEqual(expected)
+  })
+
+  it('given a file-category search, when candidate pages are requested, then the store limit is 512', async () => {
+    await store.upsertFile(
+      createFileNode({
+        path: 'code-graph:src/page-size.ts',
+        projectRelativePath: 'src/page-size.ts',
+        language: 'typescript',
+        contentHash: 'page-size',
+        workspace: 'code-graph',
+        content: 'const value = "needle"',
+      }),
+      [],
+      [],
+    )
+    const candidateSearch = vi.spyOn(store, 'searchSourceContentCandidates')
+
+    await new SearchCodeGraph(store).execute({
+      query: 'needle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+    })
+
+    expect(candidateSearch).toHaveBeenCalled()
+    expect(candidateSearch.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ limit: 512 }))
+  })
+
+  it('given snippet search, when candidate pages are requested, then the query omits snippet preference', async () => {
+    await store.upsertFile(
+      createFileNode({
+        path: 'code-graph:src/snippet-pref.ts',
+        projectRelativePath: 'src/snippet-pref.ts',
+        language: 'typescript',
+        contentHash: 'snippet-pref',
+        workspace: 'code-graph',
+        content: 'const value = "needle"',
+      }),
+      [],
+      [],
+    )
+    const candidateSearch = vi.spyOn(store, 'searchSourceContentCandidates')
+
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'needle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: true,
+    })
+
+    expect(candidateSearch).toHaveBeenCalled()
+    const query = candidateSearch.mock.calls[0]?.[0]
+    expect(query).toEqual(expect.objectContaining({ limit: 512 }))
+    expect(query).not.toHaveProperty('snippet')
+    expect(query).not.toHaveProperty('includeSnippet')
+    expect(result.files[0]?.matches[0]?.snippet).toBeDefined()
+  })
+
+  it('given a wildcard filePattern, when symbol search runs, then only matching composition paths remain', async () => {
+    await indexCreateSymbols(store, [
+      { workspace: 'code-graph', path: 'code-graph:src/composition/kernel.ts' },
+      { workspace: 'plugin-agent-codex', path: 'plugin-agent-codex:src/index.ts' },
+    ])
+
+    const results = await new SearchCodeGraph(store).executeSymbols({
+      query: 'create',
+      filePattern: '*/composition/*',
+    })
+
+    expect(results.length).toBeGreaterThan(0)
+    for (const result of results) {
+      const paths = [
+        ...result.declarations.map((item) => item.declaration.location.filePath),
+        ...result.hits.map((hit) => hit.symbol.filePath),
+        ...result.publicBindings.map((binding) => binding.surface),
+      ]
+      expect(paths.some((path) => path.includes('/composition/'))).toBe(true)
+      expect(paths.every((path) => !path.includes('plugin-agent-codex:src/index.ts'))).toBe(true)
+    }
+    expect(
+      results.flatMap((result) =>
+        result.declarations.map((item) => item.declaration.location.filePath),
+      ),
+    ).toEqual(['code-graph:src/composition/kernel.ts'])
+  })
+
+  it('given an exact canonical filePattern, when symbol search runs, then every declaration path matches that file', async () => {
+    const compositionPath = 'code-graph:src/composition/kernel.ts'
+    await indexCreateSymbols(store, [
+      { workspace: 'code-graph', path: compositionPath },
+      { workspace: 'plugin-agent-codex', path: 'plugin-agent-codex:src/index.ts' },
+    ])
+
+    const results = await new SearchCodeGraph(store).executeSymbols({
+      query: 'create',
+      filePattern: compositionPath,
+    })
+
+    expect(results.length).toBeGreaterThan(0)
+    for (const result of results) {
+      expect(result.declarations.map((item) => item.declaration.location.filePath)).toEqual([
+        compositionPath,
+      ])
+    }
+  })
+
+  it('given two documents with the same token, when filePattern matches one path, then only that document remains', async () => {
+    await store.upsertDocument(
+      createDocumentNode({
+        path: 'root:docs/cli/search.md',
+        projectRelativePath: 'docs/cli/search.md',
+        contentHash: 'sha256:doc-cli',
+        content: 'documentNeedle',
+        workspace: 'root',
+      }),
+    )
+    await store.upsertDocument(
+      createDocumentNode({
+        path: 'root:docs/guide/search.md',
+        projectRelativePath: 'docs/guide/search.md',
+        contentHash: 'sha256:doc-guide',
+        content: 'documentNeedle',
+        workspace: 'root',
+      }),
+    )
+
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'documentNeedle',
+      categories: ['documents'],
+      filePattern: 'docs/cli/*',
+      limit: 10,
+      includeSnippet: false,
+    })
+
+    expect(result.documents.map((hit) => hit.document.path)).toEqual(['root:docs/cli/search.md'])
+  })
+
+  it('given a barrel surface matching filePattern, when the declaration lives elsewhere, then the grouped result remains', async () => {
+    const declarationPath = 'core:src/change.ts'
+    const barrelPath = 'core:src/index.ts'
+    const symbol = createSymbolNode({
+      name: 'Change',
+      kind: SymbolKind.Class,
+      filePath: declarationPath,
+      line: 1,
+      column: 0,
+    })
+    await store.upsertFile(
+      createFileNode({
+        path: declarationPath,
+        projectRelativePath: 'packages/core/src/change.ts',
+        language: 'typescript',
+        contentHash: 'hash:change',
+        workspace: 'core',
+      }),
+      [symbol],
+      [],
+    )
+    await store.upsertFile(
+      createFileNode({
+        path: barrelPath,
+        projectRelativePath: 'packages/core/src/index.ts',
+        language: 'typescript',
+        contentHash: 'hash:barrel',
+        workspace: 'core',
+      }),
+      [],
+      [],
+    )
+    const logical = createLogicalSymbol({
+      workspace: 'core',
+      surface: declarationPath,
+      name: 'Change',
+      space: SymbolSpace.Value,
+      ownerId: undefined,
+      memberSemantics: undefined,
+    })
+    await store.replaceReferenceFacts({
+      logicalSymbols: [logical],
+      declarations: [
+        {
+          logicalSymbolId: logical.id,
+          declaration: {
+            logicalId: logical.id,
+            symbolId: symbol.id,
+            location: {
+              filePath: declarationPath,
+              line: 1,
+              column: 0,
+              endLine: undefined,
+              endColumn: undefined,
+            },
+            kind: symbol.kind,
+          },
+        },
+      ],
+      publicBindings: [
+        createPublicBinding({
+          surface: barrelPath,
+          exportedName: 'Change',
+          space: SymbolSpace.Value,
+          targetId: logical.id,
+        }),
+      ],
+      localBindings: [],
+      steps: [],
+      coverage: [],
+    })
+
+    const canonicalResults = await new SearchCodeGraph(store).executeSymbols({
+      query: 'Change',
+      filePattern: barrelPath,
+    })
+    const projectRelativeResults = await new SearchCodeGraph(store).executeSymbols({
+      query: 'Change',
+      filePattern: 'packages/core/src/index*',
+    })
+
+    expect(canonicalResults).toHaveLength(1)
+    expect(canonicalResults[0]?.publicBindings.map((binding) => binding.surface)).toContain(
+      barrelPath,
+    )
+    expect(projectRelativeResults).toHaveLength(1)
+    expect(projectRelativeResults[0]?.publicBindings.map((binding) => binding.surface)).toContain(
+      barrelPath,
+    )
+
+    const backslashResults = await new SearchCodeGraph(store).executeSymbols({
+      query: 'Change',
+      filePattern: 'packages\\core\\src\\index*',
+    })
+    expect(backslashResults).toHaveLength(1)
+    expect(backslashResults[0]?.publicBindings.map((binding) => binding.surface)).toContain(
+      barrelPath,
+    )
+  })
+
+  it('given a project-relative wildcard filePattern, when symbol search runs, then only matching composition symbols remain', async () => {
+    await indexCreateSymbols(store, [
+      {
+        workspace: 'code-graph',
+        path: 'code-graph:src/composition/kernel.ts',
+        projectRelativePath: 'packages/code-graph/src/composition/kernel.ts',
+      },
+      {
+        workspace: 'plugin-agent-codex',
+        path: 'plugin-agent-codex:src/index.ts',
+        projectRelativePath: 'packages/plugin-agent-codex/src/index.ts',
+      },
+    ])
+
+    const results = await new SearchCodeGraph(store).executeSymbols({
+      query: 'create',
+      filePattern: 'packages/code-graph/src/composition/*',
+    })
+
+    expect(results.length).toBeGreaterThan(0)
+    expect(
+      results.flatMap((result) =>
+        result.declarations.map((item) => item.declaration.location.filePath),
+      ),
+    ).toEqual(['code-graph:src/composition/kernel.ts'])
+  })
+
+  it('given a project-relative wildcard filePattern, when file search runs, then only SDK source files remain', async () => {
+    await store.upsertFile(
+      createFileNode({
+        path: 'sdk:src/orchestration/build-implementation-review.ts',
+        projectRelativePath: 'packages/sdk/src/orchestration/build-implementation-review.ts',
+        language: 'typescript',
+        contentHash: 'hash:sdk-review',
+        workspace: 'sdk',
+        content: 'export function implementationReview() { return "implementation review" }',
+      }),
+      [],
+      [],
+    )
+    await store.upsertFile(
+      createFileNode({
+        path: 'cli:src/commands/graph/search.ts',
+        projectRelativePath: 'packages/cli/src/commands/graph/search.ts',
+        language: 'typescript',
+        contentHash: 'hash:cli-search',
+        workspace: 'cli',
+        content: 'export function implementationReview() { return "implementation review" }',
+      }),
+      [],
+      [],
+    )
+
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'implementation review',
+      categories: ['files'],
+      filePattern: 'packages/sdk/**',
+      limit: 10,
+      includeSnippet: false,
+    })
+
+    expect(result.files.map((hit) => hit.file.path)).toEqual([
+      'sdk:src/orchestration/build-implementation-review.ts',
+    ])
+  })
+
+  it.each(['app/(auth)/page.ts', 'app/[id]/page.ts', 'app/a+b/page.ts'])(
+    'given the exact selector %s, when searching files, then the file is returned',
+    async (path) => {
+      const file = createFileNode({
+        path: `web:${path}`,
+        projectRelativePath: path,
+        language: 'typescript',
+        contentHash: `sha256:${path}`,
+        workspace: 'web',
+        content: 'literalNeedle',
+      })
+      await store.upsertFile(file, [], [])
+
+      const result = await new SearchCodeGraph(store).execute({
+        query: 'literalNeedle',
+        categories: ['files'],
+        filePattern: file.path,
+        limit: 10,
+        includeSnippet: false,
+      })
+
+      expect(result.files.map((hit) => hit.file.path)).toEqual([file.path])
+    },
+  )
+
+  it.each([
+    ['precomposed', '// İstanbul tail', 'İstanbul'],
+    ['decomposed', '// i\u0307stanbul tail', 'i\u0307stanbul'],
+  ])(
+    'given a query with İ, when content holds it %s, then the occurrence is found',
+    async (_form, content, expected) => {
+      await store.upsertFile(
+        createFileNode({
+          path: 'web:src/city.ts',
+          projectRelativePath: 'src/city.ts',
+          language: 'typescript',
+          contentHash: 'sha256:city',
+          workspace: 'web',
+          content,
+        }),
+        [],
+        [],
+      )
+
+      const result = await new SearchCodeGraph(store).execute({
+        query: 'İstanbul',
+        categories: ['files'],
+        limit: 10,
+        includeSnippet: false,
+      })
+
+      const match = result.files[0]?.matches[0]
+      expect(match?.matchedText).toBe(expected)
+      expect(match?.range.startColumn).toBe(content.indexOf(expected))
+    },
+  )
+
+  it.each(['app/(auth)/page.ts', 'app/[id]/page.ts', 'app/a+b/page.ts'])(
+    'given the exact selector %s, when searching symbols, then the symbol is returned',
+    async (path) => {
+      await indexCreateSymbols(store, [
+        { workspace: 'web', path: `web:${path}`, projectRelativePath: path },
+      ])
+
+      const result = await new SearchCodeGraph(store).execute({
+        query: 'create',
+        categories: ['symbols'],
+        filePattern: `web:${path}`,
+        limit: 10,
+        includeSnippet: false,
+      })
+
+      expect(result.symbols).toHaveLength(1)
+    },
+  )
+
+  it('given İ before a match, when searching content, then offsets address the original text', async () => {
+    const content = '// İİİİ Needle tail'
+    const file = createFileNode({
+      path: 'web:src/turkish.ts',
+      projectRelativePath: 'src/turkish.ts',
+      language: 'typescript',
+      contentHash: 'sha256:turkish',
+      workspace: 'web',
+      content,
+    })
+    await store.upsertFile(file, [], [])
+
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'needle',
+      categories: ['files'],
+      limit: 10,
+      includeSnippet: false,
+    })
+
+    const match = result.files[0]?.matches[0]
+    expect(match?.matchedText).toBe('Needle')
+    expect(match?.range.startColumn).toBe(content.indexOf('Needle'))
+  })
 })
+
+async function indexCreateSymbols(
+  store: InMemoryGraphStore,
+  files: ReadonlyArray<{
+    readonly workspace: string
+    readonly path: string
+    readonly projectRelativePath?: string
+  }>,
+): Promise<void> {
+  const logicalSymbols: LogicalSymbol[] = []
+  const declarations: LogicalDeclaration[] = []
+  const publicBindings: PublicBinding[] = []
+  for (const file of files) {
+    const projectRelativePath =
+      file.projectRelativePath ?? file.path.slice(file.path.indexOf(':') + 1)
+    const symbol = createSymbolNode({
+      name: 'create',
+      kind: SymbolKind.Function,
+      filePath: file.path,
+      projectRelativePath,
+      line: 1,
+      column: 0,
+    })
+    await store.upsertFile(
+      createFileNode({
+        path: file.path,
+        projectRelativePath,
+        language: 'typescript',
+        contentHash: `hash:${file.path}`,
+        workspace: file.workspace,
+      }),
+      [symbol],
+      [],
+    )
+    const logical = createLogicalSymbol({
+      workspace: file.workspace,
+      surface: file.path,
+      name: 'create',
+      space: SymbolSpace.Value,
+      ownerId: undefined,
+      memberSemantics: undefined,
+    })
+    logicalSymbols.push(logical)
+    declarations.push({
+      logicalSymbolId: logical.id,
+      declaration: {
+        logicalId: logical.id,
+        symbolId: symbol.id,
+        location: {
+          filePath: symbol.filePath,
+          projectRelativePath: symbol.projectRelativePath,
+          line: symbol.line,
+          column: symbol.column,
+          endLine: undefined,
+          endColumn: undefined,
+        },
+        kind: symbol.kind,
+      },
+    })
+    publicBindings.push(
+      createPublicBinding({
+        surface: logical.surface,
+        exportedName: 'create',
+        space: SymbolSpace.Value,
+        targetId: logical.id,
+      }),
+    )
+  }
+  await store.replaceReferenceFacts({
+    logicalSymbols,
+    declarations,
+    publicBindings,
+    localBindings: [],
+    steps: [],
+    coverage: [],
+  })
+}
 
 function declaration(
   logicalSymbolId: string,
@@ -993,4 +1785,25 @@ function fileNode(
     workspace,
     category,
   })
+}
+
+function oracleRange(
+  content: string,
+  start: number,
+  end: number,
+): { startLine: number; startColumn: number; endLine: number; endColumn: number } {
+  const resolve = (pos: number): { line: number; column: number } => {
+    const parts = content.slice(0, pos).split('\n')
+    const last = parts[parts.length - 1] ?? ''
+    return { line: parts.length, column: last.replace(/\r$/, '').length }
+  }
+
+  const startPos = resolve(start)
+  const endPos = resolve(end)
+  return {
+    startLine: startPos.line,
+    startColumn: startPos.column,
+    endLine: endPos.line,
+    endColumn: endPos.column,
+  }
 }

@@ -11,6 +11,7 @@ import {
   normalizePublicBinding,
   normalizeLocalBinding,
 } from '../../domain/services/reference-fact-order.js'
+import { matchesFilePattern } from '../../domain/services/matches-file-pattern.js'
 import { mkdirSync, rmSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -166,8 +167,7 @@ interface SqliteDatabaseModule {
 const SQLITE_BATCH_PARAMETER_LIMIT = 900
 
 /**
- * Computes the number of primary values that fit inside one SQLite statement.
- *
+ * Computes a positive SQLite batch chunk size from remaining bind slots.
  * @param fixedParameterCount - Bind positions not supplied by the primary values.
  * @param inputMultiplicity - Bind positions used by each primary value.
  * @returns A positive chunk size.
@@ -1974,11 +1974,9 @@ export class SQLiteGraphDatabase {
         return false
       }
       if (options.filePattern !== undefined) {
-        const pattern = new RegExp(
-          '^' + options.filePattern.replaceAll('.', '\\.').replaceAll('*', '.*') + '$',
-          'i',
-        )
-        if (!pattern.test(row.file_path)) return false
+        if (!matchesFilePattern(options.filePattern, row.file_path, row.project_relative_path)) {
+          return false
+        }
       }
       if (
         options.workspace !== undefined &&
@@ -2239,7 +2237,13 @@ export class SQLiteGraphDatabase {
     const filtered = rows.filter((row) => {
       if (options.workspace !== undefined && row.workspace !== options.workspace) return false
       if (options.excludeWorkspaces?.includes(row.workspace)) return false
-      return !matchesExclude(row.path, options.excludePaths, options.excludeWorkspaces)
+      if (matchesExclude(row.path, options.excludePaths, options.excludeWorkspaces)) return false
+      if (options.filePattern !== undefined) {
+        if (!matchesFilePattern(options.filePattern, row.path, row.project_relative_path)) {
+          return false
+        }
+      }
+      return true
     })
 
     return filtered.slice(0, options.limit ?? 20).map((row) => {
@@ -2282,10 +2286,6 @@ export class SQLiteGraphDatabase {
       filters.push('f.workspace = ?')
       filterParams.push(query.workspace)
     }
-    if (query.filePattern !== undefined) {
-      filters.push('lower(f.path) GLOB lower(?)')
-      filterParams.push(query.filePattern)
-    }
     if (query.excludeWorkspaces !== undefined && query.excludeWorkspaces.length > 0) {
       filters.push(`f.workspace NOT IN (${query.excludeWorkspaces.map(() => '?').join(', ')})`)
       filterParams.push(...query.excludeWorkspaces)
@@ -2293,6 +2293,17 @@ export class SQLiteGraphDatabase {
     for (const pattern of query.excludePaths ?? []) {
       filters.push('lower(f.path) NOT GLOB lower(?)')
       filterParams.push(pattern)
+    }
+    if (query.filePattern !== undefined) {
+      // `*` is the only wildcard: escape LIKE's own metacharacters, then translate `*`.
+      const like = query.filePattern
+        .replaceAll('\\', '/')
+        .replace(/[%_]/g, '\\$&')
+        .replaceAll('*', '%')
+      filters.push(
+        "(lower(f.path) LIKE lower(?) ESCAPE '\\' OR lower(f.project_relative_path) LIKE lower(?) ESCAPE '\\')",
+      )
+      filterParams.push(like, like)
     }
     const filterSql = filters.length === 0 ? '' : ` AND ${filters.join(' AND ')}`
     const longTerms = terms.filter((term) => term.length >= 3)

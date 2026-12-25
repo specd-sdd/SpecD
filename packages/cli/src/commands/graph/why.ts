@@ -8,7 +8,7 @@ import {
   type SdkHostContext,
 } from '@specd/sdk'
 import { output, parseFormat } from '../../formatter.js'
-import { cliError } from '../../handle-error.js'
+import { cliError, handleError } from '../../handle-error.js'
 import { resolveGraphCliContext } from './resolve-graph-cli-context.js'
 import { warnGraphStale } from './warn-graph-staleness.js'
 import { createGraphHostContext } from './host-context.js'
@@ -153,13 +153,7 @@ JSON/TOON output schema:
       const { config, kernel } = await resolveGraphCliContext({
         configPath: opts.config,
         repoPath: opts.path,
-      }).catch((err: unknown) =>
-        cliError(
-          err instanceof Error ? err.message : 'failed to resolve graph context',
-          opts.format,
-          1,
-        ),
-      )
+      }).catch((err: unknown) => handleError(err, opts.format))
       await withProvider(
         config,
         opts.format,

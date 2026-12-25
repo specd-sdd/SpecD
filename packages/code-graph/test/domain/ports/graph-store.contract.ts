@@ -2952,6 +2952,262 @@ export function graphStoreContractTests(
         expect(documentHits[0]?.snippet).toBeDefined()
       })
 
+      it('honours document filePattern before the result limit', async () => {
+        const matching = createDocumentNode({
+          path: 'root:docs/cli/search.md',
+          projectRelativePath: 'docs/cli/search.md',
+          contentHash: 'sha256:doc-cli',
+          content: 'documentNeedle',
+          workspace: 'root',
+        })
+        const unmatched = createDocumentNode({
+          path: 'root:docs/guide/search.md',
+          projectRelativePath: 'docs/guide/search.md',
+          contentHash: 'sha256:doc-guide',
+          content: 'documentNeedle documentNeedle documentNeedle',
+          workspace: 'root',
+        })
+        await store.bulkLoad({
+          files: [],
+          documents: [matching, unmatched],
+          symbols: [],
+          specs: [],
+          relations: [],
+        })
+
+        const hits = await store.searchDocuments({
+          query: 'documentNeedle',
+          filePattern: 'docs/cli/*',
+          limit: 1,
+        })
+
+        expect(hits.map((hit) => hit.document.path)).toEqual([matching.path])
+      })
+
+      it('honours symbol filePattern on projectRelativePath before the result limit', async () => {
+        const sdkFile = createFileNode({
+          path: 'sdk:src/a.ts',
+          projectRelativePath: 'packages/sdk/src/a.ts',
+          language: 'typescript',
+          contentHash: 'sha256:sdk-a',
+          workspace: 'sdk',
+          content: 'export function sdkNeedle() {}',
+        })
+        const cliFile = createFileNode({
+          path: 'cli:src/b.ts',
+          projectRelativePath: 'packages/cli/src/b.ts',
+          language: 'typescript',
+          contentHash: 'sha256:cli-b',
+          workspace: 'cli',
+          content: 'export function sdkNeedle() {}',
+        })
+        const sdkSymbol = createSymbolNode({
+          name: 'sdkNeedle',
+          kind: SymbolKind.Function,
+          filePath: sdkFile.path,
+          projectRelativePath: sdkFile.projectRelativePath,
+          line: 1,
+          column: 16,
+        })
+        const cliSymbol = createSymbolNode({
+          name: 'sdkNeedle',
+          kind: SymbolKind.Function,
+          filePath: cliFile.path,
+          projectRelativePath: cliFile.projectRelativePath,
+          line: 1,
+          column: 16,
+        })
+        await store.bulkLoad({
+          files: [sdkFile, cliFile],
+          documents: [],
+          symbols: [sdkSymbol, cliSymbol],
+          specs: [],
+          relations: [],
+        })
+
+        const hits = await store.searchSymbols({
+          query: 'sdkNeedle',
+          filePattern: 'packages/sdk/**',
+          limit: 1,
+        })
+
+        expect(hits.map((hit) => hit.symbol.filePath)).toEqual([sdkFile.path])
+      })
+
+      it('honours source-content filePattern on projectRelativePath before the result limit', async () => {
+        const sdkFile = createFileNode({
+          path: 'sdk:src/a.ts',
+          projectRelativePath: 'packages/sdk/src/a.ts',
+          language: 'typescript',
+          contentHash: 'sha256:sdk-a',
+          workspace: 'sdk',
+          content: 'implementation review sdk',
+        })
+        const cliFile = createFileNode({
+          path: 'cli:src/b.ts',
+          projectRelativePath: 'packages/cli/src/b.ts',
+          language: 'typescript',
+          contentHash: 'sha256:cli-b',
+          workspace: 'cli',
+          content: 'implementation review cli implementation review cli',
+        })
+        await store.bulkLoad({
+          files: [sdkFile, cliFile],
+          documents: [],
+          symbols: [],
+          specs: [],
+          relations: [],
+        })
+
+        const page = await store.searchSourceContentCandidates({
+          normalizedQuery: 'implementation review',
+          rawTerms: ['implementation', 'review'],
+          expandedTerms: ['implementation', 'review'],
+          filePattern: 'packages/sdk/**',
+          limit: 1,
+        })
+
+        expect(page.candidates.map(({ file }) => file.path)).toEqual([sdkFile.path])
+      })
+
+      it('matches filePattern metacharacters literally across candidate pages', async () => {
+        const fileAt = (projectRelativePath: string) =>
+          createFileNode({
+            path: `web:${projectRelativePath}`,
+            projectRelativePath,
+            language: 'typescript',
+            contentHash: `sha256:${projectRelativePath}`,
+            workspace: 'web',
+            content: 'literalNeedle',
+          })
+        const wanted = [
+          'app/(a+b)/[id]/100%_1.ts',
+          'app/(a+b)/[id]/100%_2.ts',
+          'app/(a+b)/[id]/100%_3.ts',
+        ]
+        const unwanted = ['app/ab/i/100x_1.ts', 'app/(a+b)/[id]/100xx2.ts']
+        await store.bulkLoad({
+          files: [...unwanted, ...wanted].map(fileAt),
+          documents: [],
+          symbols: [],
+          specs: [],
+          relations: [],
+        })
+
+        const seen: string[] = []
+        const sizes: number[] = []
+        let cursor: string | undefined
+        do {
+          const page = await store.searchSourceContentCandidates({
+            normalizedQuery: 'literalneedle',
+            rawTerms: ['literalneedle'],
+            expandedTerms: ['literalneedle'],
+            filePattern: 'app/(a+b)/[id]/100%_*',
+            limit: 2,
+            ...(cursor !== undefined ? { cursor } : {}),
+          })
+          seen.push(...page.candidates.map(({ file }) => file.projectRelativePath))
+          sizes.push(page.candidates.length)
+          cursor = page.nextCursor
+        } while (cursor !== undefined)
+
+        expect([...seen].sort()).toEqual(wanted)
+        expect(sizes).toEqual([2, 1])
+      })
+
+      it('applies the literal filePattern rule to symbols and documents', async () => {
+        const symbolAt = (projectRelativePath: string) =>
+          createSymbolNode({
+            name: 'literalNeedle',
+            kind: SymbolKind.Function,
+            filePath: `web:${projectRelativePath}`,
+            projectRelativePath,
+            line: 1,
+            column: 0,
+          })
+        const documentAt = (projectRelativePath: string) =>
+          createDocumentNode({
+            path: `web:${projectRelativePath}`,
+            projectRelativePath,
+            contentHash: `sha256:${projectRelativePath}`,
+            content: 'literalNeedle',
+            workspace: 'web',
+          })
+        const paths = ['app/(auth)/a', 'app/auth/a']
+        await store.bulkLoad({
+          files: paths.map((path) =>
+            createFileNode({
+              path: `web:${path}.ts`,
+              projectRelativePath: `${path}.ts`,
+              language: 'typescript',
+              contentHash: `sha256:${path}`,
+              workspace: 'web',
+            }),
+          ),
+          symbols: paths.map((path) => symbolAt(`${path}.ts`)),
+          documents: paths.map((path) => documentAt(`${path}.md`)),
+          specs: [],
+          relations: [],
+        })
+
+        const symbols = await store.searchSymbols({
+          query: 'literalNeedle',
+          filePattern: 'app/(auth)/*',
+        })
+        const documents = await store.searchDocuments({
+          query: 'literalNeedle',
+          filePattern: 'app/(auth)/a.md',
+        })
+
+        expect(symbols.map((hit) => hit.symbol.projectRelativePath)).toEqual(['app/(auth)/a.ts'])
+        expect(documents.map((hit) => hit.document.projectRelativePath)).toEqual([
+          'app/(auth)/a.md',
+        ])
+      })
+
+      it('fills the source-content page after filtering projectRelativePath matches', async () => {
+        const files = [
+          ...Array.from({ length: 3 }, (_, index) =>
+            createFileNode({
+              path: `cli:src/b${index}.ts`,
+              projectRelativePath: `packages/cli/src/b${index}.ts`,
+              language: 'typescript',
+              contentHash: `sha256:cli-${index}`,
+              workspace: 'cli',
+              content: 'implementation review cli',
+            }),
+          ),
+          ...Array.from({ length: 2 }, (_, index) =>
+            createFileNode({
+              path: `sdk:src/a${index}.ts`,
+              projectRelativePath: `packages/sdk/src/a${index}.ts`,
+              language: 'typescript',
+              contentHash: `sha256:sdk-${index}`,
+              workspace: 'sdk',
+              content: 'implementation review sdk',
+            }),
+          ),
+        ]
+        await store.bulkLoad({
+          files,
+          documents: [],
+          symbols: [],
+          specs: [],
+          relations: [],
+        })
+
+        const page = await store.searchSourceContentCandidates({
+          normalizedQuery: 'implementation review',
+          rawTerms: ['implementation', 'review'],
+          expandedTerms: ['implementation', 'review'],
+          filePattern: 'packages/sdk/**',
+          limit: 2,
+        })
+
+        expect(page.candidates).toHaveLength(2)
+        expect(page.candidates.every(({ file }) => file.path.startsWith('sdk:'))).toBe(true)
+      })
+
       it('expands specd-shaped tokens and prefers identity hits over content-only hits', async () => {
         const specIdentity = createSpecNode({
           specId: 'core:change',

@@ -4,5 +4,13 @@
     "version": 1
   },
   "dependsOn": ["core:logger-port", "default:_global/architecture"],
-  "implementation": []
+  "implementation": [
+    {
+      "file": "core:src/infrastructure/logging/pino-logger.ts",
+      "symbols": ["createDefaultLogger"]
+    },
+    {
+      "file": "core:test/infrastructure/logging/pino-logger.spec.ts"
+    }
+  ]
 }

@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync, mkdirSync, readFileSyn
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { type SpecRepository, type Spec } from '@specd/core'
+import { SearchCodeGraph } from '../../src/application/use-cases/search-code-graph.js'
 import { createCodeGraphProvider } from '../../src/composition/create-code-graph-provider.js'
 import { createBootstrapGraphConfig } from '../../src/application/services/bootstrap-graph-config.js'
 import { StoreNotOpenError } from '../../src/domain/errors/store-not-open-error.js'
@@ -11,6 +12,7 @@ import { GraphStoreRegistryError } from '../../src/domain/errors/graph-store-reg
 import { InMemoryGraphStore } from '../helpers/in-memory-graph-store.js'
 import { makeMockSpecRepository } from '../helpers/make-mock-spec-repository.js'
 import { SQLiteWorkerClient } from '../../src/infrastructure/sqlite/sqlite-worker-client.js'
+import { createDocumentNode } from '../../src/domain/value-objects/document-node.js'
 import { createFileNode } from '../../src/domain/value-objects/file-node.js'
 import { createSymbolNode } from '../../src/domain/value-objects/symbol-node.js'
 import { createRelation } from '../../src/domain/value-objects/relation.js'
@@ -732,6 +734,91 @@ describe('CodeGraphProvider', () => {
 
     expect(result.files[0]).toMatchObject({ totalMatches: 15, omittedMatches: 0 })
     expect(result.files[0]?.matches).toHaveLength(15)
+    await provider.close()
+  })
+
+  it('normalizes a unique exact document selector without setting exactFile', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'specd-graph-provider-document-search-'))
+    const store = new InMemoryGraphStore(tempDir)
+    const provider = createCodeGraphProvider({
+      storagePath: tempDir,
+      projectRoot: tempDir,
+      graphStoreFactories: { custom: { create: () => store } },
+      graphStoreId: 'custom',
+    })
+    await provider.open()
+    await store.upsertDocument(
+      createDocumentNode({
+        path: 'root:docs/cli/search.md',
+        projectRelativePath: 'docs/cli/search.md',
+        contentHash: 'sha256:doc-cli',
+        content: 'documentNeedle',
+        workspace: 'root',
+      }),
+    )
+    await store.upsertDocument(
+      createDocumentNode({
+        path: 'root:docs/guide/search.md',
+        projectRelativePath: 'docs/guide/search.md',
+        contentHash: 'sha256:doc-guide',
+        content: 'documentNeedle',
+        workspace: 'root',
+      }),
+    )
+
+    const execute = vi.spyOn(SearchCodeGraph.prototype, 'execute')
+    const result = await provider.search({
+      query: 'documentNeedle',
+      categories: ['documents'],
+      filePattern: 'docs/cli/search.md',
+      limit: 10,
+      includeSnippet: false,
+    })
+
+    expect(result.documents.map((hit) => hit.document.path)).toEqual(['root:docs/cli/search.md'])
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ filePattern: 'root:docs/cli/search.md' }),
+    )
+    expect(execute.mock.calls[0]?.[0]?.exactFile).toBeUndefined()
+    await provider.close()
+  })
+
+  it('normalizes an exact file filter that contains pattern metacharacters', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'specd-graph-provider-literal-'))
+    const store = new InMemoryGraphStore()
+    const provider = createCodeGraphProvider({
+      storagePath: tempDir,
+      projectRoot: tempDir,
+      graphStoreFactories: { custom: { create: () => store } },
+      graphStoreId: 'custom',
+    })
+    await provider.open()
+    await store.upsertFile(
+      createFileNode({
+        path: 'root:app/[id]/page.ts',
+        projectRelativePath: 'app/[id]/page.ts',
+        language: 'typescript',
+        contentHash: 'sha256:id-page',
+        workspace: 'root',
+        content: 'literalNeedle',
+      }),
+      [],
+      [],
+    )
+
+    const execute = vi.spyOn(SearchCodeGraph.prototype, 'execute')
+    await provider.search({
+      query: 'literalNeedle',
+      categories: ['files'],
+      filePattern: 'app/[id]/page.ts',
+      limit: 10,
+      includeSnippet: false,
+    })
+
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ filePattern: 'root:app/[id]/page.ts', exactFile: true }),
+    )
+    execute.mockRestore()
     await provider.close()
   })
 

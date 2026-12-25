@@ -299,6 +299,7 @@ export {
   type PathRuleResult,
   type PathRuleSet,
 } from './domain/services/project-path-rules.js'
+export { matchesFilePattern } from './domain/services/matches-file-pattern.js'
 export { expandSymbolName } from './domain/services/expand-symbol-name.js'
 export { expandSearchQuery, expandSearchToken } from './domain/services/expand-search-query.js'
 export { isGraphStale } from './domain/services/is-graph-stale.js'

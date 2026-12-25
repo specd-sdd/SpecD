@@ -8,35 +8,15 @@ import {
   type LogLevel,
 } from '@specd/sdk'
 import type { CliContext } from './cli-context-types.js'
+import { resolveVerbosity } from './diagnostics.js'
 
 export type { CliContext } from './cli-context-types.js'
+export { isDiagnosticsRequested } from './diagnostics.js'
 
 // Resolve node_modules directories co-located with this CLI binary.
 const _cliDir = path.dirname(fileURLToPath(import.meta.url))
 const _cliPackageNodeModules = path.resolve(_cliDir, '../../node_modules')
 const _cliSiblingNodeModules = path.resolve(_cliDir, '../../../..')
-
-/**
- * Resolves the verbosity level from the command-line arguments.
- *
- * @param argv - The command-line arguments.
- * @returns The number of verbosity flags (e.g., -v, -vv, --verbose).
- */
-function resolveVerbosity(argv: readonly string[]): number {
-  let count = 0
-  for (const token of argv) {
-    if (token === '--verbose') {
-      count += 1
-      continue
-    }
-    if (token.startsWith('-') && !token.startsWith('--')) {
-      for (const ch of token.slice(1)) {
-        if (ch === 'v') count += 1
-      }
-    }
-  }
-  return count
-}
 
 /**
  * Builds kernel options for CLI commands, including schema resolution paths and logging.
@@ -56,7 +36,7 @@ export function buildCliKernelOptions(options?: {
     {
       target: 'console',
       level: consoleLevel,
-      format: process.stdout.isTTY ? 'pretty' : 'json',
+      format: process.stderr.isTTY ? 'pretty' : 'json',
     },
     ...(options?.onLog !== undefined
       ? [

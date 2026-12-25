@@ -65,6 +65,10 @@ When `input.categories` restricts search to a strict subset of the four categori
 
 Each `otherMatches` entry SHALL carry its category (`type`: `symbol` | `file` | `spec` | `document`), `projectRelativePath` (or `path`), primary `line`, and a concise `label` (such as symbol selector/name, matched text, or `specId`).
 
+The `line` of a `symbol`, `file`, or `document` entry MUST be a line of the file named by its `path`. For a symbol entry, `path` and `line` SHALL come from the same declaration or hit. When a symbol is selected only through a public-binding surface that has no declaration or hit in that file, `path` SHALL be the surface path and `line` SHALL be `1`.
+
+When `file` / `filePattern` is set, every `symbol`, `file`, and `document` entry of `otherMatches` SHALL satisfy it, using the Code Graph path-matching rule. The file filter does not apply to specs: `spec` entries SHALL be returned unfiltered, and `runGraphSearch` SHALL NOT reject a search of specs that carries a file filter.
+
 `runGraphSearch` SHALL deduplicate `otherMatches` against primary results so that file matches falling on the exact `projectRelativePath` and declaration line of an already-returned primary symbol are omitted. Categories with zero remaining secondary matches SHALL be omitted.
 
 When all four categories are requested (or `input.categories` is omitted), `otherMatches` SHALL NOT be populated.

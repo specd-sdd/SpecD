@@ -380,10 +380,22 @@
 
 #### Scenario: Provider normalizes exact file filters
 
-- **GIVEN** canonical, config-relative, and absolute selectors identify one source file
+- **GIVEN** canonical, config-relative, and absolute selectors identify one source file or one document
 - **WHEN** unified search receives each selector
-- **THEN** it returns the same file with all retained occurrences
+- **THEN** it returns the same file or document with all retained occurrences
 - **AND** wildcard search keeps its pattern and per-file cap
+
+#### Scenario: Unified search applies filePattern to documents
+
+- **GIVEN** matching documents in more than one path
+- **WHEN** unified search receives a `filePattern`
+- **THEN** document results include only documents whose canonical path or `projectRelativePath` matches that selector
+
+#### Scenario: Unified search applies a project-relative wildcard filePattern
+
+- **GIVEN** matching symbols and source files whose `projectRelativePath` values fall inside and outside a wildcard `filePattern`
+- **WHEN** unified search receives that project-relative wildcard
+- **THEN** symbol and source-file results include only resources whose canonical path or `projectRelativePath` matches the pattern
 
 #### Scenario: Delivery adapter cannot recreate cross-category behavior
 
@@ -396,3 +408,22 @@
 - **WHEN** a host imports unified search types from the curated package entrypoint
 - **THEN** request, result, and source-match value objects are available
 - **AND** backend candidate helpers remain internal
+
+#### Scenario: filePattern metacharacters are literal
+
+- **GIVEN** resources whose paths contain regular-expression metacharacters
+- **WHEN** unified search receives an exact or wildcard `filePattern` containing them
+- **THEN** only `*` acts as a wildcard and the search does not raise a pattern error
+
+#### Scenario: Case-insensitive matches keep original offsets
+
+- **GIVEN** content where `İ` characters precede a `Needle` occurrence on the same line
+- **WHEN** source-content search runs for `needle`
+- **THEN** the range and matched text address `Needle` in the original content
+
+#### Scenario: Public surface exports the path-matching rule
+
+- **GIVEN** a host that imports only from `@specd/code-graph`
+- **WHEN** it imports `matchesFilePattern`
+- **THEN** the function is available and applies the same selector rule as unified search
+- **AND** `compileFilePattern` is not exported from the public surface

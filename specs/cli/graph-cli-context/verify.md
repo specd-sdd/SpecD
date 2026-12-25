@@ -41,6 +41,13 @@
 - **THEN** provider close completes through the SDK helper
 - **AND** `withProvider` neither installs graph-store signal handlers nor calls `process.exit(0)`
 
+#### Scenario: Host-context failure before provider open is format-aware
+
+- **GIVEN** a graph command whose SDK host-context construction fails
+- **WHEN** `withProvider` reports that failure with `--format json` or `--format toon`
+- **THEN** stdout contains the structured error for the active format
+- **AND** the provider is not left open
+
 #### Scenario: Configured provider reuses resolved kernel
 
 - **GIVEN** configured context resolves a kernel

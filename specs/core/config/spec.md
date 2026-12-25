@@ -341,8 +341,8 @@ In memory, `SpecdConfig` is resolved with:
 
 The following derived directories are defined from them:
 
-- **`{specdPath}/graph`** — graph persistence root used by code-graph backends
-- **`{specdPath}/tmp`** — temporary scratch directory for graph/indexing artifacts
+- **`{configPath}/graph`** — graph persistence root used by code-graph backends
+- **`{configPath}/tmp`** — temporary scratch directory for graph/indexing artifacts
 - **`{configPath}/tmp/change-locks`** — change lock files for serialized change mutations
 
 When loading the configuration, the loader MUST verify the physical existence of all resolved absolute directory paths in `SpecdConfig` (including `specdPath`, all storage staging paths, and workspace paths). If any directory does not exist on disk, the loader MUST throw a `StorageDirectoryNotFoundError`.

@@ -30,6 +30,8 @@ Filesystem-backed spec directories exposed by a repository `specsPath` capabilit
 
 The document category SHALL be a first-class citizen in the graph search API. It MUST be possible to filter search results specifically to include or exclude `DocumentNode` results.
 
+When unified search receives a `filePattern`, document results SHALL include only documents whose canonical `path` or `projectRelativePath` matches that selector. Wildcard selectors SHALL retain case-insensitive pattern semantics. An exact selector SHALL accept canonical workspace-relative, config/project-relative, and absolute path forms.
+
 ## Constraints
 
 - A `DocumentNode` SHALL NOT produce symbol nodes or structural relations (like `CALLS` or `DEPENDS_ON` code) by default.

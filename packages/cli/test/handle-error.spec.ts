@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   Logger,
@@ -229,7 +233,7 @@ describe('handleError — exit code 3 (system errors)', () => {
     expect(out.split('\n').filter((l) => l.trim().startsWith('at ')).length).toBe(0)
   })
 
-  it('stack trace present when logger debug level is enabled', () => {
+  const debugLogger = (): LoggerPort => {
     const impl: LoggerPort = {
       log: vi.fn(),
       info: vi.fn(),
@@ -238,13 +242,47 @@ describe('handleError — exit code 3 (system errors)', () => {
       error: vi.fn(),
       fatal: vi.fn(),
       trace: vi.fn(),
-      isLevelEnabled: vi.fn((level) => level === 'debug'),
+      isLevelEnabled: vi.fn(() => true),
       child: vi.fn(() => impl),
     }
-    Logger.setImplementation(impl)
+    return impl
+  }
 
-    callHandleError(new Error('oops'))
-    expect(capturedStderr()).toContain('at ')
+  it.each([new Error('oops'), new ChangeNotFoundError('my-change')])(
+    'prints no stack when only the logger has debug enabled (%s)',
+    (error) => {
+      const impl = debugLogger()
+      Logger.setImplementation(impl)
+
+      callHandleError(error)
+
+      expect(capturedStderr()).not.toMatch(/^\s+at /m)
+      expect(impl.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([new Error('oops'), new ChangeNotFoundError('my-change')])(
+    'prints the stack with -v (%s)',
+    (error) => {
+      const argv = process.argv
+      process.argv = [...argv, '-v']
+      try {
+        callHandleError(error)
+      } finally {
+        process.argv = argv
+      }
+      expect(capturedStderr()).toMatch(/^\s+at /m)
+    },
+  )
+
+  it.each(['debug', 'trace'])('prints the stack with SPECD_LOG_LEVEL=%s', (level) => {
+    vi.stubEnv('SPECD_LOG_LEVEL', level)
+    try {
+      callHandleError(new Error('oops'))
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(capturedStderr()).toMatch(/^\s+at /m)
   })
 
   it('unknown value → exit 3 with fatal: prefix', () => {
@@ -357,15 +395,50 @@ describe('handleError — structured error output', () => {
     expect(parsed.exitCode).toBe(3)
   })
 
-  it('generic Error does not emit structured output even with json format', () => {
-    callHandleError(new Error('unexpected'), 'json')
-    expect(capturedStdout()).toBe('')
-    expect(capturedStderr()).toMatch(/^fatal:/)
+  it.each(['json', 'toon'])('emits UNEXPECTED_ERROR for a generic Error in %s', (format) => {
+    callHandleError(new Error('unexpected boom'), format)
+    const out = capturedStdout()
+    expect(out).toContain('UNEXPECTED_ERROR')
+    expect(out).toContain('unexpected boom')
+    expect(out).not.toContain('    at ')
+    expect(capturedStderr()).toMatch(/^fatal: unexpected boom/)
   })
 
-  it('unknown value does not emit structured output even with json format', () => {
+  it('emits UNEXPECTED_ERROR for a non-Error throw', () => {
     callHandleError('raw string', 'json')
-    expect(capturedStdout()).toBe('')
+    expect(JSON.parse(capturedStdout())).toEqual({
+      result: 'error',
+      code: 'UNEXPECTED_ERROR',
+      message: 'unexpected error',
+      exitCode: 3,
+    })
     expect(capturedStderr()).toMatch(/^fatal:/)
+  })
+})
+
+describe('process-level structured errors', () => {
+  it('emits structured JSON when --format json is present with an invalid format', async () => {
+    const execFileAsync = promisify(execFile)
+    const cliEntry = join(fileURLToPath(new URL('..', import.meta.url)), 'dist/index.js')
+
+    try {
+      await execFileAsync(
+        process.execPath,
+        [cliEntry, 'graph', 'search', 'kernel', '--format', 'json', '--format', 'invalid'],
+        { encoding: 'utf8' },
+      )
+      throw new Error('expected CLI process to fail')
+    } catch (error) {
+      const failure = error as {
+        readonly stdout?: string
+        readonly stderr?: string
+        readonly code?: number | string
+      }
+      expect(failure.code).toBe(1)
+      const parsed = JSON.parse(failure.stdout ?? '') as Record<string, unknown>
+      expect(parsed.result).toBe('error')
+      expect(parsed.code).toBe('INVALID_FORMAT')
+      expect(failure.stderr ?? '').not.toMatch(/at\s+\S+\s+\(/)
+    }
   })
 })

@@ -100,7 +100,7 @@ graph:
 
 ## graph search
 
-Perform full-text search across symbols, files, and specifications in the code graph.
+Perform full-text search across symbols, files, specifications, and documents in the code graph.
 
 ```bash
 specd graph search <query> [options]
@@ -108,22 +108,32 @@ specd graph search <query> [options]
 
 ### Options
 
-| Option                        | Description                                                                                     |
-| ----------------------------- | ----------------------------------------------------------------------------------------------- |
-| `--symbols`                   | Search only symbol identifiers and declarations.                                                |
-| `--specs`                     | Search only specification requirements.                                                         |
-| `--files`                     | Search only indexed source files.                                                               |
-| `--workspace <name>`          | Limit search to a specific workspace.                                                           |
-| `--include-tests`             | Include test category files and symbols.                                                        |
-| `--include-ignored`           | Include ignored category files and symbols.                                                     |
-| `--all`                       | Include all categories (`source`, `test`, `ignored`).                                           |
-| `--category <categories>`     | Filter strictly by category (accepts single value or comma-separated list, e.g. `source,test`). |
-| `--limit <n>`                 | Maximum number of results to return (default: `10`).                                            |
-| `--docs`                      | Include cleaned symbol comments in compact output.                                              |
-| `--detailed`                  | Return full extended SDK metadata across `text`, `json`, and `toon`.                            |
-| `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                                   |
-| `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).      |
-| `--format <text\|json\|toon>` | Output format.                                                                                  |
+| Option                        | Description                                                                                                                                                                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--symbols`                   | Search only symbol identifiers and declarations.                                                                                                                                                                                    |
+| `--specs`                     | Search only specification requirements.                                                                                                                                                                                             |
+| `--files`                     | Search only indexed source files.                                                                                                                                                                                                   |
+| `--documents`                 | Search only indexed documents.                                                                                                                                                                                                      |
+| `--file <path>`               | Filter symbols, source files, and documents by path. `*` is the only wildcard; all other characters match literally, ignoring case. Matches the canonical graph path or `projectRelativePath`. Does not apply to specs (see below). |
+| `--snippet`                   | Include snippet previews. Text output renders them as `snippet @ L<a>-L<b>:` blocks.                                                                                                                                                |
+| `--kind <list>`               | Filter symbol results by comma-separated kinds, for example `class,method`.                                                                                                                                                         |
+| `--workspace <name>`          | Limit search to a specific workspace.                                                                                                                                                                                               |
+| `--include-tests`             | Include test category files and symbols.                                                                                                                                                                                            |
+| `--include-ignored`           | Include ignored category files and symbols.                                                                                                                                                                                         |
+| `--all`                       | Include all categories (`source`, `test`, `ignored`).                                                                                                                                                                               |
+| `--category <categories>`     | Filter strictly by category (accepts single value or comma-separated list, e.g. `source,test`).                                                                                                                                     |
+| `--limit <n>`                 | Maximum number of results to return (default: `10`).                                                                                                                                                                                |
+| `--docs`                      | Include cleaned symbol comments in compact output.                                                                                                                                                                                  |
+| `--detailed`                  | Return full extended SDK metadata across `text`, `json`, and `toon`.                                                                                                                                                                |
+| `--config <path>`             | Path to configuration file. Mutually exclusive with `--path`.                                                                                                                                                                       |
+| `--path <path>`               | Repository root bootstrap path (ignores discovered config; setup/bootstrap fallback only).                                                                                                                                          |
+| `--format <text\|json\|toon>` | Output format.                                                                                                                                                                                                                      |
+
+`--file` does not apply to specs, whose paths are capability paths rather than project
+files. `--specs` without `--symbols`, `--files`, or `--documents` fails with exit code 1
+when `--file` is given. `--specs` together with any of them runs, filters the other
+categories, returns specs unfiltered, and warns on stderr. Without category selectors
+there is no error or warning.
 
 Context resolution follows the same configured-vs-bootstrap model as `graph index` (`--config` and `--path` are mutually exclusive; `--path` / no-config fallback are bootstrap-only).
 
@@ -140,10 +150,10 @@ specd graph search "runGraphImpact" --symbols --detailed --format json
 By default (`--detailed` omitted), `text`, `json`, and `toon` render a unified compact view (`json` and `toon` serialize the exact same flat object):
 
 - **Symbols (`exactSymbols` / `relatedSymbols`):** compact rows with `workspace`, deterministic reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`), and `line`. `exactSymbols` includes single-line truncated `declarationText` (max 120 chars); `relatedSymbols` omits `declarationText`. Pass `--docs` for cleaned comments.
-- **Files:** `workspace`, `path` (repository-relative), `totalMatches`, and flat `matches` (`line`, `col`, `text`, plus `snippet` with `--snippet`).
+- **Files:** `workspace`, `path` (repository-relative), `totalMatches`, and flat `matches` (`line`, `col`, `text`, plus `snippet` with `--snippet`). File `line`/`col` and snippet ranges treat LF and CRLF as equivalent line breaks. A lone CR stays inside the line and is not a line break.
 - **Specs & Documents:** `workspace`, `specId`/`path`, `line` (empty categories are omitted).
 - **Cross-category `otherMatches`:** when category flags (`--symbols`, `--files`, `--specs`, `--documents`) filter to a strict subset, up to **5 deduplicated matches per non-requested category** are returned under `otherMatches` (omitting empty categories).
-- **Truncation (`meta` & `omitted`):** always includes `meta: { limit, hasMore }` plus `omitted` (non-zero counts and `expandCommand`).
+- **Truncation (`meta` & `omitted`):** always includes `meta: { limit, hasMore }` plus `omitted` (non-zero counts and `expandCommand`). Compact JSON/TOON MAY omit `omitted` when every count is zero and there is no `expandCommand`.
 - **Extended payload (`--detailed`):** returns the full SDK payload (`logicalTarget`, `declarations`, `publicBindings`, `matchedPublicBindings`, `matchTier`, `matchReasons`, `score`, `selectionRange`, and `omittedCounts`). Legacy `configRelativePath` is never exposed.
 
 ---

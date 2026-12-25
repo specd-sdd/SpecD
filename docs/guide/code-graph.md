@@ -235,11 +235,21 @@ All graph query commands support flags to include non-source categories when nee
 
 When test or ignored files are omitted by default filters:
 
-- **Text output:** Prints an omission notice at the bottom:
+- **Compact text output (default):** Prints an omission notice at the bottom:
+  ```text
+  ℹ Excluded: 12 test files (--include-tests / --include-ignored / --all)
+  ```
+- **Compact JSON / TOON output (default):** Includes an `omitted` object reporting non-zero omitted counts:
+  ```json
+  "omitted": {
+    "tests": 12
+  }
+  ```
+- **Detailed text output (`--detailed`):** Prints:
   ```text
   ℹ Excluded from results: 12 test files. Use --include-tests, --include-ignored, or --all to view them.
   ```
-- **JSON / TOON output:** Includes an `omittedCounts` object reporting omitted counts per category:
+- **Detailed JSON / TOON output (`--detailed`):** Includes an `omittedCounts` object:
   ```json
   "omittedCounts": {
     "tests": 12,
@@ -251,7 +261,7 @@ When test or ignored files are omitted by default filters:
 
 ## 4. Multi-Modal Codebase Search (`specd graph search`)
 
-`specd graph search "<query>"` searches four categories. With no category flag it searches all of them. Pass one or more of `--symbols`, `--files`, `--specs`, and `--documents` to narrow the search. `--limit` defaults to `10` results per category. `--snippet` adds preview text in `text`, `json`, and `toon`. `--spec-content` includes full spec bodies and requires `--format json` or `--format toon`.
+`specd graph search "<query>"` searches four categories. With no category flag it searches all of them. Pass one or more of `--symbols`, `--files`, `--specs`, and `--documents` to narrow the search. `--file` filters symbols, source files, and documents by path and supports `*` wildcards. A wildcard matches the canonical graph path or `projectRelativePath`. `--limit` defaults to `10` results per category. `--snippet` adds preview text in `text`, `json`, and `toon`. `--spec-content` includes full spec bodies and requires `--format json` or `--format toon`.
 
 ### 1. Symbol Search (`--symbols`)
 
@@ -292,7 +302,7 @@ This ensures that foundational types and callable routines are not displaced by 
 
 ### 2. Source File Content Search (`--files`)
 
-Tokenized full-text search over indexed source files. Each hit reports the file, match kind, source range, and matched text. `--snippet` adds a preview block labeled `snippet @ L<start>-L<end>`:
+Tokenized full-text search over indexed source files. Each compact hit reports the file plus `line`, `col`, and `text`. Source ranges and snippets treat LF and CRLF as equivalent line breaks. A lone CR stays inside the line and is not a line break. `--snippet` adds a preview block labeled `snippet @ L<start>-L<end>`:
 
 ```bash
 specd graph search "expandForShell" --files --snippet --format text

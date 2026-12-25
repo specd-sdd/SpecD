@@ -20,6 +20,20 @@ When `specd` is invoked with no subcommand and a `specd.yaml` is discoverable fr
 
 **Config discovery** — when `--config` is not given, SpecD walks up from the current working directory looking for `specd.local.yaml`, then `specd.yaml`, stopping at the active VCS root. See the [configuration guide](../guide/configuration.md#file-naming-and-discovery-order) for the full discovery algorithm.
 
+### Errors and diagnostics
+
+Command output goes to stdout. Errors, warnings, and console logs go to stderr, so
+`--format json|toon` output can be parsed without filtering.
+
+A failed command writes `error: <message>` (or `fatal: <message>` for exit code 3) to
+stderr. With `--format json|toon` it also writes
+`{ result: "error", code, message, exitCode }` to stdout. Unexpected errors use the
+code `UNEXPECTED_ERROR` and exit code 3.
+
+Stack traces are printed only when you ask for diagnostics with `-v`/`--verbose` or
+`SPECD_LOG_LEVEL=debug|trace`. The `logging.level` setting in `specd.yaml` controls the
+log file only and never enables console stack traces.
+
 ---
 
 ## change
@@ -1389,49 +1403,76 @@ rules as `graph index`.
 
 If a graph index is currently running, this command may return `GRAPH_BUSY` with the message: `The code graph is currently being indexed. Try again in a few seconds.`
 
-| Option                       | Description                                                                                                                            |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `--symbols`                  | Search only symbols.                                                                                                                   |
-| `--files`                    | Search only indexed source-file content.                                                                                               |
-| `--specs`                    | Search only specs.                                                                                                                     |
-| `--documents`                | Search only documents.                                                                                                                 |
-| `--snippet`                  | Include snippet previews. Without it, output stays compact and location-first.                                                         |
-| `--kind <list>`              | Filter symbol results by comma-separated kinds, for example `class,method`.                                                            |
-| `--config <path>`            | Config file path. Mutually exclusive with `--path`.                                                                                    |
-| `--path <path>`              | Repository root bootstrap path. Ignores any discovered config.                                                                         |
-| `--file <path>`              | Restrict selected categories to paths matching the wildcard pattern.                                                                   |
-| `--workspace <name>`         | Restrict results to the named workspace.                                                                                               |
-| `--exclude-path <pattern>`   | Exclude symbols/specs whose file path matches the wildcard pattern. Repeatable.                                                        |
-| `--exclude-workspace <name>` | Exclude results from the named workspace. Repeatable.                                                                                  |
-| `--limit <n>`                | Maximum number of results per category (default: 10).                                                                                  |
-| `--include-tests`            | Include `test` category files and symbols alongside `source`.                                                                          |
-| `--include-ignored`          | Include `ignored` category files and symbols.                                                                                          |
-| `--all`                      | Include all categories (`source`, `test`, `ignored`).                                                                                  |
-| `--category <categories>`    | Restrict search results strictly to `source`, `test`, or `ignored` (accepts single value or comma-separated list, e.g. `source,test`). |
-| `--spec-content`             | Include full spec content in `json` or `toon` output.                                                                                  |
-| `--format text\|json\|toon`  | Output format.                                                                                                                         |
+| Option                       | Description                                                                                                                                               |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--symbols`                  | Search only symbols.                                                                                                                                      |
+| `--files`                    | Search only indexed source-file content.                                                                                                                  |
+| `--specs`                    | Search only specs.                                                                                                                                        |
+| `--documents`                | Search only documents.                                                                                                                                    |
+| `--snippet`                  | Include snippet previews. Without it, output stays compact and location-first.                                                                            |
+| `--kind <list>`              | Filter symbol results by comma-separated kinds, for example `class,method`.                                                                               |
+| `--config <path>`            | Config file path. Mutually exclusive with `--path`.                                                                                                       |
+| `--path <path>`              | Repository root bootstrap path. Ignores any discovered config.                                                                                            |
+| `--file <path>`              | Filter symbols, source files, and documents by paths matching the wildcard pattern. A wildcard matches the canonical graph path or `projectRelativePath`. |
+| `--workspace <name>`         | Restrict results to the named workspace.                                                                                                                  |
+| `--exclude-path <pattern>`   | Exclude symbols/specs whose file path matches the wildcard pattern. Repeatable.                                                                           |
+| `--exclude-workspace <name>` | Exclude results from the named workspace. Repeatable.                                                                                                     |
+| `--limit <n>`                | Maximum number of results per category (default: 10).                                                                                                     |
+| `--include-tests`            | Include `test` category files and symbols alongside `source`.                                                                                             |
+| `--include-ignored`          | Include `ignored` category files and symbols.                                                                                                             |
+| `--all`                      | Include all categories (`source`, `test`, `ignored`).                                                                                                     |
+| `--category <categories>`    | Restrict search results strictly to `source`, `test`, or `ignored` (accepts single value or comma-separated list, e.g. `source,test`).                    |
+| `--spec-content`             | Include full spec content in `json` or `toon` output.                                                                                                     |
+| `--docs`                     | Include cleaned symbol comments in compact output.                                                                                                        |
+| `--detailed`                 | Return full extended SDK metadata across `text`, `json`, and `toon`.                                                                                      |
+| `--format text\|json\|toon`  | Output format.                                                                                                                                            |
 
 With no category flag, the command requests symbols, files, specs, and documents in
 one provider call. Category flags narrow that request. `--files` selects source
 content; it is intentionally different from `--file`, which is a path filter and
-never enables a category.
+never enables a category. A `--file` wildcard matches the canonical graph path or
+`projectRelativePath`.
 
 By default, `graph search` searches only files and symbols in the `source` category. Test
 files and ignored files are excluded unless requested with `--include-tests`,
-`--include-ignored`, `--all`, or `--category`. When matches in test or ignored files are excluded, text mode
+`--include-ignored`, `--all`, or `--category`. When matches in test or ignored files are excluded, compact text mode
 displays an omission notice:
 
 ```text
-ℹ Excluded from results: <count> test files, <count> ignored files. Use --include-tests, --include-ignored, or --all to view them.
+ℹ Excluded: <count> test files (--include-tests / --include-ignored / --all)
 ```
 
-In `json` and `toon` mode, the output includes `omittedCounts: { tests: number, ignored: number }`.
+`--detailed` text mode keeps `ℹ Excluded from results: <count> test files, <count> ignored files. Use --include-tests, --include-ignored, or --all to view them.`
+
+In compact `json` and `toon` mode, omitted test and ignored counts appear under `omitted`. Compact JSON/TOON MAY omit `omitted` when every count is zero and there is no `expandCommand`. `--detailed` keeps `omittedCounts: { tests: number, ignored: number }`.
 
 Code Graph owns expansion, candidate paging, exact-first semantic ranking, grouping,
 deduplication, declaration-name suppression, and post-suppression limit refill. The
 CLI renders the returned category order and does not merge independent searches.
 
-By default, text output shows a compact identity block plus location metadata:
+By default (`--detailed` omitted), `text`, `json`, and `toon` render a unified compact
+view. `json` and `toon` serialize the same flat object:
+
+- **Symbols (`exactSymbols` / `relatedSymbols`):** compact rows with `workspace`,
+  deterministic reusable `selector` (`<projectRelativePath>:<kind>:<qualifiedIdentifier>`),
+  and `line`. `exactSymbols` includes single-line truncated `declarationText` (max 120
+  chars); `relatedSymbols` omits `declarationText`. Pass `--docs` for cleaned comments.
+- **Files:** `workspace`, `path` (repository-relative), `totalMatches`, and flat
+  `matches` (`line`, `col`, `text`, plus `snippet` with `--snippet`). File `line`/`col`
+  and snippet ranges treat LF and CRLF as equivalent line breaks. A lone CR stays
+  inside the line and is not a line break.
+- **Specs & Documents:** `workspace`, `specId`/`path`, `line` (empty categories are omitted).
+- **Cross-category `otherMatches`:** when category flags (`--symbols`, `--files`,
+  `--specs`, `--documents`) filter to a strict subset, up to **5 deduplicated matches
+  per non-requested category** are returned under `otherMatches` (omitting empty categories).
+- **Truncation (`meta` & `omitted`):** always includes `meta: { limit, hasMore }`.
+  Compact JSON/TOON MAY omit `omitted` when every count is zero and there is no
+  `expandCommand`. When present, `omitted` carries non-zero counts and `expandCommand`.
+- **Extended payload (`--detailed`):** returns the full SDK payload (`logicalTarget`,
+  `declarations`, `publicBindings`, `matchedPublicBindings`, `matchTier`, `matchReasons`,
+  `score`, `selectionRange`, and `omittedCounts`). Legacy `configRelativePath` is never exposed.
+
+Text output still shows a compact identity block plus location metadata:
 
 - symbols show `declaration: path:line:column`; a directly matched public route is
   shown first as `matched export: path::name`
@@ -1439,13 +1480,13 @@ By default, text output shows a compact identity block plus location metadata:
 - specs show `match @ L<start>-L<end>`
 - documents show `match @ L<start>-L<end>`
 
-Each file match includes the original matched text and a zero-based, half-open
-`range` (`start` inclusive, `end` exclusive). When `--snippet` is requested, its
-optional `snippetRange` is separate from the exact occurrence range. If the same
-range is found through multiple query terms, only the strongest provenance is kept:
-`full-query`, then `raw-token`, then `expanded-token`. Only an occurrence overlapping
-the returned symbol's selection/name range is suppressed; calls, strings, comments,
-and matches elsewhere in the declaration body remain visible.
+Each compact file match includes the original matched `text` and 1-based `line` with
+0-based `col`. When `--snippet` is requested, the optional `snippet` preview is
+separate from the exact occurrence. If the same range is found through multiple query
+terms, only the strongest provenance is kept: `full-query`, then `raw-token`, then
+`expanded-token`. Only an occurrence overlapping the returned symbol's selection/name
+range is suppressed; calls, strings, comments, and matches elsewhere in the
+declaration body remain visible.
 
 General and wildcard source searches retain at most ten occurrences per file after
 symbol suppression and append `<n> more matches in this file`. Structured output
@@ -1453,9 +1494,28 @@ keeps `totalMatches` and `omittedMatches`. An exact `--file` selector accepts ca
 config-relative, or absolute paths and returns every occurrence in that one file;
 wildcard selectors remain capped.
 
+In `--file`, `*` is the only wildcard. Every other character, including `( ) [ ] + ?`,
+matches literally, and matching is case-insensitive. A selector matches the canonical
+graph path or the project-relative path.
+
+`--file` does not apply to specs, whose paths are capability paths rather than project
+files. `--specs` without `--symbols`, `--files`, or `--documents` fails with exit code 1
+when `--file` is given. `--specs` together with any of them runs, filters the other
+categories, returns specs unfiltered, and warns on stderr. Without category selectors
+there is no error or warning.
+
 Pass `--snippet` when you want preview text. In `json` and `toon`, the `snippet` field
 is omitted unless `--snippet` is passed. `--spec-content` remains independent and only
 controls whether full spec content is included in structured output.
+
+Text output renders each preview, compact or `--detailed`, as a labeled block:
+
+```
+    snippet @ L12-L14:
+      >>>
+      ...
+      <<<
+```
 
 Exact case-sensitive identity matches are ranked ahead of normalized, prefix,
 component, and content matches:
@@ -1490,27 +1550,25 @@ Search indexed source content under one path:
 specd graph search "implementation review" --files --file "packages/sdk/**" --snippet
 ```
 
-The equivalent JSON/TOON result keeps the same category and occurrence fields:
+The equivalent JSON/TOON result keeps the compact category and occurrence fields:
 
 ```json
 {
+  "query": "implementation review",
   "files": [
     {
-      "path": "sdk:src/review.ts",
-      "matches": [
-        {
-          "text": "implementation review",
-          "range": { "start": { "line": 8, "column": 3 }, "end": { "line": 8, "column": 24 } },
-          "provenance": "full-query"
-        }
-      ]
+      "workspace": "sdk",
+      "path": "packages/sdk/src/review.ts",
+      "totalMatches": 1,
+      "matches": [{ "line": 8, "col": 3, "text": "implementation review" }]
     }
-  ]
+  ],
+  "meta": { "limit": 10, "hasMore": false }
 }
 ```
 
-Use `--format toon` for the same structure in compact TOON form; coordinates and
-half-open range meaning do not change.
+Use `--format toon` for the same structure in compact TOON form. Compact file matches
+keep `line`, `col`, and `text`.
 
 Search for "archive" across specs:
 

@@ -154,7 +154,8 @@ below plus the type-only contracts of the same areas:
   freshness latches, and coverage health summaries;
 - hotspots: `DEFAULT_HOTSPOT_KINDS`, `HotspotEntry`, `HotspotOptions`, and
   `HotspotResult`;
-- search: `expandSymbolName`, `expandSearchQuery`, `expandSearchToken`, and the
+- search: `expandSymbolName`, `expandSearchQuery`, `expandSearchToken`,
+  `matchesFilePattern` (the shared `filePattern` path-matching rule), and the
   types `SearchOptions`, `SearchCategory`, `SearchCodeGraphInput`,
   `SearchCodeGraphResult`, the reference-aware symbol results, and the
   source-content, spec, and document search results;
@@ -266,13 +267,15 @@ An unanchored `Tipo.miembro` or `Tipo::miembro` request SHALL resolve by stored 
 
 ### Requirement: Code Graph-orchestrated search surface
 
-`CodeGraphProvider` SHALL expose one multi-category search operation accepting the query, requested `symbols | files | specs | documents` categories, shared filters, per-category limit, and snippet preference. It SHALL normalize an exact file filter from canonical workspace-relative, config/project-relative, or absolute form to one graph file; wildcard filters SHALL remain patterns.
+`CodeGraphProvider` SHALL expose one multi-category search operation accepting the query, requested `symbols | files | specs | documents` categories, shared filters, per-category limit, and snippet preference. Shared filters SHALL include `filePattern` for symbols, source files, and documents. It SHALL normalize an exact file filter from canonical workspace-relative, config/project-relative, or absolute form to one graph file or one document when that selector uniquely identifies the resource; wildcard filters SHALL remain patterns. A wildcard `filePattern` SHALL match a symbol, source file, or document when the pattern matches that resource canonical graph path or `projectRelativePath`. `*` is the only wildcard; every other character in a `filePattern` SHALL match literally. The curated package surface SHALL export this path-matching rule as `matchesFilePattern` so that hosts apply the same semantics.
+
+Source-content matching SHALL be case-insensitive, and every returned range and matched text SHALL address the original persisted content, including content with characters whose lowercase form has a different UTF-16 length (for example `İ`).
 
 A Code Graph application use case SHALL build the shared query plan, execute semantic-symbol and backend content lanes, locate precise file occurrences, suppress only occurrences represented by returned symbol selection ranges, group and rank results, cap general/wildcard occurrences per file, and apply category limits after logical grouping and suppression. Exact single-file searches SHALL return every retained occurrence. The provider SHALL return the unified deterministic projection under its existing lifecycle and availability checks.
 
 Delivery adapters MUST NOT reproduce query expansion, invoke category searches independently to merge them, deduplicate symbol/file matches, or apply final limits. Existing lower-level provider search methods MAY remain for compatibility, but the unified operation is authoritative for cross-category behavior.
 
-The curated package surface SHALL export the unified search input/result and source-match value objects needed by hosts. Backend candidate types and implementation helpers SHALL remain internal.
+The curated package surface SHALL export the unified search input/result and source-match value objects needed by hosts. Apart from `matchesFilePattern`, backend candidate types and implementation helpers SHALL remain internal.
 
 ## Constraints
 

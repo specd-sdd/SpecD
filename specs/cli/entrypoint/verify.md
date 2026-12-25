@@ -93,11 +93,17 @@
 - **WHEN** a system error occurs
 - **THEN** stderr contains a line starting with `fatal:`
 
-#### Scenario: Stack trace gated on SPECD_DEBUG
+#### Scenario: Stack trace absent by default
 
-- **GIVEN** logger debug level is not enabled
-- **WHEN** a system error occurs
+- **GIVEN** neither `-v` nor `SPECD_LOG_LEVEL=debug|trace`, and project `logging.level: debug`
+- **WHEN** a domain or system error occurs
 - **THEN** no stack trace is printed to stderr
+
+#### Scenario: Stack trace shown on request
+
+- **GIVEN** `-v`, `--verbose`, or `SPECD_LOG_LEVEL` set to `debug` or `trace`
+- **WHEN** a `SpecdError` or an unexpected error occurs
+- **THEN** the stack trace is included in stderr
 
 ### Requirement: Excess arguments rejected
 
@@ -237,12 +243,12 @@
 - **AND** the error code is `INVALID_FORMAT` (from `SpecdCliError`)
 - **AND** no stack trace is shown in stderr
 
-#### Scenario: Stack trace shown when logger debug level is enabled
+#### Scenario: Unexpected error produces structured output
 
-- **GIVEN** a `SpecdError` occurs
-- **AND** the logger level is set to `debug`
-- **WHEN** the error is reported
-- **THEN** the stack trace is included in the stderr output
+- **GIVEN** `--format json` or `--format toon`
+- **WHEN** an error outside the Specd Error Contract occurs
+- **THEN** stdout holds only `{ result: "error", code: "UNEXPECTED_ERROR", message, exitCode: 3 }` in that format
+- **AND** stderr contains the `fatal:` line
 
 ### Requirement: Terminal-aware table rendering
 
@@ -318,14 +324,12 @@
 - **THEN** the message MUST use `error: [<CODE>] <message>`
 - **AND** it MUST NOT use a `Guide error:` prefix
 
-#### Scenario: Stack traces are gated on SPECD_DEBUG
+#### Scenario: Guide stack traces follow the shared rule
 
-- **GIVEN** `SPECD_DEBUG` is unset
-- **WHEN** `specd guide-sdk` fails with a guide domain error
-- **THEN** no stack trace MUST be printed
-- **GIVEN** `SPECD_DEBUG` is set
-- **WHEN** the same failure occurs
-- **THEN** a stack trace MUST be printed
+- **GIVEN** neither `-v` nor `SPECD_LOG_LEVEL=debug|trace`
+- **WHEN** an expected guide failure occurs
+- **THEN** no stack trace is printed
+- **AND** with either of them, the stack trace is printed
 
 #### Scenario: Command supports the standard --format flag
 

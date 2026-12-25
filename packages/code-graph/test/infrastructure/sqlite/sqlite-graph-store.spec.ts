@@ -3459,4 +3459,183 @@ describe('SQLiteGraphStore', () => {
       }
     })
   })
+
+  it('clamps a source-content candidate page size above 512', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-candidate-clamp-'))
+    const store = new SQLiteGraphStore(tempDir)
+    await store.open()
+    const token = 'clampNeedle513'
+    for (let index = 0; index < 513; index += 1) {
+      const suffix = String(index).padStart(3, '0')
+      await store.upsertFile(
+        createFileNode({
+          path: `core:src/clamp-${suffix}.ts`,
+          projectRelativePath: `src/clamp-${suffix}.ts`,
+          language: 'typescript',
+          contentHash: `sha256:clamp-${suffix}`,
+          workspace: 'core',
+          content: `const value = "${token}"`,
+        }),
+        [],
+        [],
+      )
+    }
+
+    const page = await store.searchSourceContentCandidates({
+      normalizedQuery: token,
+      rawTerms: [token],
+      expandedTerms: [],
+      limit: 513,
+    })
+
+    expect(page.candidates).toHaveLength(512)
+    expect(page.nextCursor).toBeDefined()
+    await store.close()
+  })
+
+  it('honours document filePattern before the result limit', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-document-file-pattern-'))
+    const matching = createDocumentNode({
+      path: 'root:docs/cli/search.md',
+      projectRelativePath: 'docs/cli/search.md',
+      contentHash: 'sha256:doc-cli',
+      content: 'documentNeedle',
+      workspace: 'root',
+    })
+    const unmatched = createDocumentNode({
+      path: 'root:docs/guide/search.md',
+      projectRelativePath: 'docs/guide/search.md',
+      contentHash: 'sha256:doc-guide',
+      content: 'documentNeedle documentNeedle documentNeedle',
+      workspace: 'root',
+    })
+    const store = new SQLiteGraphStore(tempDir)
+    await store.open()
+    await store.bulkLoad({
+      files: [],
+      documents: [matching, unmatched],
+      symbols: [],
+      specs: [],
+      relations: [],
+    })
+
+    const hits = await store.searchDocuments({
+      query: 'documentNeedle',
+      filePattern: 'docs/cli/*',
+      limit: 1,
+    })
+
+    expect(hits.map((hit) => hit.document.path)).toEqual([matching.path])
+    await store.close()
+  })
+
+  it('honours symbol and source-content filePattern on projectRelativePath', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-project-relative-file-pattern-'))
+    const sdkFile = createFileNode({
+      path: 'sdk:src/a.ts',
+      projectRelativePath: 'packages/sdk/src/a.ts',
+      language: 'typescript',
+      contentHash: 'sha256:sdk-a',
+      workspace: 'sdk',
+      content: 'export function sdkNeedle() { return "implementation review" }',
+    })
+    const cliFile = createFileNode({
+      path: 'cli:src/b.ts',
+      projectRelativePath: 'packages/cli/src/b.ts',
+      language: 'typescript',
+      contentHash: 'sha256:cli-b',
+      workspace: 'cli',
+      content: 'export function sdkNeedle() { return "implementation review" }',
+    })
+    const sdkSymbol = createSymbolNode({
+      name: 'sdkNeedle',
+      kind: SymbolKind.Function,
+      filePath: sdkFile.path,
+      projectRelativePath: sdkFile.projectRelativePath,
+      line: 1,
+      column: 16,
+    })
+    const cliSymbol = createSymbolNode({
+      name: 'sdkNeedle',
+      kind: SymbolKind.Function,
+      filePath: cliFile.path,
+      projectRelativePath: cliFile.projectRelativePath,
+      line: 1,
+      column: 16,
+    })
+    const store = new SQLiteGraphStore(tempDir)
+    await store.open()
+    await store.bulkLoad({
+      files: [sdkFile, cliFile],
+      documents: [],
+      symbols: [sdkSymbol, cliSymbol],
+      specs: [],
+      relations: [],
+    })
+
+    const symbolHits = await store.searchSymbols({
+      query: 'sdkNeedle',
+      filePattern: 'packages/sdk/**',
+      limit: 1,
+    })
+    const candidatePage = await store.searchSourceContentCandidates({
+      normalizedQuery: 'implementation review',
+      rawTerms: ['implementation', 'review'],
+      expandedTerms: ['implementation', 'review'],
+      filePattern: 'packages/sdk/**',
+      limit: 1,
+    })
+
+    expect(symbolHits.map((hit) => hit.symbol.filePath)).toEqual([sdkFile.path])
+    expect(candidatePage.candidates.map(({ file }) => file.path)).toEqual([sdkFile.path])
+    await store.close()
+  })
+
+  it('fills a 512-row source-content page after a project-relative filePattern filter', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-file-pattern-page-'))
+    const store = new SQLiteGraphStore(tempDir)
+    await store.open()
+    const files = [
+      ...Array.from({ length: 520 }, (_, index) =>
+        createFileNode({
+          path: `cli:src/b${String(index).padStart(3, '0')}.ts`,
+          projectRelativePath: `packages/cli/src/b${String(index).padStart(3, '0')}.ts`,
+          language: 'typescript',
+          contentHash: `sha256:cli-${index}`,
+          workspace: 'cli',
+          content: 'implementation review cli',
+        }),
+      ),
+      ...Array.from({ length: 513 }, (_, index) =>
+        createFileNode({
+          path: `sdk:src/a${String(index).padStart(3, '0')}.ts`,
+          projectRelativePath: `packages/sdk/src/a${String(index).padStart(3, '0')}.ts`,
+          language: 'typescript',
+          contentHash: `sha256:sdk-${index}`,
+          workspace: 'sdk',
+          content: 'implementation review sdk',
+        }),
+      ),
+    ]
+    await store.bulkLoad({
+      files,
+      documents: [],
+      symbols: [],
+      specs: [],
+      relations: [],
+    })
+
+    const page = await store.searchSourceContentCandidates({
+      normalizedQuery: 'implementation review',
+      rawTerms: ['implementation', 'review'],
+      expandedTerms: ['implementation', 'review'],
+      filePattern: 'packages/sdk/**',
+      limit: 512,
+    })
+
+    expect(page.candidates).toHaveLength(512)
+    expect(page.candidates.every(({ file }) => file.path.startsWith('sdk:'))).toBe(true)
+    expect(page.nextCursor).toBeDefined()
+    await store.close()
+  })
 })

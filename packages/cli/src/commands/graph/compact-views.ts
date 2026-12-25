@@ -7,6 +7,7 @@ import {
   type SearchOtherMatch,
   type SymbolAmbiguousImpactResult,
 } from '@specd/sdk'
+import { renderSnippetBlock } from './render-snippet-block.js'
 import { splitWorkspaceIdentity } from './resolve-impact-file-selectors.js'
 
 const EXACT_MATCH_TIERS = new Set([
@@ -19,6 +20,12 @@ const EXACT_MATCH_TIERS = new Set([
 ])
 
 const DEFAULT_TRANSITIVE_CAP = 5
+
+/** Line range covered by a compact preview, carried for text rendering only. */
+export interface CompactSnippetRange {
+  readonly startLine: number
+  readonly endLine: number
+}
 
 /** Limit and truncation metadata emitted on compact views. */
 export interface CompactMeta {
@@ -43,6 +50,7 @@ export interface CompactExactSymbolRow {
   readonly declarationText?: string
   readonly comment?: string
   readonly snippet?: string
+  readonly snippetRange?: CompactSnippetRange
 }
 
 /** Compact related/discovery symbol match row. */
@@ -52,6 +60,7 @@ export interface CompactRelatedSymbolRow {
   readonly line: number
   readonly comment?: string
   readonly snippet?: string
+  readonly snippetRange?: CompactSnippetRange
 }
 
 /** Compact flat source-file match row. */
@@ -60,6 +69,7 @@ export interface CompactFileMatchRow {
   readonly col: number
   readonly text: string
   readonly snippet?: string
+  readonly snippetRange?: CompactSnippetRange
 }
 
 /** Compact source-file search entry. */
@@ -77,6 +87,7 @@ export interface CompactSpecRow {
   readonly path: string
   readonly line: number
   readonly snippet?: string
+  readonly snippetRange?: CompactSnippetRange
   readonly content?: string
 }
 
@@ -86,6 +97,7 @@ export interface CompactDocumentRow {
   readonly path: string
   readonly line: number
   readonly snippet?: string
+  readonly snippetRange?: CompactSnippetRange
 }
 
 /** Unified compact `graph search` view shared by `text`, `json`, and `toon`. */
@@ -232,6 +244,7 @@ function extractWorkspaceBucket(projectRelativePath: string): string {
  * @param options - Compact projection flags.
  * @param options.includeDocs - Include cleaned symbol comments.
  * @param options.includeSnippet - Include code/text snippets.
+ * @param options.includeSnippetRange - Carry each preview's line range (text output).
  * @param options.expandFlags - Active CLI flags to preserve in `expandCommand`.
  * @returns Compact graph search view.
  */
@@ -241,11 +254,23 @@ export function projectCompactSearch(
   options: {
     readonly includeDocs: boolean
     readonly includeSnippet: boolean
+    readonly includeSnippetRange?: boolean
     readonly expandFlags?: readonly string[]
   },
 ): CompactGraphSearchView {
   const exactSymbols: CompactExactSymbolRow[] = []
   const relatedSymbols: CompactRelatedSymbolRow[] = []
+  const preview = (
+    snippet: string | undefined,
+    startLine: number,
+    endLine: number,
+  ): { snippet?: string; snippetRange?: CompactSnippetRange } => {
+    if (!options.includeSnippet || snippet === undefined) return {}
+    return {
+      snippet,
+      ...(options.includeSnippetRange === true ? { snippetRange: { startLine, endLine } } : {}),
+    }
+  }
 
   for (const group of result.symbols) {
     const workspace = resolveGroupWorkspace(group)
@@ -257,8 +282,8 @@ export function projectCompactSearch(
       firstHit.symbol.comment.length > 0
         ? firstHit.symbol.comment
         : undefined
-    const snippet =
-      options.includeSnippet && firstHit?.snippet !== undefined ? firstHit.snippet : undefined
+    const snippetFields =
+      firstHit === undefined ? {} : preview(firstHit.snippet, firstHit.startLine, firstHit.endLine)
 
     if (EXACT_MATCH_TIERS.has(group.matchTier)) {
       const declText =
@@ -271,7 +296,7 @@ export function projectCompactSearch(
         line,
         ...(declText !== undefined ? { declarationText: declText } : {}),
         ...(comment !== undefined ? { comment } : {}),
-        ...(snippet !== undefined ? { snippet } : {}),
+        ...snippetFields,
       })
     } else {
       relatedSymbols.push({
@@ -279,7 +304,7 @@ export function projectCompactSearch(
         selector: group.selector,
         line,
         ...(comment !== undefined ? { comment } : {}),
-        ...(snippet !== undefined ? { snippet } : {}),
+        ...snippetFields,
       })
     }
   }
@@ -292,9 +317,9 @@ export function projectCompactSearch(
       line: m.range.startLine,
       col: m.range.startColumn,
       text: m.matchedText,
-      ...(options.includeSnippet && m.snippet !== undefined
-        ? { snippet: typeof m.snippet === 'string' ? m.snippet : m.snippet.content }
-        : {}),
+      ...(m.snippet === undefined
+        ? {}
+        : preview(m.snippet.content, m.snippet.range.startLine, m.snippet.range.endLine)),
     })),
   }))
 
@@ -303,7 +328,7 @@ export function projectCompactSearch(
     specId: item.specId,
     path: item.path,
     line: item.startLine,
-    ...(options.includeSnippet && item.snippet !== undefined ? { snippet: item.snippet } : {}),
+    ...preview(item.snippet, item.startLine, item.endLine),
     ...(item.content !== undefined ? { content: item.content } : {}),
   }))
 
@@ -311,7 +336,7 @@ export function projectCompactSearch(
     workspace: item.workspace,
     path: item.projectRelativePath,
     line: item.startLine,
-    ...(options.includeSnippet && item.snippet !== undefined ? { snippet: item.snippet } : {}),
+    ...preview(item.snippet, item.startLine, item.endLine),
   }))
 
   const omittedEntries: {
@@ -346,6 +371,21 @@ export function projectCompactSearch(
 }
 
 /**
+ * Appends the labeled preview block of a compact row, when it carries one.
+ * @param lines - Mutable output line buffer.
+ * @param row - Compact row with an optional preview and its line range.
+ * @param row.snippet - Preview text.
+ * @param row.snippetRange - Lines covered by the preview.
+ */
+function renderCompactPreview(
+  lines: string[],
+  row: { readonly snippet?: string; readonly snippetRange?: CompactSnippetRange },
+): void {
+  if (row.snippet === undefined || row.snippetRange === undefined) return
+  renderSnippetBlock(lines, row.snippet, row.snippetRange.startLine, row.snippetRange.endLine)
+}
+
+/**
  * Formats a `CompactGraphSearchView` as concise `rg`-style text.
  * @param view - Compact graph search view.
  * @returns Rendered text output.
@@ -371,9 +411,7 @@ export function formatCompactSearchText(view: CompactGraphSearchView): string {
         if (row.comment !== undefined) {
           lines.push(`      // ${row.comment.replace(/\r?\n/g, ' ').trim()}`)
         }
-        if (row.snippet !== undefined) {
-          lines.push(`      ${row.snippet.replace(/\r?\n/g, '\n      ')}`)
-        }
+        renderCompactPreview(lines, row)
       }
     }
     if (view.relatedSymbols !== undefined && view.relatedSymbols.length > 0) {
@@ -383,9 +421,7 @@ export function formatCompactSearchText(view: CompactGraphSearchView): string {
         if (row.comment !== undefined) {
           lines.push(`      // ${row.comment.replace(/\r?\n/g, ' ').trim()}`)
         }
-        if (row.snippet !== undefined) {
-          lines.push(`      ${row.snippet.replace(/\r?\n/g, '\n      ')}`)
-        }
+        renderCompactPreview(lines, row)
       }
     }
   }
@@ -397,8 +433,8 @@ export function formatCompactSearchText(view: CompactGraphSearchView): string {
       const remaining = Math.max(0, file.totalMatches - file.matches.length)
       lines.push(`  ${file.path} [${file.workspace}] (${String(file.totalMatches)} matches)`)
       for (const m of file.matches) {
-        const tail = m.snippet !== undefined ? `  ${m.snippet.trim()}` : `  ${m.text}`
-        lines.push(`    ${String(m.line)}:${String(m.col)}${tail}`)
+        lines.push(`    ${String(m.line)}:${String(m.col)}  ${m.text}`)
+        renderCompactPreview(lines, m)
       }
       if (remaining > 0) {
         lines.push(`    ... (+${String(remaining)} more)`)
@@ -411,6 +447,7 @@ export function formatCompactSearchText(view: CompactGraphSearchView): string {
     lines.push(`Specs (${String(view.specs.length)}, limit ${String(view.meta.limit)}${moreTag}):`)
     for (const spec of view.specs) {
       lines.push(`  [${spec.workspace}] ${spec.specId} (${spec.path}:${String(spec.line)})`)
+      renderCompactPreview(lines, spec)
     }
   }
 
@@ -421,6 +458,7 @@ export function formatCompactSearchText(view: CompactGraphSearchView): string {
     )
     for (const doc of view.documents) {
       lines.push(`  [${doc.workspace}] ${doc.path}:${String(doc.line)}`)
+      renderCompactPreview(lines, doc)
     }
   }
 

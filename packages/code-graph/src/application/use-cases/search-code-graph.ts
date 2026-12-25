@@ -5,6 +5,7 @@ import {
 } from '../../domain/ports/graph-store.js'
 import { splitWorkspaceIdentity } from '../../domain/services/split-workspace-identity.js'
 import { expandSearchQuery } from '../../domain/services/expand-search-query.js'
+import { matchesFilePattern } from '../../domain/services/matches-file-pattern.js'
 import { qualifiedLookupText } from '../../domain/services/exact-lane-query.js'
 import { type DocumentNode } from '../../domain/value-objects/document-node.js'
 import { type SearchOptions } from '../../domain/value-objects/search-options.js'
@@ -122,6 +123,25 @@ const MATCH_KIND_WEIGHT: Readonly<Record<SourceSearchMatchKind, number>> = {
   'expanded-token': 1,
 }
 
+/** Store-maximum source-content candidate page size requested by file search. */
+const SOURCE_CONTENT_CANDIDATE_PAGE_SIZE = 512
+
+/**
+ * Loads project-relative paths for canonical public-binding or logical-target surfaces.
+ * @param store - Open graph store.
+ * @param surfaces - Canonical surface paths to resolve.
+ * @returns Map from canonical surface path to `projectRelativePath`.
+ */
+async function loadSurfaceProjectRelativePaths(
+  store: GraphStore,
+  surfaces: readonly string[],
+): Promise<ReadonlyMap<string, string>> {
+  const uniqueSurfaces = [...new Set(surfaces.filter((surface) => surface.length > 0))]
+  if (uniqueSurfaces.length === 0) return new Map()
+  const files = await store.getFilesByPaths(uniqueSurfaces)
+  return new Map(files.map((file) => [file.path, file.projectRelativePath]))
+}
+
 /** Orchestrates semantic and content search lanes for every graph category. */
 export class SearchCodeGraph {
   /**
@@ -170,11 +190,21 @@ export class SearchCodeGraph {
         : {}),
     }
 
-    const [symbolCandidates, specs, documents] = await Promise.all([
+    const [symbolCandidates, specs, documentCandidates] = await Promise.all([
       selected.has('symbols') ? this.executeSymbols(options) : Promise.resolve([]),
       selected.has('specs') ? this.store.searchSpecs(options) : Promise.resolve([]),
       selected.has('documents') ? this.store.searchDocuments(options) : Promise.resolve([]),
     ])
+    const documents =
+      input.filePattern === undefined
+        ? documentCandidates
+        : documentCandidates.filter((hit) =>
+            matchesFilePattern(
+              input.filePattern!,
+              hit.document.path,
+              hit.document.projectRelativePath,
+            ),
+          )
 
     // Filter symbols by admitted categories and track omissions
     const admittedSymbols: ReferenceAwareSymbolResult[] = []
@@ -310,6 +340,13 @@ export class SearchCodeGraph {
         binding.targetId === undefined ? [] : [binding.targetId],
       ),
     ])
+    const surfaceProjectRelativePaths =
+      options.filePattern === undefined
+        ? new Map<string, string>()
+        : await loadSurfaceProjectRelativePaths(
+            this.store,
+            publicBindings.map((binding) => binding.surface),
+          )
 
     return [...resultIds]
       .map((targetId): ReferenceAwareSymbolResult | null => {
@@ -325,6 +362,32 @@ export class SearchCodeGraph {
         }
         const logicalTarget = targetById.get(targetId) ?? null
         const bindings = sortBindings(bindingsByTarget.get(targetId) ?? [])
+        if (
+          options.filePattern !== undefined &&
+          !targetDeclarations.some((item) =>
+            matchesFilePattern(
+              options.filePattern!,
+              item.declaration.location.filePath,
+              item.declaration.location.projectRelativePath,
+            ),
+          ) &&
+          !groupedHits.some((hit) =>
+            matchesFilePattern(
+              options.filePattern!,
+              hit.symbol.filePath,
+              hit.symbol.projectRelativePath,
+            ),
+          ) &&
+          !bindings.some((binding) =>
+            matchesFilePattern(
+              options.filePattern!,
+              binding.surface,
+              surfaceProjectRelativePaths.get(binding.surface),
+            ),
+          )
+        ) {
+          return null
+        }
         const semantic = classifySymbolMatch(
           options.query,
           logicalTarget,
@@ -368,7 +431,7 @@ export class SearchCodeGraph {
     omittedIgnoredFiles?: Set<string>,
   ): Promise<SourceFileSearchResult[]> {
     const result: SourceFileSearchResult[] = []
-    const pageSize = Math.max(64, input.limit * 4)
+    const pageSize = SOURCE_CONTENT_CANDIDATE_PAGE_SIZE
     let cursor: string | undefined
     const consumedCursors = new Set<string>()
     const consumedFiles = new Set<string>()
@@ -390,6 +453,16 @@ export class SearchCodeGraph {
       for (const candidate of page.candidates) {
         if (consumedFiles.has(candidate.file.path)) continue
         consumedFiles.add(candidate.file.path)
+        if (
+          input.filePattern !== undefined &&
+          !matchesFilePattern(
+            input.filePattern,
+            candidate.file.path,
+            candidate.file.projectRelativePath,
+          )
+        ) {
+          continue
+        }
         const fileCategory = candidate.file.category ?? 'source'
         if (admittedFileCategories !== undefined && !admittedFileCategories.has(fileCategory)) {
           if (fileCategory === 'test') omittedTestFiles?.add(candidate.file.path)
@@ -459,15 +532,33 @@ export class SearchCodeGraph {
     if (options.workspace !== undefined && options.workspace.length > 0) {
       targets = targets.filter((target) => target.workspace === options.workspace)
     }
-    const anchored = options.filePattern?.includes(':') === true ? options.filePattern : undefined
-    if (anchored !== undefined && targets.length > 0) {
+    if (options.filePattern !== undefined && targets.length > 0) {
+      const filePattern = options.filePattern
       const declarations = await this.store.findDeclarations(targets.map((target) => target.id))
       const visible = new Set(
         declarations
-          .filter((item) => item.declaration.location.filePath === anchored)
+          .filter((item) =>
+            matchesFilePattern(
+              filePattern,
+              item.declaration.location.filePath,
+              item.declaration.location.projectRelativePath,
+            ),
+          )
           .map((item) => item.logicalSymbolId),
       )
-      targets = targets.filter((target) => visible.has(target.id) || target.surface === anchored)
+      const surfaceProjectRelativePaths = await loadSurfaceProjectRelativePaths(
+        this.store,
+        targets.map((target) => target.surface),
+      )
+      targets = targets.filter(
+        (target) =>
+          visible.has(target.id) ||
+          matchesFilePattern(
+            filePattern,
+            target.surface,
+            surfaceProjectRelativePaths.get(target.surface),
+          ),
+      )
     }
     return targets
   }
@@ -529,6 +620,145 @@ function isExactBindingMatch(query: string, binding: PublicBinding): boolean {
 }
 
 /**
+ * Lowercases text without changing its UTF-16 length, so offsets found in the result
+ * address the original string. A code point whose lowercase form has a different length
+ * (for example `İ`) is kept as written.
+ * @param value - Text to fold.
+ * @returns Folded text with the same length as `value`.
+ */
+function foldCase(value: string): string {
+  const lower = value.toLowerCase()
+  if (lower.length === value.length) return lower
+  let folded = ''
+  for (const char of value) {
+    const lowered = char.toLowerCase()
+    folded += lowered.length === char.length ? lowered : char
+  }
+  return folded
+}
+
+/**
+ * Returns the spellings of a lowercased query token to look for in folded content.
+ * Lowercasing turns `İ` into `i` plus a combining dot, while folded content keeps a
+ * precomposed `İ` as written, so both spellings are searched.
+ * @param token - Lowercased query token.
+ * @returns The token, plus its precomposed form when different.
+ */
+function foldedForms(token: string): string[] {
+  const precomposed = token.replaceAll('i\u0307', 'İ')
+  return precomposed === token ? [token] : [token, precomposed]
+}
+
+/**
+ * Per-file line index over UTF-16 content offsets.
+ * Line breaks are `\n` and `\r\n`. A lone `\r` is not a line break.
+ */
+interface LineIndex {
+  /**
+   * Converts a half-open UTF-16 offset pair into a public source range.
+   * @param start - Inclusive UTF-16 start offset.
+   * @param end - Exclusive UTF-16 end offset.
+   * @returns 1-based lines and 0-based columns.
+   */
+  range(start: number, end: number): SourceRange
+
+  /**
+   * Returns snippet lines with terminators removed.
+   * Splitting matches `content.split(/\r?\n/)`.
+   * A trailing terminator yields a final empty line, matching `String.prototype.split`.
+   * @returns Lines in document order.
+   */
+  lines(): readonly string[]
+}
+
+/**
+ * Builds a line index for one persisted file.
+ * @param content - Complete persisted file content.
+ * @returns Index supporting range lookup and snippet line splitting.
+ */
+function createLineIndex(content: string): LineIndex {
+  const lineStarts: number[] = [0]
+  for (let i = 0; i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 10) {
+      lineStarts.push(i + 1)
+    }
+  }
+
+  let cachedLines: readonly string[] | undefined
+
+  /**
+   * Resolves one UTF-16 offset to a 1-based line and 0-based column.
+   * @param pos - UTF-16 content offset.
+   * @returns Line and column for the offset.
+   */
+  function resolve(pos: number): { line: number; column: number } {
+    let low = 0
+    let high = lineStarts.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      const start = lineStarts[mid]
+      if (start !== undefined && start <= pos) {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
+    const lineIndex = Math.max(0, low - 1)
+    const lineStart = lineStarts[lineIndex] ?? 0
+    let column = pos - lineStart
+    if (pos > lineStart && content.charCodeAt(pos - 1) === 13) {
+      column -= 1
+    }
+    return { line: lineIndex + 1, column }
+  }
+
+  return {
+    /**
+     * Converts a half-open UTF-16 offset pair into a public source range.
+     * @param start - Inclusive UTF-16 start offset.
+     * @param end - Exclusive UTF-16 end offset.
+     * @returns 1-based lines and 0-based columns.
+     */
+    range(start: number, end: number): SourceRange {
+      const startPos = resolve(start)
+      const endPos = resolve(end)
+      return {
+        startLine: startPos.line,
+        startColumn: startPos.column,
+        endLine: endPos.line,
+        endColumn: endPos.column,
+      }
+    },
+    /**
+     * Returns snippet lines with terminators removed.
+     * Splitting matches `content.split(/\r?\n/)`.
+     * A trailing terminator yields a final empty line, matching `String.prototype.split`.
+     * @returns Lines in document order.
+     */
+    lines(): readonly string[] {
+      if (cachedLines !== undefined) return cachedLines
+      const result: string[] = []
+      for (let k = 0; k < lineStarts.length; k += 1) {
+        const lineStart = lineStarts[k]
+        if (lineStart === undefined) continue
+        const nextStart = lineStarts[k + 1]
+        if (nextStart === undefined) {
+          result.push(content.slice(lineStart))
+          continue
+        }
+        const crlf =
+          nextStart >= 2 &&
+          content.charCodeAt(nextStart - 2) === 13 &&
+          content.charCodeAt(nextStart - 1) === 10
+        result.push(content.slice(lineStart, nextStart - (crlf ? 2 : 1)))
+      }
+      cachedLines = result
+      return result
+    },
+  }
+}
+
+/**
  * Finds exact literal occurrences and retains the strongest provenance per range.
  * @param content - Persisted source content.
  * @param plan - Normalized and expanded query plan.
@@ -545,21 +775,28 @@ function findSourceMatches(
     ...plan.rawTokens.map((token) => ({ token, kind: 'raw-token' as const })),
     ...plan.expandedTokens.map((token) => ({ token, kind: 'expanded-token' as const })),
   ]
-  const lower = content.toLowerCase()
+  const lower = foldCase(content)
+  const lineIndex = createLineIndex(content)
+  const snippetLines = includeSnippet ? lineIndex.lines() : undefined
   const byRange = new Map<string, SourceContentMatch>()
-  for (const { token, kind } of candidates) {
-    if (token.length === 0) continue
+  const searches = candidates.flatMap(({ token, kind }) =>
+    foldedForms(token).map((needle) => ({ token, needle, kind })),
+  )
+  for (const { token, needle, kind } of searches) {
+    if (needle.length === 0) continue
     let offset = 0
-    while (offset <= lower.length - token.length) {
-      const index = lower.indexOf(token, offset)
+    while (offset <= lower.length - needle.length) {
+      const index = lower.indexOf(needle, offset)
       if (index < 0) break
-      const range = offsetsToRange(content, index, index + token.length)
+      const range = lineIndex.range(index, index + needle.length)
       const match: SourceContentMatch = {
         range,
-        matchedText: content.slice(index, index + token.length),
+        matchedText: content.slice(index, index + needle.length),
         matchKind: kind,
         sourceToken: token,
-        ...(includeSnippet ? { snippet: buildSnippet(content, range) } : {}),
+        ...(includeSnippet && snippetLines !== undefined
+          ? { snippet: buildSnippet(snippetLines, range) }
+          : {}),
       }
       const key = rangeKey(range)
       const existing = byRange.get(key)
@@ -569,7 +806,7 @@ function findSourceMatches(
       ) {
         byRange.set(key, match)
       }
-      offset = index + Math.max(1, token.length)
+      offset = index + needle.length
     }
   }
   return [...byRange.values()].sort(compareSourceMatchesByPosition)
@@ -622,34 +859,15 @@ function scoreFileMatches(
 }
 
 /**
- * Converts UTF-16 content offsets into the public half-open source coordinates.
- * @param content - Complete persisted content.
- * @param start - Inclusive UTF-16 start offset.
- * @param end - Exclusive UTF-16 end offset.
- * @returns Public half-open source range.
- */
-function offsetsToRange(content: string, start: number, end: number): SourceRange {
-  const startParts = content.slice(0, start).split('\n')
-  const endParts = content.slice(0, end).split('\n')
-  return {
-    startLine: startParts.length,
-    startColumn: startParts.at(-1)?.replace(/\r$/, '').length ?? 0,
-    endLine: endParts.length,
-    endColumn: endParts.at(-1)?.replace(/\r$/, '').length ?? 0,
-  }
-}
-
-/**
  * Builds a bounded source preview around one exact occurrence.
- * @param content - Complete persisted content.
+ * @param lines - Pre-split snippet lines without terminators.
  * @param matchRange - Exact occurrence range.
  * @returns Preview content and its independent source range.
  */
 function buildSnippet(
-  content: string,
+  lines: readonly string[],
   matchRange: SourceRange,
 ): { range: SourceRange; content: string } {
-  const lines = content.split(/\r?\n/)
   const startLine = Math.max(1, matchRange.startLine - 2)
   const endLine = Math.min(lines.length, matchRange.endLine + 2)
   const snippetLines = lines.slice(startLine - 1, endLine)

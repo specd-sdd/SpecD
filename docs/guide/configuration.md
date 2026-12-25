@@ -73,7 +73,8 @@ logging:
 
 - The section is optional.
 - If omitted, SpecD defaults to `info`.
-- Logs are written to `{configPath}/log/specd.log` as structured JSON.
+- Logs are written to `{configPath}/log/specd.log` as structured JSON. `logging.level` is the level of this file only.
+- Console logs go to stderr, never stdout.
 - CLI runtime verbosity can be increased with `-v` / `-vv` for console output without changing file-level defaults.
 
 ---

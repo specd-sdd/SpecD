@@ -18,7 +18,7 @@ The infrastructure layer SHALL expose a factory function (e.g., `createDefaultLo
 
 The `PinoLogger` MUST implement the behavior for each `LogDestination` type:
 
-- **`console`**: Writes to `process.stdout` (or `stderr` for errors). MUST support `pretty` formatting.
+- **`console`**: Writes every log level to `process.stderr`. It MUST NOT write to `process.stdout`, which is reserved for the host's own output. MUST support `pretty` formatting.
 - **`file`**: Writes to the specified file path. MUST ensure the file is opened for writing in JSON format.
 - **`callback`**: For each log event, the adapter MUST construct a `LogEntry` object following the core contract and invoke the provided `onLog` callback.
 

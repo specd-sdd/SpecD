@@ -81,6 +81,7 @@ function handleGuideError(err: unknown, formatRaw?: string): never {
   } catch {
     format = 'text'
   }
+  const stack = err instanceof Error ? err.stack : undefined
 
   if (err instanceof GuideTopicNotFoundError) {
     const detail =
@@ -97,8 +98,9 @@ function handleGuideError(err: unknown, formatRaw?: string): never {
             detail,
             metadata:
               err.titleMatches.length > 0 ? { suggestedTopics: [...err.titleMatches] } : undefined,
+            stack,
           }
-        : undefined,
+        : { stack },
     )
   }
 
@@ -112,7 +114,7 @@ function handleGuideError(err: unknown, formatRaw?: string): never {
       format,
       1,
       'UNKNOWN_GUIDE_SECTION',
-      detail ? { detail } : undefined,
+      detail ? { detail, stack } : { stack },
     )
   }
 
@@ -128,16 +130,17 @@ function handleGuideError(err: unknown, formatRaw?: string): never {
 
     cliError(`[AMBIGUOUS_GUIDE_SECTION] ${err.message}`, format, 1, 'AMBIGUOUS_GUIDE_SECTION', {
       detail,
+      stack,
     })
   }
 
   // CLI-level validation errors already carry their own machine-readable code.
   if (err instanceof SpecdCliError) {
-    cliError(err.message, format, 1, err.code)
+    cliError(err.message, format, 1, err.code, { stack })
   }
 
   const message = err instanceof Error ? err.message : String(err)
-  cliError(message, format, 1, 'GUIDE_ERROR')
+  cliError(message, format, 1, 'GUIDE_ERROR', { stack })
 }
 
 /**

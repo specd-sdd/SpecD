@@ -11,6 +11,7 @@ import {
   normalizePublicBinding,
   normalizeLocalBinding,
 } from '../../src/domain/services/reference-fact-order.js'
+import { matchesFilePattern } from '../../src/domain/services/matches-file-pattern.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1344,12 +1345,11 @@ export class InMemoryGraphStore extends GraphStore {
       const contentScore = countContentTokenHits(text, query.expandedTokens)
       if (contentScore === 0) continue
       if (options.kinds && options.kinds.length > 0 && !options.kinds.includes(sym.kind)) continue
-      if (options.filePattern) {
-        const regex = new RegExp(
-          options.filePattern.replaceAll('.', '\\.').replaceAll('*', '.*'),
-          'i',
-        )
-        if (!regex.test(sym.filePath)) continue
+      if (
+        options.filePattern &&
+        !matchesFilePattern(options.filePattern, sym.filePath, sym.projectRelativePath)
+      ) {
+        continue
       }
       if (options.workspace && !sym.filePath.startsWith(options.workspace + ':')) continue
       if (matchesExclude(sym.filePath, options.excludePaths, options.excludeWorkspaces)) continue
@@ -1429,6 +1429,12 @@ export class InMemoryGraphStore extends GraphStore {
       if (options.excludeWorkspaces && options.excludeWorkspaces.includes(document.workspace)) {
         continue
       }
+      if (
+        options.filePattern !== undefined &&
+        !matchesFilePattern(options.filePattern, document.path, document.projectRelativePath)
+      ) {
+        continue
+      }
       const ranking = rankIdentityMatch({
         normalizedQuery: query.normalizedQuery,
         rawTokens: query.rawTokens,
@@ -1450,17 +1456,14 @@ export class InMemoryGraphStore extends GraphStore {
     const terms = [...new Set([query.normalizedQuery, ...query.rawTerms, ...query.expandedTerms])]
       .filter((term) => term.length > 0)
       .map((term) => term.toLowerCase())
-    const pathPattern =
-      query.filePattern === undefined
-        ? undefined
-        : new RegExp(
-            '^' + query.filePattern.replaceAll('.', '\\.').replaceAll('*', '.*') + '$',
-            'i',
-          )
     const ranked = [...this.files.values()]
       .filter((file) => file.content !== undefined)
       .filter((file) => query.workspace === undefined || file.workspace === query.workspace)
-      .filter((file) => pathPattern === undefined || pathPattern.test(file.path))
+      .filter(
+        (file) =>
+          query.filePattern === undefined ||
+          matchesFilePattern(query.filePattern, file.path, file.projectRelativePath),
+      )
       .filter((file) => !matchesExclude(file.path, query.excludePaths, query.excludeWorkspaces))
       .flatMap((file) => {
         const content = file.content!.toLowerCase()

@@ -32,9 +32,8 @@ export async function withProvider(
     readonly kernel?: Kernel | null
   },
 ): Promise<void> {
-  const ctx = options?.host ?? (await createGraphHostContext(config, options?.kernel))
-
   try {
+    const ctx = options?.host ?? (await createGraphHostContext(config, options?.kernel))
     await withOpenGraphProvider(ctx, fn, {
       ...(options?.beforeOpen !== undefined ? { beforeOpen: options.beforeOpen } : {}),
     })

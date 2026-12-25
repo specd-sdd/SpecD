@@ -511,7 +511,7 @@
 - **WHEN** the config is loaded
 - **THEN** `specdPath` resolves to `.specd` relative to the config file
 - **AND** `configPath` resolves to `.specd/config`
-- **AND** the derived directories are `{specdPath}/graph` and `{specdPath}/tmp`
+- **AND** the derived directories are `{configPath}/graph` and `{configPath}/tmp`
 
 #### Scenario: Explicit specdPath stays project-level
 
@@ -519,7 +519,7 @@
 - **WHEN** the config is loaded
 - **THEN** `specdPath` resolves to `custom-specd` relative to the config file
 - **AND** `configPath` resolves to `custom-specd/config`
-- **AND** the derived directories are `{specdPath}/graph` and `{specdPath}/tmp`
+- **AND** the derived directories are `{configPath}/graph` and `{configPath}/tmp`
 
 #### Scenario: configPath also defines change-locks directory
 

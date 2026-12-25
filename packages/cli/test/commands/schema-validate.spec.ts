@@ -202,7 +202,8 @@ describe('Failure output', () => {
 
     await run(['--format', 'json'])
 
-    const parsed = JSON.parse(stdout())
+    // The mocked process.exit throws, so a second error payload follows the real one.
+    const parsed = JSON.parse(stdout().split('\n')[0]!)
     expect(parsed.result).toBe('error')
     expect(parsed.errors[0].message).toBe('validation error msg')
     expect(parsed.mode).toBe('project')

@@ -54,3 +54,10 @@
 
 - **WHEN** the graph is queried with a document filter
 - **THEN** only `DocumentNode` results are returned
+
+#### Scenario: Document search honours filePattern
+
+- **GIVEN** matching documents whose paths fall inside and outside a `filePattern`
+- **WHEN** document search runs with that selector
+- **THEN** only documents whose canonical `path` or `projectRelativePath` matches the selector are returned
+- **AND** wildcard selectors retain case-insensitive pattern semantics

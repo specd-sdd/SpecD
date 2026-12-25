@@ -287,7 +287,7 @@ forwards `SIGINT`/`SIGTERM` only for the active run.
 import { runIsolatedGraphIndex, GraphIndexWorkerEvent, GraphIndexWorkerError } from '@specd/sdk'
 
 const result = await runIsolatedGraphIndex({
-  storageRoot: '.specd/config/graph',
+  storageRoot: '.specd/config',
   taskModulePath: '/path/to/task.mjs',
   input: { force: false },
   onProgress: (progress) => console.log('Progress:', progress),

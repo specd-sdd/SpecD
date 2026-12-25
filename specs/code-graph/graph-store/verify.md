@@ -223,6 +223,20 @@
 - **THEN** only workspace `core` contributes candidates
 - **AND** at most 5 filtered results are returned
 
+#### Scenario: Document search honours filePattern
+
+- **GIVEN** matching documents whose canonical path or `projectRelativePath` fall inside and outside a `filePattern`
+- **WHEN** `searchDocuments` runs with that `filePattern`
+- **THEN** only documents matching the pattern are returned
+- **AND** the filter is applied before the result limit
+
+#### Scenario: Symbol search honours filePattern on projectRelativePath
+
+- **GIVEN** matching symbols whose canonical file path or `projectRelativePath` fall inside and outside a `filePattern`
+- **WHEN** `searchSymbols` runs with that `filePattern`
+- **THEN** only symbols matching the pattern on the canonical path or `projectRelativePath` are returned
+- **AND** the filter is applied before the result limit
+
 #### Scenario: Search indexes can be rebuilt explicitly
 
 - **GIVEN** a backend whose search indexes are not auto-maintained during bulk writes
@@ -669,13 +683,33 @@
 #### Scenario: Short query uses bounded fallback
 
 - **WHEN** a one- or two-character source query is executed
-- **THEN** the defined short-query path remains bounded and honors path, workspace, and exclusion filters before its candidate limit
+- **THEN** the defined short-query path remains bounded and honors path, workspace, and exclusion filters before its candidate page size
 
 #### Scenario: Store does not own unified result semantics
 
 - **WHEN** source candidates are returned
 - **THEN** the Store exposes backend relevance and occurrence evidence only
-- **AND** Code Graph owns exact verification, symbol-aware suppression, grouping, final ranking, and post-suppression limits
+- **AND** Code Graph owns exact verification, symbol-aware suppression, snippet construction, grouping, final ranking, and post-suppression limits
+
+#### Scenario: Candidate page size is independent of the caller category limit
+
+- **GIVEN** a source-content search whose caller category limit is smaller than the store page bound
+- **WHEN** Code Graph requests candidate pages
+- **THEN** each request carries a bounded page size rather than the caller category limit
+- **AND** the SQLite store clamps a requested page size above 512 to 512
+- **AND** a next cursor is returned while more candidates remain
+
+#### Scenario: Candidate query does not carry snippet preference
+
+- **WHEN** source-content search runs with snippets requested
+- **THEN** the candidate query does not include snippet preference
+- **AND** snippets are built from persisted `FileNode.content` after candidate verification
+
+#### Scenario: Source-content candidates honour filePattern on projectRelativePath
+
+- **GIVEN** matching source files whose canonical path or `projectRelativePath` fall inside and outside a `filePattern`
+- **WHEN** source-content candidate search runs with that `filePattern`
+- **THEN** only files matching the pattern on the canonical path or `projectRelativePath` are returned
 
 #### Scenario: Reverse coverage lookup is batched
 
@@ -683,6 +717,13 @@
 - **WHEN** reverse coverage is requested
 - **THEN** one deduplicated batch per resource kind returns deterministic `COVERS_FILE` and `COVERS_SYMBOL` evidence
 - **AND** empty batches perform no backend work
+
+#### Scenario: Candidate filePattern is literal and applied before paging
+
+- **GIVEN** more matching files than one page, some inside a `filePattern` containing `(`, `+`, `[`, `%`, or `_`
+- **WHEN** candidate pages are requested until no cursor remains
+- **THEN** every file matching the literal pattern is returned exactly once and no other file is returned
+- **AND** each page except the last contains as many candidates as the page bound
 
 ### Requirement: Indexed-input freshness persistence
 

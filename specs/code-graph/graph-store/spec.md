@@ -18,7 +18,7 @@ Every `GraphStore` implementation SHALL support the code-graph package's minimum
 
 At minimum, the abstract store contract MUST support:
 
-- file nodes carrying the `FileNode` data needed by indexing, traversal, and CLI queries, including both canonical workspace-prefixed paths and config-relative file paths, the full textual **content**, and semantic **category** (`source` | `test` | `ignored`)
+- file nodes carrying the `FileNode` data needed by indexing, traversal, and CLI queries, including both canonical workspace-prefixed paths and `projectRelativePath`, the full textual **content**, and semantic **category** (`source` | `test` | `ignored`)
 - symbol nodes carrying the `SymbolNode` data needed by indexing, traversal, and CLI queries
 - spec nodes carrying the `SpecNode` data needed by spec indexing and search
 - **document nodes** carrying the `DocumentNode` data (textual non-code resources)
@@ -285,12 +285,12 @@ This means, for example:
 - **`query`** — the search query string (required)
 - **`limit`** — maximum results to return (default `20`)
 - **`kind`** — filter symbols by `SymbolKind` (symbols only)
-- **`filePattern`** — filter symbols by file path glob (supports `*` wildcards, case-insensitive; symbols only)
+- **`filePattern`** — filter symbols and documents by file path glob (supports `*` wildcards, case-insensitive)
 - **`workspace`** — filter results to a single workspace
 - **`excludePaths`** — array of glob patterns to exclude by file path (supports `*` wildcards, case-insensitive)
 - **`excludeWorkspaces`** — array of workspace names to exclude
 
-All filters (kind, filePattern, workspace, excludePaths, excludeWorkspaces) are applied before the result limit. Score calculation and index-maintenance strategy are implementation concerns.
+All filters (kind, filePattern, workspace, excludePaths, excludeWorkspaces) are applied before the result limit. `searchSymbols` and `searchDocuments` SHALL honour `filePattern` against the canonical path and `projectRelativePath`. In `filePattern`, `*` is the only wildcard and every other character matches literally. Score calculation and index-maintenance strategy are implementation concerns.
 
 Generic text matching (BM25 or equivalent) SHALL still participate in retrieval and SHALL rank the remaining hits after primary-identity preference is applied.
 
@@ -350,9 +350,11 @@ The store SHALL support one bounded batch reverse-coverage lookup for all logica
 
 `GraphStore` SHALL persist complete symbol construct and selection ranges and SHALL expose a backend-neutral source-content candidate query over persisted `FileNode.content`.
 
-Candidate input SHALL carry the shared normalized complete query, raw terms, expanded terms, category limit, path/workspace filters, exclusions, and snippet preference. Candidate output SHALL identify the file, backend relevance, and enough content or precise occurrence evidence for Code Graph to verify and group exact matches without reading files from the live filesystem.
+Candidate input SHALL carry the shared normalized complete query, raw terms, expanded terms, a bounded page size, an optional cursor, path/workspace filters, and exclusions. The page size is a store fetch bound. It is not the caller category limit. A backend MAY clamp the requested page size; the SQLite store SHALL clamp it to 512. When `filePattern` is present, a source-content candidate SHALL remain only when the pattern matches the file canonical path or `projectRelativePath`, with `*` as the only wildcard and every other character literal. The backend SHALL apply this filter inside the candidate query, before the page bound, so that serving a page does not require the store to hand back and re-filter candidates of earlier pages. Candidate output SHALL identify the file, backend relevance, persisted content or precise occurrence evidence, and a next cursor when more candidates remain, so Code Graph can verify and group exact matches without reading files from the live filesystem.
 
-The Store SHALL use a substring-capable content index for queries of three or more characters and a defined bounded fallback for shorter queries. It MUST NOT scan and return every stored file to the application layer for ordinary searches. Store results are candidates only: cross-category merging, match provenance, symbol-aware suppression, final ranking, grouping, and post-suppression limits belong to the Code Graph application use case.
+The candidate query SHALL NOT carry snippet preference. Snippet construction, when requested, SHALL be performed by the Code Graph application use case from persisted `FileNode.content`.
+
+The Store SHALL use a substring-capable content index for queries of three or more characters and a defined bounded fallback for shorter queries. It MUST NOT scan and return every stored file to the application layer for ordinary searches. Store results are candidates only: cross-category merging, match provenance, symbol-aware suppression, snippet construction, final ranking, grouping, and post-suppression limits belong to the Code Graph application use case.
 
 ### Requirement: Incompatible store handling
 

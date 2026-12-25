@@ -42,13 +42,65 @@
       "file": "cli:src/helpers/table.ts"
     },
     {
-      "file": "cli:src/index.ts"
+      "file": "cli:src/index.ts",
+      "symbols": ["formatFromArgv"]
     },
     {
       "file": "cli:test/helpers/table.spec.ts"
     },
     {
       "file": "cli:test/configuration-coverage.spec.ts"
+    },
+    {
+      "file": "cli:src/commands/graph/search.ts"
+    },
+    {
+      "file": "cli:test/handle-error.spec.ts"
+    },
+    {
+      "file": "cli:src/handle-error.ts",
+      "symbols": ["handleError", "cliError"]
+    },
+    {
+      "file": "cli:src/helpers/diagnostics.ts",
+      "symbols": ["isDiagnosticsRequested", "resolveVerbosity"]
+    },
+    {
+      "file": "cli:src/helpers/cli-context.ts",
+      "symbols": ["buildCliKernelOptions"]
+    },
+    {
+      "file": "cli:test/commands/change-run-hooks.spec.ts"
+    },
+    {
+      "file": "cli:test/commands/schema-validate.spec.ts"
+    },
+    {
+      "file": "cli:src/commands/graph/hotspots.ts"
+    },
+    {
+      "file": "cli:src/commands/graph/impact.ts"
+    },
+    {
+      "file": "cli:src/commands/graph/index-graph.ts"
+    },
+    {
+      "file": "cli:src/commands/graph/stats.ts"
+    },
+    {
+      "file": "cli:src/commands/graph/why.ts"
+    },
+    {
+      "file": "cli:src/commands/guide/index.ts"
+    },
+    {
+      "file": "cli:src/commands/change/transition.ts"
+    },
+    {
+      "file": "cli:src/commands/spec/optimizations.ts"
+    },
+    {
+      "file": "cli:test/commands/error-diagnostics.spec.ts"
     }
   ],
   "optimizations": {

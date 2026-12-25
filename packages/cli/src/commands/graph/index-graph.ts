@@ -2,6 +2,7 @@ import { Command, Option } from 'commander'
 import {
   GraphIndexWorkerError,
   runIsolatedGraphIndex,
+  SpecdError,
   type GraphIndexWorkerEvent,
   type IndexPhaseMetric,
   type RunIndexProjectGraphResult,
@@ -12,7 +13,7 @@ import type {
   CliGraphIndexTaskInput,
 } from '../../graph-index-task.js'
 import { output, parseFormat } from '../../formatter.js'
-import { cliError } from '../../handle-error.js'
+import { cliError, handleError } from '../../handle-error.js'
 import { resolveGraphCliContext } from './resolve-graph-cli-context.js'
 
 /** Maximum number of skipped files listed in CLI text output. */
@@ -233,12 +234,7 @@ JSON/TOON output schema:
             repoPath: opts.path,
           })
         } catch (err: unknown) {
-          cliError(
-            err instanceof Error ? err.message : 'failed to resolve graph context',
-            opts.format,
-            1,
-          )
-          return
+          handleError(err, opts.format)
         }
 
         let taskContext: CliGraphIndexContextDescriptor
@@ -316,8 +312,9 @@ JSON/TOON output schema:
             output(result, fmt)
           }
         } catch (err) {
+          if (!(err instanceof SpecdError)) handleError(err, opts.format)
           if (!(err instanceof GraphIndexWorkerError) || err.diagnostics === undefined) {
-            cliError(err instanceof Error ? err.message : 'indexing failed', opts.format, 3)
+            cliError(err.message, opts.format, 3, err.code, { stack: err.stack })
           } else {
             const d = err.diagnostics
             const detail =
@@ -332,7 +329,8 @@ JSON/TOON output schema:
                     .filter((line): line is string => line !== null)
                     .join('\n')
                 : undefined
-            cliError(err.message, opts.format, 3, 'CLI_ERROR', {
+            cliError(err.message, opts.format, 3, err.code, {
+              stack: err.stack,
               ...(detail !== undefined ? { detail } : {}),
               metadata: {
                 cause: d.cause,

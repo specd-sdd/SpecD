@@ -50,7 +50,9 @@
         "InMemoryGraphStore",
         "getSymbolsByIds",
         "getIncomingSymbolRelations",
-        "getOutgoingSymbolRelations"
+        "getOutgoingSymbolRelations",
+        "InMemoryGraphStore.searchDocuments",
+        "searchSourceContentCandidates"
       ]
     },
     {
@@ -65,7 +67,8 @@
       "symbols": ["CodeGraphProviderImpl"]
     },
     {
-      "file": "code-graph:src/domain/value-objects/source-search.ts"
+      "file": "code-graph:src/domain/value-objects/source-search.ts",
+      "symbols": ["SourceContentCandidateQuery"]
     },
     {
       "file": "code-graph:test/domain/services/expand-search-query.spec.ts"
@@ -78,7 +81,11 @@
         "getIncomingSymbolRelations",
         "getOutgoingSymbolRelations",
         "queryImpactFrontierDirection",
-        "findSymbols"
+        "findSymbols",
+        "searchSourceCandidates",
+        "SQLiteGraphDatabase.searchDocuments",
+        "searchSymbols",
+        "searchDocuments"
       ]
     },
     {

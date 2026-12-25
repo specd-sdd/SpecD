@@ -29,7 +29,14 @@
 - **GIVEN** a `console` destination with `pretty` format
 - **AND** the process is running in a TTY
 - **WHEN** logging a message
-- **THEN** the output to `stdout` MUST be human-readable and colored
+- **THEN** the output to `stderr` MUST be human-readable and colored
+
+#### Scenario: Console never writes to stdout
+
+- **GIVEN** a `console` destination with `json` or `pretty` format
+- **WHEN** messages of every level are logged
+- **THEN** they are written to `stderr`
+- **AND** nothing is written to `stdout`
 
 #### Scenario: JSON file persistence
 

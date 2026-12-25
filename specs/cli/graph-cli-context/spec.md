@@ -18,7 +18,7 @@ In bootstrap mode (`--path` or no-config fallback), the command MUST require a r
 
 `withProvider` in `packages/cli/src/commands/graph/with-provider.ts` MUST open and close the graph provider through `withOpenGraphProvider` from `@specd/sdk`, building a `SdkHostContext` from the resolved config (and kernel when available).
 
-`withProvider` MUST retain format-aware fatal error reporting before provider open. It MUST NOT install graph-store-specific signal handlers or force a successful `process.exit(0)` to release backend-native threads. Provider cleanup is completed by the SDK lifecycle helper; normal command completion returns control to the CLI runtime.
+`withProvider` MUST retain format-aware fatal error reporting before provider open, including failures while constructing the SDK host context. It MUST NOT install graph-store-specific signal handlers or force a successful `process.exit(0)` to release backend-native threads. Provider cleanup is completed by the SDK lifecycle helper; normal command completion returns control to the CLI runtime.
 
 ### Requirement: Graph command platform imports
 

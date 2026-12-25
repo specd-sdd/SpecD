@@ -1003,16 +1003,21 @@ export class CodeGraphProviderImpl implements CodeGraphProvider {
     if (input.filePattern === undefined || hasWildcard(input.filePattern)) {
       return this.referenceSearch.execute(input)
     }
-    const resolvedFiles = (await this.resolveFileSelector(input.filePattern)).filter(
-      (entry) => entry.kind === 'file',
-    )
-    if (resolvedFiles.length !== 1) {
+    const resolved = await this.resolveFileSelector(input.filePattern)
+    if (resolved.length !== 1) {
       return this.referenceSearch.execute(input)
+    }
+    const match = resolved[0]!
+    if (match.kind === 'file') {
+      return this.referenceSearch.execute({
+        ...input,
+        filePattern: match.canonicalPath,
+        exactFile: true,
+      })
     }
     return this.referenceSearch.execute({
       ...input,
-      filePattern: resolvedFiles[0]!.canonicalPath,
-      exactFile: true,
+      filePattern: match.canonicalPath,
     })
   }
 
@@ -1170,5 +1175,5 @@ export class CodeGraphProviderImpl implements CodeGraphProvider {
  * @returns Whether wildcard semantics must be preserved.
  */
 function hasWildcard(value: string): boolean {
-  return value.includes('*') || value.includes('?') || value.includes('[')
+  return value.includes('*')
 }

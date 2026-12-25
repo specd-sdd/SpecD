@@ -70,9 +70,10 @@ function createDestinationStream(destination: LogDestination): unknown {
     return createCallbackStream(destination.onLog ?? (() => {}))
   }
   if (destination.format === 'pretty') {
-    return pretty({ colorize: true })
+    return pretty({ colorize: true, destination: 2 })
   }
-  return pino.destination(1)
+  // Console logs go to stderr so stdout carries only command output.
+  return pino.destination(2)
 }
 
 /** Merges context and optional error into the payload object expected by pino. */
@@ -143,7 +144,7 @@ export function createDefaultLogger(destinations: readonly LogDestination[]): Lo
 
   const logger =
     streams.length === 0
-      ? pino({ level: 'info' }, pino.destination(1))
+      ? pino({ level: 'info' }, pino.destination(2))
       : pino({ level: 'trace' }, pino.multistream(streams))
 
   return new PinoLogger(logger)

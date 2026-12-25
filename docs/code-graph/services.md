@@ -65,7 +65,7 @@ presentation-neutral progress handling.
 import { runIsolatedGraphIndex } from '@specd/code-graph'
 
 const result = await runIsolatedGraphIndex({
-  storageRoot: '/absolute/path/to/.specd/graph',
+  storageRoot: '/absolute/path/to/.specd/config',
   taskModule: new URL('./graph-index-task.js', import.meta.url),
   taskInput: { force: false },
   onProgress: (progress) => {

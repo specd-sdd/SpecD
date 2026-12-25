@@ -78,9 +78,10 @@
 
 #### Scenario: Exact file selector accepts every supported path form
 
-- **GIVEN** one indexed source file
+- **GIVEN** one indexed source file that declares a searchable symbol
 - **WHEN** `--file` receives its canonical workspace path, config-relative path, or absolute path
-- **THEN** each form selects the same one file
+- **THEN** each form selects the same one file for source-content results
+- **AND** each form keeps a symbol group only when a declaration path, hit path, or public-binding surface matches that file
 - **AND** a wildcard selector retains pattern semantics
 
 ### Requirement: Search behaviour
@@ -106,8 +107,9 @@
 
 #### Scenario: No results
 
-- **WHEN** `specd graph search "xyznonexistent"` is run
-- **THEN** `No results found.` is output
+- **WHEN** `specd graph search "qqqqzzzzxxxx9999uniquetoken"` is run
+- **THEN** compact text output includes `No results found for "qqqqzzzzxxxx9999uniquetoken".`
+- **AND** compact text MAY also include the compact exclusion notice when files were omitted
 
 #### Scenario: Missing config falls back to bootstrap mode
 
@@ -137,7 +139,7 @@
 #### Scenario: Search delegates document queries to the provider
 
 - **WHEN** `specd graph search "Change" --documents` is run
-- **THEN** the command delegates to `CodeGraphProvider.searchDocuments`
+- **THEN** the command delegates to unified `CodeGraphProvider.search`
 - **AND** it does not implement document ranking or matching logic in the CLI
 
 #### Scenario: Symbol hit from comment still uses code snippet preview
@@ -163,9 +165,9 @@
 
 #### Scenario: Search results include 1-based line range metadata
 
-- **WHEN** a search result is returned in `json` or `toon` mode
-- **THEN** the entry includes `startLine` and `endLine` fields
-- **AND** the values represent the 1-based line range of the snippet in the source content
+- **WHEN** a compact search result is returned in `json` or `toon` mode without `--detailed`
+- **THEN** the entry includes a 1-based `line` field
+- **AND** compact file matches also include a 0-based `col` field
 
 #### Scenario: Spec-id segment outranks body-only hits
 
@@ -237,6 +239,12 @@
 - **THEN** it resolves context via `resolveGraphCliContext` and opens via `withProvider`
 - **AND** platform symbols are sourced from `@specd/sdk`
 
+#### Scenario: Successful search returns after provider close
+
+- **WHEN** `specd graph search "kernel"` completes successfully
+- **THEN** the provider is closed through the shared graph CLI lifecycle
+- **AND** the command does not call `process.exit(0)`
+
 #### Scenario: Shared query plan preserves multi-word intent
 
 - **GIVEN** a query containing several whitespace terms and a CamelCase or separator-shaped token
@@ -302,6 +310,40 @@
 - **THEN** every visible occurrence is returned
 - **AND** the matches are ordered by source range rather than relevance tier
 
+### Requirement: Source line endings
+
+#### Scenario: LF and CRLF copies produce identical match ranges
+
+- **GIVEN** two indexed copies of the same source text, one stored with LF line endings and one stored with CRLF line endings
+- **AND** the text contains matches at the first character of the file, the first and last character of a line, the character immediately after a CRLF pair, the end of the file with and without a trailing newline, a multi-line token, and a non-BMP Unicode character
+- **WHEN** source-content search runs against each copy
+- **THEN** corresponding occurrences expose identical `startLine`, `endLine`, `startColumn`, and `endColumn`
+- **AND** the `\r` that belongs to a CRLF pair does not increment the column
+- **AND** file ranking, occurrence suppression, `totalMatches`, retained matches, and `omittedMatches` are identical
+
+#### Scenario: Lone CR stays inside the line
+
+- **GIVEN** indexed source content `ab\rneedle` whose only `\r` is a lone CR
+- **WHEN** source-content search runs for `needle`
+- **THEN** the match range stays on line 1
+- **AND** the `\r` immediately before `needle` does not increment the start column
+- **AND** `startColumn` is `2`
+
+#### Scenario: Snippets use the same line-break rule and join with LF
+
+- **GIVEN** LF and CRLF copies of the same source text
+- **WHEN** source-content search runs with `--snippet`
+- **THEN** each copy produces the same snippet `content` and snippet range for corresponding matches
+- **AND** snippet lines are split with the same LF and CRLF line-break rule used for match ranges
+- **AND** snippet `content` joins those lines with `\n`
+
+#### Scenario: Precise ranges remain without snippet
+
+- **GIVEN** indexed CRLF source content with a visible file occurrence
+- **WHEN** source-content search runs without `--snippet`
+- **THEN** structured output omits snippet content
+- **AND** the occurrence still exposes the precise match range computed with the LF and CRLF line-break rule
+
 ### Requirement: Error cases
 
 #### Scenario: Provider cannot be opened exits with code 3
@@ -313,6 +355,13 @@
 
 - **WHEN** the provider reports `GRAPH_BUSY` or `GRAPH_PROVIDER_STALE` while serving the search request
 - **THEN** the command exits with code 3 through the standard infrastructure error path
+
+#### Scenario: File filter with only specs selected fails
+
+- **WHEN** `specd graph search "hook" --specs --file "packages/core/*"` is run
+- **THEN** the command exits with code 1 without opening the provider
+- **AND** stderr says that `--file` does not apply to specs
+- **AND** with `--format json` or `--format toon`, stdout carries the structured error
 
 ### Requirement: Output format
 
@@ -338,14 +387,14 @@
 
 #### Scenario: Category headers show explicit limits in text mode
 
-- **WHEN** `specd graph search "hook" --limit 5` is run in text mode
+- **WHEN** `specd graph search "hook" --limit 5 --detailed` is run in text mode
 - **THEN** the `Symbols` header matches `Symbols (N shown, limit 5):`
 - **AND** the `Specs` header matches `Specs (M shown, limit 5):`
 
 #### Scenario: JSON output includes workspace and scores but excludes full content
 
-- **WHEN** `specd graph search "hook" --format json` is run
-- **THEN** output is `{"symbols":[...],"specs":[...],"documents":[...]}`
+- **WHEN** `specd graph search "hook" --detailed --format json` is run
+- **THEN** output is `{"symbols":[...],"files":[...],"specs":[...],"documents":[...]}`
 - **AND** each entry includes a `workspace` field and a `score` field
 - **AND** each entry includes `startLine` and `endLine` fields
 - **AND** no entry includes a `snippet` field unless `--snippet` was passed
@@ -357,19 +406,19 @@
 
 #### Scenario: JSON output includes snippet only when requested
 
-- **WHEN** `specd graph search "hook" --format json --snippet` is run
+- **WHEN** `specd graph search "hook" --detailed --format json --snippet` is run
 - **THEN** visible result entries include a `snippet` field
 - **AND** the entries still include `startLine` and `endLine`
 
 #### Scenario: Toon output omits snippet unless requested
 
-- **WHEN** `specd graph search "hook" --format toon` is run without `--snippet`
+- **WHEN** `specd graph search "hook" --detailed --format toon` is run without `--snippet`
 - **THEN** visible result entries omit the `snippet` field
 - **AND** the entries still include `startLine` and `endLine`
 
 #### Scenario: Toon output includes snippet when requested
 
-- **WHEN** `specd graph search "hook" --format toon --snippet` is run
+- **WHEN** `specd graph search "hook" --detailed --format toon --snippet` is run
 - **THEN** visible result entries include a `snippet` field
 - **AND** the entries still include `startLine` and `endLine`
 
@@ -400,7 +449,7 @@
 #### Scenario: Structured output includes documents array
 
 - **GIVEN** document search returns one or more matching documents
-- **WHEN** `specd graph search "Change" --format json` is run
+- **WHEN** `specd graph search "Change" --detailed --format json` is run
 - **THEN** stdout is valid JSON containing `symbols`, `specs`, and `documents`
 
 #### Scenario: Text-mode symbol snippet uses normalized indentation
@@ -434,57 +483,60 @@
 #### Scenario: File result groups precise occurrences
 
 - **GIVEN** one indexed file has complete-query, raw-token, and expanded-token matches
-- **WHEN** it is emitted in text, JSON, or TOON
+- **WHEN** it is emitted with `--detailed` in text, JSON, or TOON
 - **THEN** the file appears once with ordered exact match ranges
 - **AND** every match exposes `matchKind`, matched text, and `sourceToken`
 
 #### Scenario: Match and snippet ranges remain distinct
 
-- **WHEN** `--snippet` is enabled for a file or symbol result
+- **WHEN** `--snippet` is enabled for a file or symbol result with `--detailed`
 - **THEN** exact match, symbol construct, symbol selection, and preview ranges retain their separate meanings
 - **AND** omitting `--snippet` removes preview content without removing exact ranges
 
 #### Scenario: Structured category order includes files
 
-- **WHEN** JSON or TOON output contains all categories
+- **WHEN** detailed JSON or TOON output contains all categories
 - **THEN** it is grouped deterministically as `symbols`, `files`, `specs`, and `documents`
 
 #### Scenario: Structured symbol output retains matched bindings
 
 - **GIVEN** a public alias directly causes one logical-symbol match
-- **WHEN** JSON or TOON output is rendered
+- **WHEN** detailed JSON or TOON output is rendered
 - **THEN** the symbol group includes both `publicBindings` and `matchedPublicBindings`
 - **AND** a machine consumer can identify the exact public route that caused the match
 
 #### Scenario: Text favors declaration and matched export
 
 - **GIVEN** a query matches a barrel export whose target is declared in another file
-- **WHEN** text output is rendered
+- **WHEN** detailed text output is rendered
 - **THEN** it prints the project-relative matched-export path and exported name followed by the declaration location
 - **AND** it does not print the serialized canonical id or enumerate unrelated bindings by default
 
 #### Scenario: Omitted file matches are summarized
 
 - **GIVEN** a general file result has more visible occurrences than its per-file cap
-- **WHEN** text, JSON, and TOON are rendered
+- **WHEN** detailed text, JSON, and TOON are rendered
 - **THEN** text reports `N more matches in this file`
 - **AND** structured output preserves retained, total, and omitted counts
 
 #### Scenario: Structured file output retains truncation counts
 
 - **GIVEN** one source file has more than ten visible matches
-- **WHEN** JSON or TOON output is rendered
+- **WHEN** detailed JSON or TOON output is rendered
 - **THEN** its file result includes `totalMatches` and `omittedMatches` alongside retained `matches`
 
 #### Scenario: Omission notice displayed in text mode when search prunes non-admitted files
 
 - **GIVEN** a search query where 8 test files matched but were omitted by default
-- **WHEN** `specd graph search "helper"` is run in text mode
-- **THEN** stdout includes `Excluded from results: 8 test files`
+- **WHEN** `specd graph search "helper"` is run in text mode without `--detailed`
+- **THEN** stdout includes `Excluded: 8 test files`
 
 #### Scenario: Search JSON output includes omittedCounts
 
-- **WHEN** `specd graph search "helper" --format json` is run
+- **WHEN** `specd graph search "helper" --format json` is run without `--detailed`
+- **AND** at least one omitted count is greater than zero
+- **THEN** stdout JSON includes `omitted` and does not include `omittedCounts`
+- **WHEN** the same query is run with `--detailed --format json`
 - **THEN** stdout JSON includes `omittedCounts: { tests: number, ignored: number }`
 
 ### Requirement: Command signature (filters)
@@ -498,7 +550,48 @@
 #### Scenario: Filter by file path wildcard
 
 - **WHEN** `specd graph search "create" --file "*/composition/*"` is run
-- **THEN** only symbols in files matching the pattern are returned
+- **THEN** every returned symbol group has a declaration path, hit path, or public-binding surface matching the pattern on the canonical graph path or `projectRelativePath`
+- **AND** a group whose declaration, hit, and public-binding surface all fall outside the pattern is omitted
+- **WHEN** `specd graph search "create" --symbols --file "packages/code-graph/src/composition/*"` is run
+- **THEN** every returned symbol group matches that project-relative wildcard on the canonical graph path or `projectRelativePath`
+
+#### Scenario: Exact file selector constrains symbol results
+
+- **GIVEN** one indexed source file that declares a searchable symbol
+- **WHEN** `specd graph search` runs with `--symbols` and `--file` set to that file's project-relative, canonical, or absolute path
+- **THEN** every returned symbol group has a declaration path, hit path, or public-binding surface matching that file
+
+#### Scenario: File filter constrains otherMatches symbols
+
+- **GIVEN** a filtered search that returns `otherMatches` symbol entries
+- **WHEN** `--file` is set
+- **THEN** every `otherMatches` symbol path matches the file selector
+
+#### Scenario: File filter keeps a matching public-binding surface
+
+- **GIVEN** a public export whose `surface` matches `--file` and whose target declaration lives in another file
+- **WHEN** symbol search runs with that `--file` selector
+- **THEN** the grouped symbol result remains
+- **AND** the matched public binding is the surface that satisfied the selector
+
+#### Scenario: File filter constrains document results
+
+- **GIVEN** matching documents in more than one path
+- **WHEN** `specd graph search` runs with `--documents` and `--file`
+- **THEN** every returned document path matches the selector
+
+#### Scenario: File filter constrains otherMatches documents
+
+- **GIVEN** a filtered search that returns `otherMatches` document entries
+- **WHEN** `--file` is set
+- **THEN** every `otherMatches` document path matches the file selector
+
+#### Scenario: Project-relative wildcard file filter constrains source files
+
+- **GIVEN** indexed source files under `packages/sdk/` whose canonical paths use the `sdk:` prefix
+- **WHEN** `specd graph search "implementation review" --files --file "packages/sdk/**"` is run
+- **THEN** every returned source-file result has a canonical path or `projectRelativePath` matching `packages/sdk/**`
+- **AND** at least one returned file is under `packages/sdk/`
 
 #### Scenario: Filter by workspace
 
@@ -524,6 +617,33 @@
 - **GIVEN** symbols in source and test files
 - **WHEN** `specd graph search "helper" --include-tests` is run
 - **THEN** results from both `source` and `test` categories are returned
+
+#### Scenario: File selector treats path characters literally
+
+- **GIVEN** indexed files whose paths contain `(auth)`, `[id]`, and `a+b`
+- **WHEN** `--file` receives the exact path of each, or a wildcard containing those characters
+- **THEN** the matching file, symbol, and document results are returned
+- **AND** `--file "*(*"` and `--file "*[*"` do not fail
+
+#### Scenario: File filter with specs and another selector warns
+
+- **WHEN** `specd graph search "hook" --specs --symbols --file "packages/core/*" --format json` is run
+- **THEN** every symbol result matches the selector
+- **AND** spec results are the same as without `--file`
+- **AND** stderr carries one warning that `--file` does not apply to specs
+- **AND** stdout is valid JSON
+
+#### Scenario: File filter without category selectors does not warn
+
+- **WHEN** `specd graph search "hook" --file "packages/core/*"` is run
+- **THEN** the command succeeds with spec results unfiltered
+- **AND** no warning about specs is written to stderr
+
+#### Scenario: File filter with other selectors does not warn about specs
+
+- **WHEN** `specd graph search "hook" --symbols --file "packages/core/*"` is run
+- **THEN** no warning about specs is written to stderr
+- **AND** `spec` entries in `otherMatches` are unfiltered
 
 ### Requirement: Reference-aware symbol results
 
@@ -644,6 +764,15 @@
 - **WHEN** `specd graph search "<query>" --symbols --detailed --format json` is run
 - **THEN** full `declarationText` is exposed on symbol summaries in both exact and related results
 
+#### Scenario: CLI reference documents the compact search schema
+
+- **WHEN** `docs/cli/cli-reference.md`, `docs/cli/graph.md`, and `docs/guide/code-graph.md` are read for `graph search`
+- **THEN** they document the compact default schema, `otherMatches`, `--detailed`, `--docs`, and universal selectors
+- **AND** compact file matches are described as `line`, `col`, and `text`
+- **AND** `docs/cli/graph.md` and `docs/cli/cli-reference.md` list `--file` as a search path filter for symbols, source files, and documents
+- **AND** those documents describe compact JSON/TOON omission as `omitted` and detailed JSON/TOON omission as `omittedCounts`
+- **AND** `docs/cli/graph.md`, `docs/cli/cli-reference.md`, and the `--file` help text state that `--file` does not apply to specs
+
 ### Requirement: Compact default output and --detailed flag
 
 #### Scenario: JSON and TOON serialize identical compact default payloads
@@ -652,6 +781,14 @@
 - **THEN** both outputs represent the exact same flat object with `exactSymbols`/`relatedSymbols` rows containing `workspace`, `selector`, and `line`
 - **AND** opaque `logical|2|...` IDs, `selectionRange`, `publicBindings`, `matchedPublicBindings`, raw BM25 `score`, and empty category arrays are omitted
 - **AND** `meta` includes `limit` and `hasMore`
+- **AND** compact JSON and TOON MAY omit the `omitted` key when every omitted count is zero and there is no `expandCommand`
+
+#### Scenario: Compact omitted key may be absent when empty
+
+- **GIVEN** a compact search whose omitted counts are all zero and which has no `expandCommand`
+- **WHEN** JSON or TOON output is rendered without `--detailed`
+- **THEN** the payload MAY omit the `omitted` key
+- **AND** the payload does not include `omittedCounts`
 
 #### Scenario: Detailed flag restores full extended SDK payload across formats
 
@@ -662,6 +799,12 @@
 
 - **WHEN** `specd graph search "<query>" --symbols --docs --format toon` is run without `--detailed`
 - **THEN** cleaned symbol comments are included while internal logical IDs and `publicBindings` remain omitted
+
+#### Scenario: Compact text renders labeled snippet blocks
+
+- **WHEN** a search with `--snippet` returns symbol, file, spec, and document results in compact text
+- **THEN** each available preview has a `snippet @ L<start>-L<end>:` header and `>>>` / `<<<` markers
+- **AND** compact JSON and TOON rows keep `snippet` as a string
 
 ### Requirement: Cross-category otherMatches in filtered search
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { makeMockConfig } from './helpers.js'
+import { ExitSentinel, makeMockConfig, mockProcessExit } from './helpers.js'
 
 vi.mock('@specd/sdk', async () => {
   const actual = await vi.importActual<typeof import('@specd/sdk')>('@specd/sdk')
@@ -46,6 +46,31 @@ describe('graph CLI context', () => {
     expect(withOpenGraphProvider).toHaveBeenCalled()
     expect(process.listenerCount('SIGINT')).toBe(0)
     expect(process.listenerCount('SIGTERM')).toBe(0)
+  })
+
+  it('reports host-context construction failure as structured JSON', async () => {
+    mockProcessExit()
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    vi.mocked(createSdkContext).mockRejectedValue(
+      Object.assign(new Error('host context failed'), {
+        specd: true,
+        code: 'CLI_ERROR',
+      }),
+    )
+
+    await expect(withProvider(makeMockConfig(), 'json', async () => {})).rejects.toBeInstanceOf(
+      ExitSentinel,
+    )
+
+    const stdout = vi
+      .mocked(process.stdout.write)
+      .mock.calls.map(([chunk]) => String(chunk))
+      .join('')
+    const parsed = JSON.parse(stdout) as Record<string, unknown>
+    expect(parsed.result).toBe('error')
+    expect(parsed.code).toBe('CLI_ERROR')
+    expect(withOpenGraphProvider).not.toHaveBeenCalled()
   })
 
   it('creates bootstrap context with a resolved VCS root', async () => {

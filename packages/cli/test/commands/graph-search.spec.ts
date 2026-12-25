@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   captureStderr,
   captureStdout,
+  ExitSentinel,
   makeMockConfig,
   makeMockKernel,
   makeProgram,
   mockProcessExit,
 } from './helpers.js'
+import { handleError } from '../../src/handle-error.js'
 
 vi.mock('../../src/commands/graph/resolve-graph-cli-context.js', () => ({
   resolveGraphCliContext: vi.fn(),
@@ -124,8 +126,12 @@ function setup() {
     getFile: vi.fn().mockResolvedValue(undefined),
     getDocument: vi.fn().mockResolvedValue(undefined),
   }
-  vi.mocked(withProvider).mockImplementation(async (_config, _format, fn) => {
-    await fn(mockProvider as never)
+  vi.mocked(withProvider).mockImplementation(async (_config, format, fn) => {
+    try {
+      await fn(mockProvider as never)
+    } catch (err) {
+      handleError(err, format)
+    }
   })
 
   const getStdout = captureStdout()
@@ -315,6 +321,112 @@ describe('graph search', () => {
     expect(output).toContain('1:17')
     expect(output).toContain('const message = "run now"')
   })
+
+  it.each(['text', 'json', 'toon'])(
+    'given --snippet, when compact %s is rendered, then previews follow the format contract',
+    async (format) => {
+      const { mockProvider, getStdout } = setup()
+      mockProvider.search.mockResolvedValue({
+        symbols: [
+          {
+            logicalTarget: null,
+            declarations: [],
+            publicBindings: [],
+            matchedPublicBindings: [],
+            hits: [
+              {
+                symbol: {
+                  id: 'core:src/api.ts:function:run:2:9',
+                  name: 'run',
+                  kind: 'function',
+                  filePath: 'core:src/api.ts',
+                  projectRelativePath: 'src/api.ts',
+                  line: 2,
+                  column: 9,
+                },
+                score: 100,
+                snippet: 'symbolPreview',
+                startLine: 2,
+                endLine: 3,
+              },
+            ],
+            score: 100,
+            matchTier: 'exact-declaration',
+            matchReasons: [],
+          },
+        ],
+        files: [
+          {
+            file: {
+              path: 'core:src/messages.ts',
+              projectRelativePath: 'src/messages.ts',
+              workspace: 'core',
+            },
+            score: 50,
+            matches: [
+              {
+                range: { startLine: 4, startColumn: 0, endLine: 4, endColumn: 3 },
+                matchedText: 'run',
+                matchKind: 'full-query',
+                sourceToken: 'run',
+                snippet: {
+                  range: { startLine: 4, startColumn: 0, endLine: 5, endColumn: 1 },
+                  content: 'filePreview',
+                },
+              },
+            ],
+          },
+        ],
+        specs: [
+          {
+            spec: { specId: 'core:run', path: 'specs/core/run', workspace: 'core' },
+            score: 10,
+            snippet: 'specPreview',
+            startLine: 6,
+            endLine: 7,
+          },
+        ],
+        documents: [
+          {
+            document: {
+              path: 'core:docs/run.md',
+              projectRelativePath: 'docs/run.md',
+              workspace: 'core',
+            },
+            score: 5,
+            snippet: 'documentPreview',
+            startLine: 8,
+            endLine: 9,
+          },
+        ],
+      })
+
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'run',
+        '--snippet',
+        '--format',
+        format,
+      ])
+
+      const output = getStdout()
+      expect(output).not.toContain('snippetRange')
+      const previews = ['symbolPreview', 'filePreview', 'specPreview', 'documentPreview']
+      for (const preview of previews) expect(output).toContain(preview)
+      if (format === 'text') {
+        for (const header of ['L2-L3', 'L4-L5', 'L6-L7', 'L8-L9']) {
+          expect(output).toContain(`snippet @ ${header}:`)
+        }
+        expect(output.match(/>>>/g)).toHaveLength(4)
+        expect(output.match(/<<</g)).toHaveLength(4)
+      } else {
+        expect(output).not.toContain('>>>')
+      }
+    },
+  )
 
   it('renders only actionable declaration and directly matched export paths in --detailed text', async () => {
     const { mockProvider, getStdout } = setup()
@@ -718,7 +830,46 @@ describe('graph search', () => {
 
     const stdout = getStdout()
     expect(stdout).toContain('No results found')
+    expect(stdout).toContain('Excluded:')
     expect(stdout).toContain('3 test files')
+  })
+
+  it('prints the compact no-results sentence for the unique token', async () => {
+    const { mockProvider, getStdout } = setup()
+    mockProvider.search.mockResolvedValue(EMPTY_RESULT)
+
+    await makeSearchProgram().parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'search',
+      'qqqqzzzzxxxx9999uniquetoken',
+      '--format',
+      'text',
+    ])
+
+    expect(getStdout()).toContain('No results found for "qqqqzzzzxxxx9999uniquetoken".')
+  })
+
+  it('prints the detailed omission prefix in --detailed text mode', async () => {
+    const { mockProvider, getStdout } = setup()
+    mockProvider.search.mockResolvedValue({
+      ...EMPTY_RESULT,
+      omittedCounts: { tests: 3, ignored: 0 },
+    })
+
+    await makeSearchProgram().parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'search',
+      'target',
+      '--detailed',
+      '--format',
+      'text',
+    ])
+
+    expect(getStdout()).toContain('Excluded from results:')
   })
 
   it('includes omitted in compact JSON mode and omittedCounts in --detailed JSON mode', async () => {
@@ -754,6 +905,28 @@ describe('graph search', () => {
 
     const detailed = JSON.parse(getStdout().trim().split('\n').at(-1)!)
     expect(detailed.omittedCounts).toEqual({ tests: 4, ignored: 1 })
+  })
+
+  it('given zero omitted counts and no expandCommand, when compact JSON is rendered, then omitted is absent', async () => {
+    const { mockProvider, getStdout } = setup()
+    mockProvider.search.mockResolvedValue({
+      ...EMPTY_RESULT,
+      omittedCounts: { tests: 0, ignored: 0 },
+    })
+
+    await makeSearchProgram().parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'search',
+      'target',
+      '--format',
+      'json',
+    ])
+
+    const compact = JSON.parse(getStdout()) as Record<string, unknown>
+    expect(compact).not.toHaveProperty('omitted')
+    expect(compact.meta).toEqual({ limit: 10, hasMore: false })
   })
 
   it('includes document results with repository-relative path and omits configRelativePath in JSON mode', async () => {
@@ -952,10 +1125,14 @@ describe('graph search', () => {
           // commander exits after printing help
         })
       const help = getStdout()
-      expect(help).toContain('JSON/TOON output schema')
+      expect(help).toContain('JSON/TOON output schema:')
+      expect(help).not.toContain('JSON/TOON output schema (compact default')
       expect(help).toContain('declarationText')
       expect(help).toContain('--detailed')
       expect(help).toContain('--docs')
+      expect(help.replaceAll(/\s+/g, ' ')).toContain(
+        'filter symbols, source files, and documents by file path',
+      )
     })
 
     it('truncates multiline declarationText to 120 chars on exactSymbols, omits it on relatedSymbols, and supports --docs and otherMatches', async () => {
@@ -1042,5 +1219,261 @@ describe('graph search', () => {
       expect(compact).not.toHaveProperty('files')
       expect(compact).not.toHaveProperty('documents')
     })
+
+    it('given a barrel --file keep, when otherMatches symbols are rendered, then the symbol path matches the selector', async () => {
+      const { mockProvider, getStdout } = setup()
+      mockProvider.search
+        .mockResolvedValueOnce({
+          ...EMPTY_RESULT,
+          specs: [
+            {
+              spec: {
+                specId: 'core:change',
+                path: 'change',
+                title: 'Change',
+                description: 'Change entity',
+                workspace: 'core',
+              },
+              score: 50,
+              startLine: 1,
+              endLine: 5,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          ...EMPTY_RESULT,
+          symbols: [makeReferenceSymbolResult()],
+        })
+
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'Change',
+        '--documents',
+        '--file',
+        'packages/core/src/index*',
+        '--format',
+        'json',
+      ])
+
+      const compact = JSON.parse(getStdout()) as {
+        readonly otherMatches: ReadonlyArray<Record<string, unknown>>
+      }
+      expect(compact.otherMatches).toEqual([
+        {
+          type: 'symbol',
+          path: 'packages/core/src/index.ts',
+          line: 1,
+          label: 'packages/core/src/index.ts:class:Change',
+        },
+      ])
+    })
+  })
+
+  it('exits with code 3 when the provider cannot be opened', async () => {
+    setup()
+    vi.mocked(withProvider).mockImplementation(async (_config, format) => {
+      handleError(new Error('provider open failed'), format)
+    })
+
+    await expect(
+      makeSearchProgram().parseAsync(['node', 'specd', 'graph', 'search', 'kernel']),
+    ).rejects.toBeInstanceOf(ExitSentinel)
+    expect(process.exit).toHaveBeenCalledWith(3)
+  })
+
+  it('exits with code 3 when the provider reports GRAPH_BUSY after open', async () => {
+    const { mockProvider } = setup()
+    mockProvider.search.mockRejectedValue(
+      Object.assign(
+        new Error('The code graph is currently being indexed. Try again in a few seconds.'),
+        {
+          specd: true,
+          code: 'GRAPH_BUSY',
+        },
+      ),
+    )
+
+    await expect(
+      makeSearchProgram().parseAsync(['node', 'specd', 'graph', 'search', 'kernel']),
+    ).rejects.toBeInstanceOf(ExitSentinel)
+    expect(process.exit).toHaveBeenCalledWith(3)
+    expect(mockProvider.search).toHaveBeenCalled()
+  })
+
+  it('exits with code 3 when the provider reports GRAPH_PROVIDER_STALE after open', async () => {
+    const { mockProvider } = setup()
+    mockProvider.search.mockRejectedValue(
+      Object.assign(new Error('The graph provider is stale and must be reopened.'), {
+        specd: true,
+        code: 'GRAPH_PROVIDER_STALE',
+      }),
+    )
+
+    await expect(
+      makeSearchProgram().parseAsync(['node', 'specd', 'graph', 'search', 'kernel']),
+    ).rejects.toBeInstanceOf(ExitSentinel)
+    expect(process.exit).toHaveBeenCalledWith(3)
+  })
+
+  it('returns after a successful search without calling process.exit(0)', async () => {
+    setup()
+    await makeSearchProgram().parseAsync(['node', 'specd', 'graph', 'search', 'kernel'])
+    expect(process.exit).not.toHaveBeenCalledWith(0)
+  })
+
+  it('given a project-relative SDK wildcard, when file search runs, then the CLI forwards the selector and renders the SDK file', async () => {
+    const { mockProvider, getStdout } = setup()
+    mockProvider.search.mockResolvedValue({
+      ...EMPTY_RESULT,
+      files: [
+        {
+          file: {
+            path: 'sdk:src/orchestration/build-implementation-review.ts',
+            projectRelativePath: 'packages/sdk/src/orchestration/build-implementation-review.ts',
+            language: 'typescript',
+            contentHash: 'hash',
+            workspace: 'sdk',
+          },
+          score: 10,
+          totalMatches: 1,
+          omittedMatches: 0,
+          matches: [
+            {
+              range: { startLine: 1, startColumn: 0, endLine: 1, endColumn: 22 },
+              matchedText: 'implementation review',
+              matchKind: 'full-query',
+            },
+          ],
+        },
+      ],
+    })
+
+    await makeSearchProgram().parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'search',
+      'implementation review',
+      '--files',
+      '--file',
+      'packages/sdk/**',
+      '--format',
+      'json',
+    ])
+
+    expect(mockProvider.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: 'implementation review',
+        categories: ['files'],
+        filePattern: 'packages/sdk/**',
+      }),
+    )
+    expect(getStdout()).toContain('packages/sdk/src/orchestration/build-implementation-review.ts')
+  })
+
+  it('given a backslash --file selector, when search runs, then the selector is forwarded as filePattern', async () => {
+    const { mockProvider } = setup()
+
+    await makeSearchProgram().parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'search',
+      'Change',
+      '--symbols',
+      '--file',
+      'packages\\core\\src\\index*',
+    ])
+
+    expect(mockProvider.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: 'Change',
+        categories: ['symbols'],
+        filePattern: 'packages\\core\\src\\index*',
+      }),
+    )
+  })
+})
+
+describe('graph search --file and specs', () => {
+  const warning = 'warning: --file does not apply to specs; spec results are not filtered'
+
+  it('fails before opening the provider when specs are the only selector', async () => {
+    const { getStdout, getStderr } = setup()
+    vi.mocked(withProvider).mockClear()
+
+    await expect(
+      makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'x',
+        '--specs',
+        '--file',
+        'src/*',
+        '--format',
+        'json',
+      ]),
+    ).rejects.toThrow(ExitSentinel)
+
+    expect(process.exit).toHaveBeenCalledWith(1)
+    expect(getStderr()).toContain('--file does not apply to specs')
+    expect((JSON.parse(getStdout()) as { result: string }).result).toBe('error')
+    expect(vi.mocked(withProvider)).not.toHaveBeenCalled()
+  })
+
+  it('warns once and keeps stdout parseable when specs run with another selector', async () => {
+    const { getStdout, getStderr, mockProvider } = setup()
+
+    await makeSearchProgram().parseAsync([
+      'node',
+      'specd',
+      'graph',
+      'search',
+      'x',
+      '--specs',
+      '--symbols',
+      '--file',
+      'src/*',
+      '--format',
+      'json',
+    ])
+
+    expect(getStderr().split(warning)).toHaveLength(2)
+    expect(() => JSON.parse(getStdout()) as unknown).not.toThrow()
+    expect(mockProvider.search).toHaveBeenCalled()
+  })
+
+  it.each([[[]], [['--symbols']], [['--documents']]])(
+    'does not warn with selectors %j',
+    async (selectors) => {
+      const { getStderr } = setup()
+
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'x',
+        ...selectors,
+        '--file',
+        'src/*',
+      ])
+
+      expect(getStderr()).not.toContain('does not apply to specs')
+    },
+  )
+
+  it('states the rule in the --file help', () => {
+    const search = makeSearchProgram()
+      .commands.find((command) => command.name() === 'graph')
+      ?.commands.find((command) => command.name() === 'search')
+    const file = search?.options.find((option) => option.long === '--file')
+
+    expect(file?.description).toContain('does not apply to specs')
   })
 })

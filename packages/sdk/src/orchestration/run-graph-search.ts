@@ -1,11 +1,14 @@
 import {
   type CodeGraphProvider,
   type FileCategory,
+  type ReferenceAwareSymbolResult,
   type SearchCategory,
   type SearchCodeGraphInput,
   type SourceContentMatch,
   type SymbolKind,
+  matchesFilePattern,
 } from '@specd/code-graph'
+import { type SpecdConfig } from '@specd/core'
 import { type SdkHostContext } from '../composition/host-context.js'
 import { withOpenGraphProvider } from '../composition/with-open-graph-provider.js'
 import { toProjectRelativePath } from './project-relative-path.js'
@@ -202,6 +205,63 @@ export interface RunGraphSearchResult {
 
 const DEFAULT_CATEGORIES: readonly SearchCategory[] = ['symbols', 'files', 'specs', 'documents']
 const OTHER_MATCHES_PER_CATEGORY_CAP = 5
+
+/** Location chosen for one `otherMatches` symbol entry. */
+interface OtherMatchSymbolLocation {
+  readonly path: string
+  readonly line: number
+}
+
+/**
+ * Chooses the `otherMatches` symbol path and line for a grouped search hit.
+ * Path and line always come from the same source: a declaration, a hit, or else a
+ * public-binding or logical-target surface, whose line is taken from that same file
+ * and falls back to 1.
+ * @param group - Raw Code Graph symbol group from the secondary search.
+ * @param config - Project config used to project canonical surfaces.
+ * @param filePattern - Optional `--file` / `filePattern` selector.
+ * @returns Matching location, or `undefined` when a selector is set and no path matches.
+ */
+function selectOtherMatchSymbolLocation(
+  group: ReferenceAwareSymbolResult,
+  config: SpecdConfig,
+  filePattern: string | undefined,
+): OtherMatchSymbolLocation | undefined {
+  const candidates = [
+    ...group.declarations.map(({ declaration }) => ({
+      canonicalPath: declaration.location.filePath,
+      path:
+        declaration.location.projectRelativePath ??
+        toProjectRelativePath(config, declaration.location.filePath),
+      line: declaration.location.line,
+    })),
+    ...group.hits.map(({ symbol }) => ({
+      canonicalPath: symbol.filePath,
+      path: symbol.projectRelativePath || toProjectRelativePath(config, symbol.filePath),
+      line: symbol.line,
+    })),
+  ]
+  const candidate = candidates.find(
+    ({ canonicalPath, path }) =>
+      filePattern === undefined || matchesFilePattern(filePattern, canonicalPath, path),
+  )
+  if (candidate !== undefined) return { path: candidate.path, line: candidate.line }
+
+  // Without a selector any candidate would have matched, so only surfaces remain.
+  const surfaces = [
+    ...group.matchedPublicBindings.map((binding) => binding.surface),
+    ...group.publicBindings.map((binding) => binding.surface),
+    ...(group.logicalTarget !== null ? [group.logicalTarget.surface] : []),
+  ]
+  const surface = surfaces.find(
+    (value) =>
+      filePattern === undefined ||
+      matchesFilePattern(filePattern, value, toProjectRelativePath(config, value)),
+  )
+  if (surface === undefined) return undefined
+  const path = toProjectRelativePath(config, surface)
+  return { path, line: candidates.find((item) => item.path === path)?.line ?? 1 }
+}
 
 /**
  * Executes a code graph search and projects all paths to repository-relative `projectRelativePath`.
@@ -451,29 +511,21 @@ export async function runGraphSearch(
         let count = 0
         for (const group of secondaryRaw.symbols) {
           if (count >= OTHER_MATCHES_PER_CATEGORY_CAP) break
-          const firstDecl = group.declarations?.[0]?.declaration
+          const location = selectOtherMatchSymbolLocation(group, config, filePattern)
+          if (location === undefined) continue
+          const firstDecl = group.declarations[0]?.declaration
           const firstHit = group.hits[0]?.symbol
-          const relPath =
-            firstDecl !== undefined
-              ? (firstDecl.location.projectRelativePath ??
-                toProjectRelativePath(config, firstDecl.location.filePath))
-              : firstHit !== undefined
-                ? firstHit.projectRelativePath || toProjectRelativePath(config, firstHit.filePath)
-                : group.logicalTarget !== null
-                  ? toProjectRelativePath(config, group.logicalTarget.surface)
-                  : ''
-          const line = firstDecl?.location.line ?? firstHit?.line ?? 1
           const kind = firstDecl?.kind ?? firstHit?.kind ?? group.logicalTarget?.space ?? 'symbol'
           const name = group.logicalTarget?.name ?? firstHit?.name ?? ''
           const label = formatUniversalSelector({
-            projectRelativePath: relPath,
+            projectRelativePath: location.path,
             kind,
             name,
             ...(group.logicalTarget?.qualifiedName !== undefined
               ? { qualifiedName: group.logicalTarget.qualifiedName }
               : {}),
           })
-          collected.push({ type: 'symbol', path: relPath, line, label })
+          collected.push({ type: 'symbol', path: location.path, line: location.line, label })
           count++
         }
       }
@@ -493,6 +545,12 @@ export async function runGraphSearch(
         const externalFileHits: SearchOtherMatch[] = []
         const sameFileHits: SearchOtherMatch[] = []
         for (const item of secondaryRaw.files) {
+          if (
+            filePattern !== undefined &&
+            !matchesFilePattern(filePattern, item.file.path, item.file.projectRelativePath)
+          ) {
+            continue
+          }
           const normPath = item.file.projectRelativePath.replace(/\\/g, '/')
           const firstNonDup = item.matches.find(
             (m) => !shownSymbolLocations.has(`${normPath}:${m.range.startLine}`),
@@ -522,6 +580,12 @@ export async function runGraphSearch(
           )
           for (const item of secondaryRaw.files) {
             if (pickedFiles.length >= OTHER_MATCHES_PER_CATEGORY_CAP) break
+            if (
+              filePattern !== undefined &&
+              !matchesFilePattern(filePattern, item.file.path, item.file.projectRelativePath)
+            ) {
+              continue
+            }
             const normPath = item.file.projectRelativePath.replace(/\\/g, '/')
             for (const match of item.matches) {
               if (pickedFiles.length >= OTHER_MATCHES_PER_CATEGORY_CAP) break
@@ -558,6 +622,12 @@ export async function runGraphSearch(
         let count = 0
         for (const item of secondaryRaw.documents) {
           if (count >= OTHER_MATCHES_PER_CATEGORY_CAP) break
+          if (
+            filePattern !== undefined &&
+            !matchesFilePattern(filePattern, item.document.path, item.document.projectRelativePath)
+          ) {
+            continue
+          }
           collected.push({
             type: 'document',
             path: item.document.projectRelativePath,

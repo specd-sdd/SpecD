@@ -6,17 +6,17 @@ import {
   type SdkHostContext,
 } from '@specd/sdk'
 import { output, parseFormat } from '../../formatter.js'
-import { cliError } from '../../handle-error.js'
+import { cliError, handleError } from '../../handle-error.js'
 import { parseGraphKinds } from './parse-graph-kinds.js'
 import { parseFileCategories } from './parse-file-categories.js'
 import { resolveGraphCliContext } from './resolve-graph-cli-context.js'
 import { createGraphHostContext } from './host-context.js'
 import { withProvider } from './with-provider.js'
-import { normalizeSnippet } from './normalize-snippet.js'
 import { splitWorkspaceIdentity } from './resolve-impact-file-selectors.js'
 import { warnGraphStale } from './warn-graph-staleness.js'
 import { formatOmissionNotice } from './format-omission-notice.js'
 import { formatCompactSearchText, projectCompactSearch } from './compact-views.js'
+import { renderSnippetBlock } from './render-snippet-block.js'
 
 /**
  * Collects repeatable option values into an array.
@@ -58,26 +58,6 @@ function renderSourceRange(range: {
 }
 
 /**
- * Appends a text-mode snippet block using the normalized CLI snippet format.
- *
- * @param lines - Mutable output line buffer.
- * @param snippet - Raw snippet text from the graph provider.
- * @param startLine - First 1-based line included in the snippet.
- * @param endLine - Last 1-based line included in the snippet.
- */
-function renderSnippetBlock(
-  lines: string[],
-  snippet: string,
-  startLine: number,
-  endLine: number,
-): void {
-  lines.push(`    snippet @ L${String(startLine)}-L${String(endLine)}:`)
-  lines.push('      >>>')
-  lines.push(normalizeSnippet(snippet, { margin: 6 }))
-  lines.push('      <<<')
-}
-
-/**
  * Registers the `graph search` command.
  * @param parent - The parent commander command.
  */
@@ -94,7 +74,10 @@ export function registerGraphSearch(parent: Command): void {
     .addOption(new Option('--kind <kinds>', 'filter symbols by kind (comma-separated)'))
     .option('--config <path>', 'path to specd.yaml')
     .option('--path <path>', 'repository root for bootstrap mode')
-    .option('--file <path>', 'filter symbols by file path (supports * wildcards)')
+    .option(
+      '--file <path>',
+      'filter symbols, source files, and documents by file path (supports * wildcards); does not apply to specs',
+    )
     .option('--workspace <name>', 'filter results by workspace')
     .option(
       '--exclude-path <pattern>',
@@ -123,21 +106,68 @@ export function registerGraphSearch(parent: Command): void {
     .addHelpText(
       'after',
       `
-JSON/TOON output schema (compact default; pass --detailed for full SDK payload):
+JSON/TOON output schema:
   {
     query: string
-    exactSymbols?: Array<{ workspace, selector, line, declarationText?, comment?, snippet? }>
-    relatedSymbols?: Array<{ workspace, selector, line, comment?, snippet? }>
-    files?: Array<{ workspace, path, totalMatches, matches: Array<{ line, col, text, snippet? }> }>
-    specs?: Array<{ workspace, specId, path, line, snippet?, content? }>
-    documents?: Array<{ workspace, path, line, snippet? }>
-    otherMatches?: Array<{ type: "symbol"|"file"|"spec"|"document", path, line, label }>
-    meta: { limit: number, hasMore: boolean }
-    omitted?: { tests?: number, ignored?: number, expandCommand?: string }
+    exactSymbols?: Array<{
+      workspace: string
+      selector: string
+      line: number
+      declarationText?: string
+      comment?: string
+      snippet?: string
+    }>
+    relatedSymbols?: Array<{
+      workspace: string
+      selector: string
+      line: number
+      comment?: string
+      snippet?: string
+    }>
+    files?: Array<{
+      workspace: string
+      path: string
+      totalMatches: number
+      matches: Array<{
+        line: number
+        col: number
+        text: string
+        snippet?: string
+      }>
+    }>
+    specs?: Array<{
+      workspace: string
+      specId: string
+      path: string
+      line: number
+      snippet?: string
+      content?: string
+    }>
+    documents?: Array<{
+      workspace: string
+      path: string
+      line: number
+      snippet?: string
+    }>
+    otherMatches?: Array<{
+      type: "symbol" | "file" | "spec" | "document"
+      path: string
+      line: number
+      label: string
+    }>
+    meta: {
+      limit: number
+      hasMore: boolean
+    }
+    omitted?: {
+      tests?: number
+      ignored?: number
+      expandCommand?: string
+    }
   }
 
   selector format: <projectRelativePath>:<kind>:<qualifiedIdentifier>
-  Pass --detailed for internal logical IDs, declarations, publicBindings, matchTier, score, and selectionRange.
+  Compact default omits empty categories. Pass --docs for cleaned comments. Pass --detailed for the full SDK payload.
 
 Exclude examples:
   specd graph search "handle" --exclude-path "*:test/*"
@@ -183,6 +213,15 @@ Exclude examples:
         if (opts.config !== undefined && opts.path !== undefined) {
           cliError('--config and --path are mutually exclusive', opts.format, 1)
         }
+        const specsWithFile = opts.specs === true && opts.file !== undefined
+        const otherSelectors = opts.symbols || opts.files || opts.documents
+        if (specsWithFile && !otherSelectors) {
+          cliError(
+            '--file does not apply to specs; add --symbols, --files or --documents, or remove --file',
+            opts.format,
+            1,
+          )
+        }
         const parsedCategories = parseFileCategories(opts.category, opts.format)
         let fileCategories: readonly FileCategory[] | undefined = undefined
         let includeTests: boolean | undefined = undefined
@@ -208,19 +247,18 @@ Exclude examples:
           try {
             return parseGraphKinds(opts.kind)
           } catch (err) {
-            cliError(err instanceof Error ? err.message : 'invalid --kind value', opts.format, 1)
+            handleError(err, opts.format)
           }
         })()
+        if (specsWithFile) {
+          process.stderr.write(
+            'warning: --file does not apply to specs; spec results are not filtered\n',
+          )
+        }
         const { config, kernel } = await resolveGraphCliContext({
           configPath: opts.config,
           repoPath: opts.path,
-        }).catch((err: unknown) =>
-          cliError(
-            err instanceof Error ? err.message : 'failed to resolve graph context',
-            opts.format,
-            1,
-          ),
-        )
+        }).catch((err: unknown) => handleError(err, opts.format))
         await withProvider(
           config,
           opts.format,
@@ -268,6 +306,7 @@ Exclude examples:
               const compactView = projectCompactSearch(query, result, {
                 includeDocs: opts.docs === true,
                 includeSnippet: opts.snippet === true,
+                includeSnippetRange: fmt === 'text',
                 expandFlags,
               })
               if (fmt === 'text') {
