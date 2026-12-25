@@ -4,5 +4,41 @@
     "version": 1
   },
   "dependsOn": ["default:_global/logging", "default:_global/architecture"],
-  "implementation": []
+  "implementation": [],
+  "optimizations": {
+    "optimizedDescription": {
+      "value": "LoggerPort: structured metadata, child loggers, static Logger proxy, LogEntry and LogDestination contracts.",
+      "schema": {
+        "name": "schema-std",
+        "version": 1
+      },
+      "artifactState": {
+        "spec.md": {
+          "hash": "sha256:61174108acc0c9e5631f1dacda9a203bbfca8814c50b91d2937554e5f50e3ed7",
+          "lastModified": "2026-05-25T06:02:58.469Z"
+        },
+        "verify.md": {
+          "hash": "sha256:ce4f3497c954812d55f56faa92071f498cc0cf766d4b5cd466b7e609211dd5c5",
+          "lastModified": "2026-05-25T06:02:58.470Z"
+        }
+      }
+    },
+    "optimizedContext": {
+      "value": "# Logger Port\n\n## Rules\n- `LoggerPort` SHALL implement `default:_global/logging`, extended with:\n  - `fatal(message: string, context?: object, error?: Error): void`: critical system failures.\n  - `trace(message: string, context?: object): void`: high-volume tracing.\n  - `isLevelEnabled(level: LogLevel): boolean`: level enabled on this instance.\n  - `child(context: object): LoggerPort`: new logger; inherits current context, prepends new context to all later entries.\n- `LogEntry` SHALL be consistent consumer format (e.g. callbacks):\n  - `timestamp`: `Date` of event.\n  - `level`: `trace`|`debug`|`info`|`warn`|`error`|`fatal`.\n  - `message`: string.\n  - `context`: flattened metadata, incl. from parent child loggers.\n  - `error`: optional `Error`, stack traces where applicable.\n- `@specd/core` SHALL expose static `Logger`: global proxy.\n- `LogDestination` interface; multiple destinations supported:\n  - `target`: `console`|`file`|`callback`.\n  - `level`: per-destination minimum.\n  - `format`: `json`|`pretty`.\n  - `path`: absolute log file path.\n  - `onLog`: callback receiving `LogEntry`.\n\n## Constraints\n- All logging methods MUST accept optional `context` object as second arg; properties SHALL be structured fields in output.\n- `Logger` MUST implement `LoggerPort`.\n- `Logger` MUST allow runtime implementation swap (e.g. `setImplementation()`); composition root (Kernel) SHALL use it to plug concrete adapter.\n- Until Kernel provides one, `Logger` SHALL default to safe minimal impl (e.g. Null Object or basic `console` fallback) so unit tests run without setup.\n- `path` required if `target` is `file`; `onLog` required if `target` is `callback`.",
+      "schema": {
+        "name": "schema-std",
+        "version": 1
+      },
+      "artifactState": {
+        "spec.md": {
+          "hash": "sha256:61174108acc0c9e5631f1dacda9a203bbfca8814c50b91d2937554e5f50e3ed7",
+          "lastModified": "2026-05-25T06:02:58.469Z"
+        },
+        "verify.md": {
+          "hash": "sha256:ce4f3497c954812d55f56faa92071f498cc0cf766d4b5cd466b7e609211dd5c5",
+          "lastModified": "2026-05-25T06:02:58.470Z"
+        }
+      }
+    }
+  }
 }
