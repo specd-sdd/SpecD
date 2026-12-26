@@ -105,36 +105,36 @@
   ],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Global CLI contract: config discovery, output streams, formats, errors, exits, help, dashboard, and command registration.",
+      "value": "Global CLI contract: config discovery, streams, formats, errors, exit codes, help, dashboard, command registration.",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:6af1577023f7c028325493085ac3af9bea6ddd6683bf8133e4cb33e1b9d5af71",
-          "lastModified": "2026-10-06T08:31:30.335Z"
+          "hash": "sha256:af7af192752f2589de2d36744f7f4218341ad850b67b913eb7b155c98afb0041",
+          "lastModified": "2026-12-25T12:32:26.659Z"
         },
         "verify.md": {
-          "hash": "sha256:39b454addb647e828d8f827317f7f42f905fde65faa2985b93274534c84a53b2",
-          "lastModified": "2026-10-06T08:34:26.920Z"
+          "hash": "sha256:44e92dc01f5d113d614158b58faff49b88e3d85748c2d21152611d5ede6e06c6",
+          "lastModified": "2026-12-25T12:32:26.661Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# CLI Entrypoint\n\n## Rules\n- Discover `specd.yaml` CWD→git root; no config/unreadable explicit `--config` → exit 1 stderr. Root `--config` supports before/after command; `preAction` propagates root value; duplicate last wins.\n- Normal output stdout; errors/warnings/diagnostics stderr. Exit: 0 success, 1 domain/user, 2 hook, 3 system; no others. Hook streams forwarded.\n- `--format text|json|toon`, default `text`; JSON/TOON same model stdout. Errors stay plain stderr; JSON/TOON also structured stdout. Typed `SpecdCliError extends SpecdError`; no bare `Error` in user-facing paths.\n- Format commands add `\\nJSON/TOON output schema:` help block, TS shape, optional `?`, inline arrays. All leaf commands `.allowExcessArguments(false)`.\n- Root help only: ASCII banner plus versions `@specd/cli`, `@specd/sdk`, `CORE_VERSION`, `codeGraphVersion`. Bare `specd`/`specd --config` dispatches `project dashboard` if config exists, else help. `specd init` equals `specd project init`.\n- `createProgram(): Command` separates registrations from execution. `renderTable`/`fitColumnsToTerminal` shrink right→left, min 10, wrap/truncate; non-TTY natural width.\n- Register lazy top-level `guide-sdk`, backed by `@specd/guide/sdk`; standard config, output, errors, formats, schema-help, positional rules; existing commands unchanged.\n- `@specd/cli` and `@specd/mcp` depend directly only on `@specd/sdk` among platform packages.\n\n## Constraints\n- Config discovery never crosses git root.\n- Stdout/stderr independent; exit 2 only hooks.\n- Banner root `specd --help` only.",
+      "value": "# CLI Entrypoint\n\n## Rules\n- Without `--config`: discover `specd.yaml` CWD → git root (filesystem root if no git); first wins; none → exit 1, stderr.\n- `--config <path>`: global root option, before or after subcommand; `preAction` propagates to subcommand lacking own; skips discovery; missing/unparseable → exit 1.\n- Normal output stdout; errors/warnings/diagnostics stderr; never mixed.\n- Exit: 0 success; 1 user/domain/config; 2 hook failure (hook stdout/stderr forwarded verbatim); 3 system (unhandled, I/O, schema resolution). No others.\n- Stderr: exit 1 single line `error:`; exit 3 `fatal:`. Stack traces (any error) only with `-v`/`--verbose` or `SPECD_LOG_LEVEL=debug|trace`; `logging.level` alone never adds them.\n- Every command: `--format text|json|toon` at end of flag list, default `text`; `toon` same data model as `json`, stdout.\n- User-facing errors typed per `default:_global/error-handling-conventions`; `SpecdCliError extends SpecdError`; no generic `Error` in formatters, helpers, arg validation.\n- json/toon: non-contract error/non-error throw also writes stdout `{ result: \"error\", code: \"UNEXPECTED_ERROR\", message, exitCode: 3 }`. No logs/stack traces on stdout.\n- json/toon commands MUST `addHelpText('after', ...)` schema: header `\\nJSON/TOON output schema:`, TS-style shape, one property per line, `//` only when name unclear, `?` optional, inline arrays.\n- `@specd/cli`, `@specd/mcp`: only direct specd platform dependency is `@specd/sdk` (MCP even with no tools yet).\n- Banner versions: `@specd/cli`, `@specd/sdk`, `CORE_VERSION`, `codeGraphVersion` (latter two via SDK re-exports). ASCII banner via `addHelpText('before', ...)`.\n- `specd` / `specd --config <path>` no subcommand: config found → `project dashboard`; discovery fails → help.\n- `specd init` = `specd project init` (same handler, flags, wizard, exits, formats); listed in `--help`.\n- `renderTable`/`fitColumnsToTerminal`: fit `process.stdout.columns` or `terminalWidth`; shrink right→left to min (default 10), never widen narrower; `overflow: 'wrap'` or `'truncate'` (`…`); non-TTY natural widths.\n- `createProgram(): Command` separate from execution (inspectable without parsing).\n- `guide-sdk`: top-level sibling of `guide`, in root help; standard config discovery/`--config`, streams, exits (guide domain errors 1), `error: [<CODE>] <message>`, stack-trace gating, `--format` + schema help, excess-arg rejection (except documented positionals). Catalog from `@specd/guide/sdk` (unreachable from main `@specd/guide` entry), loaded lazily only for `guide-sdk` runs. Existing commands unchanged.\n\n## Constraints\n- Every leaf command `.allowExcessArguments(false)`; excess args → exit 1 usage error.\n- `--config` may also be declared per subcommand; repeated → last wins.\n- Discovery never crosses git root.\n- Exit 2 only hooks (even if hook itself exits 1).\n- `--format` never affects stderr (plain text); json/toon errors go to both stderr and structured stdout.\n- Banner only root `specd --help`.\n",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:6af1577023f7c028325493085ac3af9bea6ddd6683bf8133e4cb33e1b9d5af71",
-          "lastModified": "2026-10-06T08:31:30.335Z"
+          "hash": "sha256:af7af192752f2589de2d36744f7f4218341ad850b67b913eb7b155c98afb0041",
+          "lastModified": "2026-12-25T12:32:26.659Z"
         },
         "verify.md": {
-          "hash": "sha256:39b454addb647e828d8f827317f7f42f905fde65faa2985b93274534c84a53b2",
-          "lastModified": "2026-10-06T08:34:26.920Z"
+          "hash": "sha256:44e92dc01f5d113d614158b58faff49b88e3d85748c2d21152611d5ede6e06c6",
+          "lastModified": "2026-12-25T12:32:26.661Z"
         }
       }
     }

@@ -28,36 +28,36 @@
   ],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Centralize graph CLI config/bootstrap/provider wiring via @specd/sdk; CLI retains signals, exits, formatted failures.",
+      "value": "Shared graph CLI config/bootstrap resolution and provider lifecycle via `@specd/sdk`.",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:812228bec0095306b47f7da6420dd90ae36de8ec63aecbe52e655179b59200c0",
-          "lastModified": "2026-08-20T13:31:54.772Z"
+          "hash": "sha256:04272822d9e3399abb0ab9491a6f7489211eb2ddd2cd0c028f4d70ac52ecc1ea",
+          "lastModified": "2026-12-25T12:32:26.590Z"
         },
         "verify.md": {
-          "hash": "sha256:c7e137b5bcd58a9c838b1511f70393c46e426e642228d1fdc647ae7e00f0275e",
-          "lastModified": "2026-08-20T13:31:54.772Z"
+          "hash": "sha256:0565863659468ce20e29be22ce28929c70fc6257964526fb120943cb74a0e21c",
+          "lastModified": "2026-12-25T12:32:26.591Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# Graph CLI Context\n## Rules\n- `resolveGraphCliContext`: configured mode via `resolveCliContext` / `openSpecdHost`; platform types ONLY from `@specd/sdk` re-exports.\n- Configured (`--config` or discovery): use resolved config project root; no VCS required; VCS root absent when undetected, provider health surfaces unavailable VCS without rejecting command.\n- Bootstrap (`--path` / no-config fallback): REQUIRE resolved VCS root; synthetic single-workspace project rooted at VCS root.\n- `withProvider` (`packages/cli/src/commands/graph/with-provider.ts`): build `SdkHostContext` from resolved config + kernel (when available); open/close provider via `withOpenGraphProvider` from `@specd/sdk`.\n- `withProvider` retains format-aware fatal error reporting pre-open; MUST NOT install graph-store-specific signal handlers or force `process.exit(0)` for backend-native threads; cleanup via SDK lifecycle; normal completion returns to CLI runtime.\n- `search`, `hotspots`, `impact`, `stats`: shared provider lifecycle via `withProvider`; context via shared graph CLI context, never backend-specific host bootstrap/shutdown.\n- `graph index`: delegate to `runIndexProjectGraph` (`@specd/sdk`); no long-lived `withProvider`; worker subprocess indexes in isolation.\n- Host symbols: `@specd/sdk` via this module or `cli:host-context`.\n- No host-managed pre-open lock probes; availability errors incl. indexing-busy surfaced by SDK-owned opened provider lifecycle.\n## Constraints\n- SDK owns provider lifecycle; CLI owns bootstrap, signals, exit, error presentation.",
+      "value": "# Graph CLI Context\n\n## Rules\n- `resolveGraphCliContext`: configured mode via `resolveCliContext`/`openSpecdHost`; platform types only from `@specd/sdk` re-exports.\n- Configured (`--config` or discovery): resolved config project root; no VCS needed; VCS root absent if undetected (provider health reports unavailable VCS, command not rejected).\n- Bootstrap (`--path` or no-config fallback): MUST resolve VCS root; synthetic single-workspace project there.\n- `withProvider` (`packages/cli/src/commands/graph/with-provider.ts`): build `SdkHostContext` from config (+ kernel if available); open/close via `withOpenGraphProvider` from `@specd/sdk`.\n- Keeps format-aware fatal reporting before open, incl. host-context construction failures. No graph-store-specific signal handlers; no forced `process.exit(0)` for native threads; SDK helper cleans up, control returns to CLI runtime.\n- `search`, `hotspots`, `impact`, `stats`: lifecycle via `withProvider`, context via shared graph CLI context; no backend-specific bootstrap/shutdown.\n- `graph index`: `runIndexProjectGraph` from `@specd/sdk`; no `withProvider` (worker subprocess indexes).\n- Handlers get host symbols from `@specd/sdk` via this module or `cli:host-context`.\n\n## Constraints\n- No host-managed pre-open lock probes; availability errors (incl. indexing-busy) surface from SDK-owned provider lifecycle.\n",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:812228bec0095306b47f7da6420dd90ae36de8ec63aecbe52e655179b59200c0",
-          "lastModified": "2026-08-20T13:31:54.772Z"
+          "hash": "sha256:04272822d9e3399abb0ab9491a6f7489211eb2ddd2cd0c028f4d70ac52ecc1ea",
+          "lastModified": "2026-12-25T12:32:26.590Z"
         },
         "verify.md": {
-          "hash": "sha256:c7e137b5bcd58a9c838b1511f70393c46e426e642228d1fdc647ae7e00f0275e",
-          "lastModified": "2026-08-20T13:31:54.772Z"
+          "hash": "sha256:0565863659468ce20e29be22ce28929c70fc6257964526fb120943cb74a0e21c",
+          "lastModified": "2026-12-25T12:32:26.591Z"
         }
       }
     }

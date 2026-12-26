@@ -29,36 +29,36 @@
   ],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Searchable non-code text nodes with stable workspace or reserved root graph identity.",
+      "value": "Searchable textual non-code graph nodes with stable workspace or reserved `root:` identity.",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:2e0a82a2f9dcdda13346a77660e2aafdb739b47cfe77ccaabc9e4d05d96d6338",
-          "lastModified": "2026-10-13T14:47:14.839Z"
+          "hash": "sha256:dcbe52ad79b9fecf83ee850de087d1c0641a7026f87a9290f33098ab19a6e1dc",
+          "lastModified": "2026-12-25T12:32:26.563Z"
         },
         "verify.md": {
-          "hash": "sha256:adc126e3bea997154ea85dea620431df0fbf727aa3905134d0c30533f77dad11",
-          "lastModified": "2026-10-13T14:47:14.839Z"
+          "hash": "sha256:23205f209ba5fe470b886c4ddb85df0a95be386f594b61db5c52f5208e3209db",
+          "lastModified": "2026-12-25T12:32:26.564Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# Document Model\n\n## Rules\n- `DocumentNode` represents textual non-code resource with unique `path`, project-root-relative `projectRelativePath`, SHA-256 `contentHash`, raw searchable `content`, owning `workspace`.\n- Project-global files discovered through `graph.includePaths` outside workspace `codeRoot` use reserved identity `root:<project-relative-path>` and workspace `root`.\n- Unknown-adapter file becomes `DocumentNode` only when textual; binary input creates no node.\n- Filesystem-backed repository `specsPath` directories are excluded from file/document discovery; spec artifacts enter only through spec indexing.\n- Graph search treats documents as first-class filterable category.\n\n## Constraints\n- Documents produce no symbols or structural code relations by default.\n- `DocumentNode.path` cannot collide with `FileNode.path` in same workspace.\n- Normal workspaces cannot use reserved name `root`.\n- Workspace-owned physical file never duplicates as `root:`.",
+      "value": "# Document Model\n\n## Rules\n- `DocumentNode` = textual non-code resource. MUST have: `path` (unique id, e.g. `core:docs/adr/0001.md`, `root:package.json`), `projectRelativePath` (UI/filesystem), `contentHash` (SHA-256, incremental indexing), `content` (raw, full-text search), `workspace` (owner or `root`).\n- Files from project-global `graph.includePaths` not owned by workspace use `root:<project-relative-path>`.\n- File matching no language adapter: textual → `DocumentNode`; binary → skipped, no node.\n- Filesystem spec directories exposed by repository `specsPath` MUST be excluded from file/document discovery; spec artifacts enter only via spec indexing, never also `DocumentNode`.\n- Document category first-class in graph search; results filterable to include/exclude.\n- Unified search `filePattern`: documents only if canonical `path` or `projectRelativePath` matches. Wildcards case-insensitive pattern semantics. Exact selector accepts canonical workspace-relative, config/project-relative, absolute forms.\n\n## Constraints\n- No symbol nodes or structural relations (`CALLS`, code `DEPENDS_ON`) by default.\n- `DocumentNode` path MUST NOT collide with `FileNode` path in same workspace.\n- `root` reserved; unusable by normal spec workspaces.\n- File owned by workspace `codeRoot` MUST NOT also be indexed as `root:` document.\n",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:2e0a82a2f9dcdda13346a77660e2aafdb739b47cfe77ccaabc9e4d05d96d6338",
-          "lastModified": "2026-10-13T14:47:14.839Z"
+          "hash": "sha256:dcbe52ad79b9fecf83ee850de087d1c0641a7026f87a9290f33098ab19a6e1dc",
+          "lastModified": "2026-12-25T12:32:26.563Z"
         },
         "verify.md": {
-          "hash": "sha256:adc126e3bea997154ea85dea620431df0fbf727aa3905134d0c30533f77dad11",
-          "lastModified": "2026-10-13T14:47:14.839Z"
+          "hash": "sha256:23205f209ba5fe470b886c4ddb85df0a95be386f594b61db5c52f5208e3209db",
+          "lastModified": "2026-12-25T12:32:26.564Z"
         }
       }
     }
