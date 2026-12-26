@@ -1,0 +1,116 @@
+- op: modified
+  description: 'Update schema-versioning recovery scenario from version 17 to version 18'
+  selector:
+    type: section
+    matches: '^Scenario: Version 15 database missing a required column is recreated$'
+  content: |
+    - **GIVEN** a database persisted as schema version 15 whose `local_bindings` table lacks `start_line`
+    - **WHEN** the adapter opens it
+    - **THEN** open fails with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE`
+    - **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+    - **AND** `graph index`, with or without `--force`, recreates the database as version 18 and completes without a raw SQLite error
+
+- op: modified
+  description: 'Update schema 14 rebuild scenario body and heading to expect version 18'
+  selector:
+    type: section
+    matches: '^Scenario: SQLite schema 14 rebuilds safely as 17$'
+  rename: 'Scenario: SQLite schema 14 rebuilds safely as 18'
+  content: |
+    - **GIVEN** `meta.schemaVersion` is 14 and the reference schema expects 18
+    - **WHEN** a normal read and then `graph index` are attempted
+    - **THEN** the read rejects with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE` without empty recreation
+    - **AND** indexing rotates the storage epoch, rebuilds fields and search indexes, and opens schema 18
+    - **AND** no in-place `ALTER TABLE` migration is executed
+
+- op: modified
+  description: 'Update unsupported schema version scenario from 17 to 18'
+  selector:
+    type: section
+    matches: '^Scenario: Unsupported schema versions are incompatible$'
+  content: |
+    - **GIVEN** `meta.schemaVersion` is any value other than 18
+    - **WHEN** the store opens
+    - **THEN** the public error is `GraphStorageRecoveryRequiredError` with recovery reason `SCHEMA_INCOMPATIBLE`
+    - **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+    - **AND** no rows are read from the incompatible store
+    - **AND** no `ALTER TABLE` is executed
+
+- op: modified
+  description: 'Update v15 rejection scenario to expect version 18 recreation'
+  selector:
+    type: section
+    matches: '^Scenario: Version 15 database is rejected after the bump$'
+  content: |
+    - **GIVEN** a database persisted with schema version 15
+    - **WHEN** the public store is opened for an ordinary read
+    - **THEN** it fails with `GraphStorageRecoveryRequiredError` and recovery reason `SCHEMA_INCOMPATIBLE`
+    - **AND** any low-level `GraphSchemaIncompatibleError` remains internal cause or diagnostic evidence
+    - **AND** `graph index` recreates derived storage as version 18 and rotates `storage.epoch`
+
+- op: added
+  description: 'Add verification scenarios for SQLite schema v18 stored identity columns, symbol_name_tri, and indexed identity search'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Symbol contract schema v17 and weighted FTS$'
+  content: |
+    ### Requirement: Indexed symbol identity schema v18 and trigram FTS
+
+    #### Scenario: Schema v18 persists name_lc and name_comp, creates symbol_name_tri, and rejects v17 stores
+
+    - **GIVEN** a freshly opened `SQLiteGraphStore`
+    - **WHEN** the SQLite schema is inspected
+    - **THEN** `SQLITE_SCHEMA_VERSION` is `18`
+    - **AND** `symbols` contains stored non-null columns `name_lc` and `name_comp` (not virtual generated columns)
+    - **AND** the standalone trigram FTS5 virtual table `symbol_name_tri` exists
+    - **AND** opening a schema v17 database fails with `GraphStorageRecoveryRequiredError` (`SCHEMA_INCOMPATIBLE`) and `graph index` recreates derived storage as version `18` with a rotated `storage.epoch`
+
+    #### Scenario: Missing name_lc or name_comp columns trigger schema-incompatible recovery
+
+    - **GIVEN** a SQLite database stamped with schema version `18` whose `symbols` table lacks `name_lc` or `name_comp`
+    - **WHEN** `open()` is called
+    - **THEN** post-open `PRAGMA table_info` validation rejects with `GraphStorageRecoveryRequiredError` (`SCHEMA_INCOMPATIBLE`) and closes partial resources
+
+    #### Scenario: Queries with tokens of three or more characters use symbol_name_tri without scanning symbols
+
+    - **GIVEN** an open v18 SQLite graph store populated with symbols
+    - **WHEN** `EXPLAIN QUERY PLAN` is inspected for `searchSymbols` queries whose expanded tokens all have length at least 3 (including `SearchCodeGraph`, `CodeGraphProvider.search`, `core:change`, and fragment-only `pository`)
+    - **THEN** the query plan accesses `symbol_name_tri` via its FTS5 index
+    - **AND** the query plan contains no full-table `SCAN symbols` step
+
+    #### Scenario: Short-token queries use the fallback lane while long-token queries omit it
+
+    - **GIVEN** an open v18 SQLite graph store containing symbols with 1- and 2-character names (such as `id`, `x`, `ab`) alongside longer names
+    - **WHEN** `searchSymbols` executes a query containing 1- or 2-character tokens
+    - **THEN** the short-token fallback lane matches those symbols via `s.name_lc`
+    - **AND** when a query has only tokens of length at least 3, the generated SQL omits the short-token fallback branch rather than emitting a dead `WHERE 0` branch
+
+    #### Scenario: Non-ASCII symbol names match SQLite ASCII-only lower() semantics
+
+    - **GIVEN** symbols whose names contain non-ASCII uppercase characters (such as `İndex` or `Σymbol`) alongside ASCII uppercase characters
+    - **WHEN** those symbols are inserted via `upsertFile` and bulk staging
+    - **THEN** persisted `symbols.name_lc` equals SQLite `lower(symbols.name)` for every row
+    - **AND** `searchSymbols` returns identical candidates and ranking for non-ASCII queries
+
+    #### Scenario: Indexed identity lane preserves exact candidate sets, ranking order, and filters
+
+    - **GIVEN** an open v18 SQLite graph store populated with symbols covering exact, prefix, suffix, structured component (`core:change` vs `score`), fragment-only (`pository`, `figuration`), multi-token, comment-only, and multi-workspace/kind cases
+    - **WHEN** `searchSymbols` runs across the query matrix with and without `kinds`, `filePattern`, `workspace`, `excludePaths`, `excludeWorkspaces`, and `limit`
+    - **THEN** returned symbol IDs, `identity_tier`, `identity_token_hits`, `identity_match_strength`, `text_score`, and final ordering match the pre-v18 `lower(s.name)` implementation identically
+
+    #### Scenario: symbol_name_tri stays synchronized across upsertFile, removeFile, bulk commit, clear, and rebuildFtsIndexes
+
+    - **GIVEN** an open v18 SQLite graph store
+    - **WHEN** symbols are inserted via `upsertFile`, updated via a second `upsertFile`, removed via `removeFile`, committed via `IndexWriteSession` bulk staging (with additions and removals), rebuilt via `rebuildFtsIndexes()`, and cleared via `clear()`
+    - **THEN** `symbol_name_tri` contains the exact live symbol IDs and `name_lc` values after every operation with no stale or missing trigram entries
+    - **AND** `rebuildFtsIndexes()` repopulates `symbol_name_tri` via pure SQL without materializing symbol rows in worker JavaScript memory
+
+    #### Scenario: LF and CRLF indexed sources yield identical symbol identity search results and rebuilds
+
+    - **GIVEN** two v18 SQLite graph stores indexed from identical source files using LF and CRLF line endings respectively
+    - **WHEN** `searchSymbols` runs before and after `rebuildFtsIndexes()` across exact, component, and fragment queries
+    - **THEN** both stores return identical symbol IDs, scores, and ordering

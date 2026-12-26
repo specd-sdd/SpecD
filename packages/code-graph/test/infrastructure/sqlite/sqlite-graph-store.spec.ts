@@ -1702,7 +1702,7 @@ describe('SQLiteGraphStore', () => {
   })
 
   it('declares sqlite schema version and fts-backed ddl', () => {
-    expect(SQLITE_SCHEMA_VERSION).toBe(17)
+    expect(SQLITE_SCHEMA_VERSION).toBe(18)
     expect(SQLITE_SCHEMA_DDL).toContain('CREATE TABLE IF NOT EXISTS files')
     expect(SQLITE_SCHEMA_DDL).toContain('project_relative_path TEXT NOT NULL')
     expect(SQLITE_SCHEMA_DDL).not.toContain('config_relative_path')
@@ -1950,7 +1950,7 @@ describe('SQLiteGraphStore', () => {
       try {
         expect(
           rebuiltDb.prepare("SELECT value FROM meta WHERE key = 'schemaVersion'").get(),
-        ).toEqual({ value: '17' })
+        ).toEqual({ value: '18' })
         const rebuiltColumns = rebuiltDb.prepare('PRAGMA table_info(files)').all() as Array<{
           name: string
         }>
@@ -3411,7 +3411,7 @@ describe('SQLiteGraphStore', () => {
       await store.close()
     })
 
-    it('persists schema v17 contract columns and omits files.embedding', async () => {
+    it('persists schema v18 contract and identity columns and omits files.embedding', async () => {
       tempDir = mkdtempSync(join(tmpdir(), 'code-graph-sqlite-contract-schema-'))
       const store = new SQLiteGraphStore(tempDir)
       await store.open()
@@ -3420,7 +3420,7 @@ describe('SQLiteGraphStore', () => {
       const db = new Database(join(tempDir, 'graph', 'code-graph.sqlite'), { readonly: true })
       try {
         expect(db.prepare("SELECT value FROM meta WHERE key = 'schemaVersion'").get()).toEqual({
-          value: '17',
+          value: '18',
         })
         const fileColumns = (
           db.prepare('PRAGMA table_info(files)').all() as Array<{ name: string }>

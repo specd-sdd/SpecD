@@ -308,6 +308,16 @@ The number of result rows the backend hands to the application for one search ca
 
 Results with equal ranking SHALL be ordered deterministically, so that repeating a search over unchanged data returns the same rows in the same order. The final tie-break SHALL be unique per row: symbol id for symbols, `specId` for specs, and canonical path for documents.
 
+### Requirement: Indexed symbol identity search
+
+`searchSymbols` SHALL use a substring-capable identity index for expanded query tokens of three or more characters so that symbol identity candidate discovery MUST NOT perform an unconditional full-corpus scan of stored symbols for ordinary queries.
+
+For expanded query tokens shorter than three characters, `searchSymbols` MAY use a bounded fallback lane, and SHALL emit that fallback only when short tokens are present in the expanded query.
+
+Indexed symbol identity discovery MUST preserve the exact observable candidate sets, partial and fragment matching, primary-identity prioritization, token-strength ordering, token-coverage ranking, deterministic tie-breaking, and filter-before-limit semantics defined by `Requirement: Search with primary-identity prioritization` and `Requirement: Bounded search result materialisation`.
+
+Symbol identity search over equivalent sources indexed with LF or CRLF line endings MUST produce identical hits, ranking order, and scores.
+
 ### Requirement: Optional symbol search previews
 
 `includeSnippet` and `includePreviewRange` SHALL be independent options of `searchSymbols`:

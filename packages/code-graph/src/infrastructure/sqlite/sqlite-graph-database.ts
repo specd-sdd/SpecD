@@ -90,6 +90,11 @@ import {
 } from '../../domain/ports/graph-store.js'
 import { REQUIRED_COLUMNS, SQLITE_SCHEMA_DDL, SQLITE_SCHEMA_VERSION } from './schema.js'
 import {
+  buildTrigramOrQuery,
+  toSqliteAsciiLower,
+  toSymbolIdentityComponents,
+} from './symbol-identity-normalization.js'
+import {
   ensureStorageGeneration,
   readStorageGeneration,
   retryLocked,
@@ -1932,38 +1937,48 @@ export class SQLiteGraphDatabase {
     if (query.ftsQuery.length === 0) return []
 
     const ranking = buildIdentityRankingSql({
-      canonicalExpr: 'lower(s.name)',
-      canonicalComponentsExpr: buildIdentityComponentsExpr('lower(s.name)'),
-      alternateExpr: 'lower(s.name)',
-      alternateComponentsExpr: buildIdentityComponentsExpr('lower(s.name)'),
+      canonicalExpr: 's.name_lc',
+      canonicalComponentsExpr: 's.name_comp',
       normalizedQuery: query.normalizedQuery,
       rawTokens: query.rawTokens,
       expandedTokens: query.expandedTokens,
     })
-    const identityCandidates = buildIdentityCandidatePredicateSql({
-      canonicalExpr: 'lower(s.name)',
-      canonicalComponentsExpr: buildIdentityComponentsExpr('lower(s.name)'),
-      alternateExpr: 'lower(s.name)',
-      alternateComponentsExpr: buildIdentityComponentsExpr('lower(s.name)'),
-      expandedTokens: query.expandedTokens,
-    })
-    const statement = this.ensureOpen().prepare(
-      `
-          WITH raw_candidates AS (
-            SELECT
+    const trigramTokens = query.expandedTokens.filter((token) => token.length >= 3)
+    const shortTokens = query.expandedTokens.filter((token) => token.length > 0 && token.length < 3)
+    const candidateBranches: string[] = [
+      `SELECT
               s.id,
               (-bm25(symbol_fts, 0.0, 10.0, 5.0, 2.0, 2.0, 2.0)) AS text_score
             FROM symbol_fts
             INNER JOIN symbols s ON s.id = symbol_fts.id
-            WHERE symbol_fts MATCH ?
-
-            UNION ALL
-
-            SELECT
+            WHERE symbol_fts MATCH ?`,
+    ]
+    const candidateParams: unknown[] = [query.ftsQuery]
+    if (trigramTokens.length > 0) {
+      candidateBranches.push(
+        `SELECT
+              id,
+              0.0 AS text_score
+            FROM symbol_name_tri
+            WHERE symbol_name_tri MATCH ?`,
+      )
+      candidateParams.push(buildTrigramOrQuery(trigramTokens))
+    }
+    if (shortTokens.length > 0) {
+      const shortWhere = shortTokens.map(() => 'instr(s.name_lc, ?) > 0').join(' OR ')
+      candidateBranches.push(
+        `SELECT
               s.id,
               0.0 AS text_score
             FROM symbols s
-            WHERE ${identityCandidates.sql}
+            WHERE ${shortWhere}`,
+      )
+      candidateParams.push(...shortTokens)
+    }
+    const statement = this.ensureOpen().prepare(
+      `
+          WITH raw_candidates AS (
+            ${candidateBranches.join('\n\n            UNION ALL\n\n            ')}
           ),
           candidates AS (
             SELECT id, max(text_score) AS text_score
@@ -2022,12 +2037,7 @@ export class SQLiteGraphDatabase {
       return !matchesExclude(path, options.excludePaths, options.excludeWorkspaces)
     }
     const rows = this.runFiltered(accepts, () =>
-      statement.all(
-        query.ftsQuery,
-        ...identityCandidates.params,
-        ...ranking.params,
-        toSearchLimit(options.limit),
-      ),
+      statement.all(...candidateParams, ...ranking.params, toSearchLimit(options.limit)),
     ) as Array<{
       id: string
       name: string
@@ -3164,7 +3174,9 @@ export class SQLiteGraphDatabase {
         throws_supplement TEXT,
         return_principal_logical_id TEXT,
         return_principal_requires_unwrap INTEGER,
-        search_text TEXT NOT NULL
+        search_text TEXT NOT NULL,
+        name_lc TEXT NOT NULL,
+        name_comp TEXT NOT NULL
       );
       CREATE TEMP TABLE stage_specs (
         spec_id TEXT NOT NULL,
@@ -3317,11 +3329,12 @@ export class SQLiteGraphDatabase {
         selection_start_line, selection_start_column, selection_end_line, selection_end_column,
         comment, declaration_text, return_type_text, return_type_supplement,
         throws_text, throws_supplement, return_principal_logical_id,
-        return_principal_requires_unwrap, search_text
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        return_principal_requires_unwrap, search_text, name_lc, name_comp
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     db.transaction(() => {
       for (const sym of symbols) {
+        const nameLc = toSqliteAsciiLower(sym.name)
         stmt.run(
           sym.id,
           sym.name,
@@ -3350,6 +3363,8 @@ export class SQLiteGraphDatabase {
               ? 1
               : 0,
           expandSymbolName(sym.name),
+          nameLc,
+          toSymbolIdentityComponents(nameLc),
         )
       }
     })()
@@ -3598,6 +3613,11 @@ export class SQLiteGraphDatabase {
           ) OR target IN (
             SELECT id FROM symbols WHERE file_path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
           );
+          DELETE FROM symbol_name_tri
+          WHERE id IN (
+            SELECT id FROM symbols
+            WHERE file_path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
+          );
           DELETE FROM symbols WHERE file_path IN (SELECT id FROM temp.stage_removals WHERE kind = 'file');
           DELETE FROM relations
           WHERE (source IN (SELECT id FROM temp.stage_removals WHERE kind = 'file')
@@ -3660,7 +3680,7 @@ export class SQLiteGraphDatabase {
             selection_start_line, selection_start_column, selection_end_line, selection_end_column,
             comment, declaration_text, return_type_text, return_type_supplement,
             throws_text, throws_supplement, return_principal_logical_id,
-            return_principal_requires_unwrap, search_text
+            return_principal_requires_unwrap, search_text, name_lc, name_comp
           )
           SELECT
             id, name, kind, file_path, project_relative_path, parent_id,
@@ -3668,7 +3688,7 @@ export class SQLiteGraphDatabase {
             selection_start_line, selection_start_column, selection_end_line, selection_end_column,
             comment, declaration_text, return_type_text, return_type_supplement,
             throws_text, throws_supplement, return_principal_logical_id,
-            return_principal_requires_unwrap, search_text
+            return_principal_requires_unwrap, search_text, name_lc, name_comp
           FROM temp.stage_symbols
           WHERE true
           ON CONFLICT(id) DO UPDATE SET
@@ -3693,7 +3713,9 @@ export class SQLiteGraphDatabase {
             throws_supplement = excluded.throws_supplement,
             return_principal_logical_id = excluded.return_principal_logical_id,
             return_principal_requires_unwrap = excluded.return_principal_requires_unwrap,
-            search_text = excluded.search_text
+            search_text = excluded.search_text,
+            name_lc = excluded.name_lc,
+            name_comp = excluded.name_comp
         `)
 
         onProgress?.('specs')
@@ -3843,6 +3865,14 @@ export class SQLiteGraphDatabase {
         }
         if (options.graphFingerprint !== undefined) {
           this.setMeta(db, 'graphFingerprint', options.graphFingerprint)
+        }
+
+        if (options.rebuildSearchIndexes === false) {
+          db.exec(`
+            DELETE FROM symbol_name_tri WHERE id IN (SELECT id FROM temp.stage_symbols);
+            INSERT INTO symbol_name_tri (id, name_lc)
+            SELECT id, name_lc FROM temp.stage_symbols;
+          `)
         }
 
         // Release TEMP staging tables BEFORE rebuilding FTS indexes
@@ -4216,15 +4246,24 @@ export class SQLiteGraphDatabase {
    * @param symbols - Symbols parameter.
    */
   private insertSymbols(db: SqliteDatabase, symbols: readonly SymbolNode[]): void {
+    if (symbols.length === 0) return
+    const normalized = symbols.map((symbol) => {
+      const nameLc = toSqliteAsciiLower(symbol.name)
+      return {
+        symbol,
+        nameLc,
+        nameComp: toSymbolIdentityComponents(nameLc),
+      }
+    })
     executeBatchedInsert(
       db,
       `INSERT INTO symbols (
         id, name, kind, file_path, project_relative_path, parent_id, line, column_number, end_line, end_column,
         selection_start_line, selection_start_column, selection_end_line, selection_end_column,
         comment, declaration_text, return_type_text, return_type_supplement, throws_text, throws_supplement,
-        return_principal_logical_id, return_principal_requires_unwrap, search_text
+        return_principal_logical_id, return_principal_requires_unwrap, search_text, name_lc, name_comp
       )`,
-      symbols.map((symbol) => [
+      normalized.map(({ symbol, nameLc, nameComp }) => [
         symbol.id,
         symbol.name,
         symbol.kind,
@@ -4252,6 +4291,8 @@ export class SQLiteGraphDatabase {
             ? 1
             : 0,
         expandSymbolName(symbol.name),
+        nameLc,
+        nameComp,
       ]),
       `ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
@@ -4275,7 +4316,20 @@ export class SQLiteGraphDatabase {
         throws_supplement = excluded.throws_supplement,
         return_principal_logical_id = excluded.return_principal_logical_id,
         return_principal_requires_unwrap = excluded.return_principal_requires_unwrap,
-        search_text = excluded.search_text`,
+        search_text = excluded.search_text,
+        name_lc = excluded.name_lc,
+        name_comp = excluded.name_comp`,
+    )
+    const symbolIds = normalized.map(({ symbol }) => symbol.id)
+    for (const chunk of chunksOf(symbolIds, getSqliteInputChunkSize(0))) {
+      db.prepare(
+        `DELETE FROM symbol_name_tri WHERE id IN (${chunk.map(() => '?').join(', ')})`,
+      ).run(...chunk)
+    }
+    executeBatchedInsert(
+      db,
+      'INSERT INTO symbol_name_tri (id, name_lc)',
+      normalized.map(({ symbol, nameLc }) => [symbol.id, nameLc]),
     )
   }
 
@@ -4403,6 +4457,9 @@ export class SQLiteGraphDatabase {
        WHERE source IN (SELECT id FROM symbols WHERE file_path = ?)
           OR target IN (SELECT id FROM symbols WHERE file_path = ?)`,
     ).run(filePath, filePath)
+    db.prepare(
+      'DELETE FROM symbol_name_tri WHERE id IN (SELECT id FROM symbols WHERE file_path = ?)',
+    ).run(filePath)
     db.prepare('DELETE FROM symbols WHERE file_path = ?').run(filePath)
 
     db.prepare('DELETE FROM relations WHERE source = ? OR target = ?').run(filePath, filePath)
@@ -4459,6 +4516,7 @@ export class SQLiteGraphDatabase {
       "DELETE FROM meta WHERE key IN ('lastIndexedAt', 'lastIndexedRef', 'graphFingerprint')",
     ).run()
     db.prepare('DELETE FROM symbol_fts').run()
+    db.prepare('DELETE FROM symbol_name_tri').run()
     db.prepare('DELETE FROM spec_fts').run()
     db.prepare('DELETE FROM document_fts').run()
     db.prepare('DELETE FROM file_content_fts').run()
@@ -4873,6 +4931,7 @@ export class SQLiteGraphDatabase {
    */
   private rebuildFtsIndexesInTransaction(db: SqliteDatabase): void {
     db.prepare('DELETE FROM symbol_fts').run()
+    db.prepare('DELETE FROM symbol_name_tri').run()
     db.prepare('DELETE FROM spec_fts').run()
     db.prepare('DELETE FROM document_fts').run()
     db.prepare('DELETE FROM file_content_fts').run()
@@ -4977,6 +5036,9 @@ export class SQLiteGraphDatabase {
 
       INSERT INTO file_content_fts (path, content)
       SELECT path, content FROM files WHERE content IS NOT NULL;
+
+      INSERT INTO symbol_name_tri (id, name_lc)
+      SELECT id, name_lc FROM symbols;
     `)
   }
 

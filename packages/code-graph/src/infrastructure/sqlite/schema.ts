@@ -1,4 +1,4 @@
-export const SQLITE_SCHEMA_VERSION = 17
+export const SQLITE_SCHEMA_VERSION = 18
 
 export const SQLITE_SCHEMA_DDL = `
 PRAGMA foreign_keys = ON;
@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS symbols (
   return_principal_logical_id TEXT,
   return_principal_requires_unwrap INTEGER,
   search_text TEXT NOT NULL,
+  name_lc TEXT NOT NULL,
+  name_comp TEXT NOT NULL,
   FOREIGN KEY (file_path) REFERENCES files(path) ON DELETE CASCADE
 );
 
@@ -212,6 +214,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS document_fts USING fts5(
 CREATE VIRTUAL TABLE IF NOT EXISTS file_content_fts USING fts5(
   path UNINDEXED,
   content,
+  tokenize = 'trigram'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS symbol_name_tri USING fts5(
+  id UNINDEXED,
+  name_lc,
   tokenize = 'trigram'
 );
 `

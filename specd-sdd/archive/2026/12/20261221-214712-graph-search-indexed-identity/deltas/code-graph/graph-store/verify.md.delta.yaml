@@ -1,0 +1,30 @@
+- op: added
+  description: 'Add verification scenarios for indexed symbol identity search'
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Bounded search result materialisation$'
+  content: |
+    ### Requirement: Indexed symbol identity search
+
+    #### Scenario: Fragment and partial identity queries preserve discovery and ranking without full symbol scan
+
+    - **GIVEN** a store populated with symbols spanning exact, prefix, suffix, component, fragment-only, and comment-only matches
+    - **WHEN** `searchSymbols` executes queries whose expanded tokens are at least three characters long (including fragment-only queries such as `pository` and qualified queries such as `core:change`)
+    - **THEN** candidate discovery uses the substring-capable symbol identity index rather than an unconditional full-corpus symbol scan
+    - **AND** exact, prefix, suffix, structured component, arbitrary substring, and token-coverage ranking order, filter-before-limit behavior, and deterministic tie-breaking remain identical
+
+    #### Scenario: Short-token queries preserve identity discovery through bounded fallback
+
+    - **GIVEN** a store populated with symbols containing one- and two-character names and components
+    - **WHEN** `searchSymbols` executes a query containing expanded tokens shorter than three characters
+    - **THEN** matching symbols are still discovered and ranked according to primary-identity prioritization
+
+    #### Scenario: LF and CRLF indexed sources produce identical symbol identity search results
+
+    - **GIVEN** two stores populated from equivalent source files using LF and CRLF line endings respectively
+    - **WHEN** the same `searchSymbols` queries run against both stores
+    - **THEN** both stores return identical symbol IDs, ranking order, and scores
