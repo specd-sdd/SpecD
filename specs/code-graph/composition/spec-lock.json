@@ -35,7 +35,8 @@
         "CodeGraphProviderImpl",
         "resolveSymbolReferences",
         "getExactPublicBinding",
-        "CodeGraphProviderImpl.search"
+        "CodeGraphProviderImpl.search",
+        "CodeGraphProviderImpl.normalizeResolutionInputs"
       ]
     },
     {

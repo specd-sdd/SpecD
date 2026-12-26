@@ -89,6 +89,15 @@ import {
   type SearchCodeGraphInput,
   type SearchCodeGraphResult,
 } from '../application/use-cases/search-code-graph.js'
+import { mapWithConcurrency } from '../domain/services/map-with-concurrency.js'
+
+/**
+ * Maximum number of unique file selectors normalized concurrently during
+ * symbol-reference batch preparation. Each `resolveFileSelector` call issues at
+ * most 2 parallel store lookups per phase, so 16 caps peak in-flight worker
+ * requests at 32 — well below `SQLiteWorkerClient.maxPendingOperations` (256).
+ */
+const RESOLUTION_NORMALIZATION_CONCURRENCY = 16
 
 /** Complete identity used to retrieve one already-resolved public binding. */
 export interface ExactPublicBindingSelector {
@@ -1123,34 +1132,52 @@ export class CodeGraphProviderImpl implements CodeGraphProvider {
   private async normalizeResolutionInputs(
     inputs: readonly ResolveSymbolReferenceInput[],
   ): Promise<readonly ResolveSymbolReferenceInput[]> {
-    const selectorResults = new Map<string, Promise<ResolvedFileSelector[]>>()
-    return Promise.all(
-      inputs.map(async (input) => {
-        if (input.filePath === undefined) return input
-        let matches = selectorResults.get(input.filePath)
-        if (matches === undefined) {
-          matches = resolveFileSelector(input.filePath, {
-            store: this.store,
-            ...(this.projectRoot !== undefined ? { projectRoot: this.projectRoot } : {}),
-          })
-          selectorResults.set(input.filePath, matches)
-        }
-        const resolved = await matches
-        const workspaceMatch = resolved.filter((entry) => entry.workspace === input.workspace)
-        const selected =
-          workspaceMatch.length === 1
-            ? workspaceMatch[0]
-            : resolved.length === 1
-              ? resolved[0]
-              : undefined
-        if (selected === undefined) return input
-        return {
-          ...input,
-          workspace: selected.workspace,
-          filePath: selected.canonicalPath,
-        }
-      }),
+    const uniqueFilePaths: string[] = []
+    const seen = new Set<string>()
+    for (const input of inputs) {
+      if (input.filePath !== undefined && !seen.has(input.filePath)) {
+        seen.add(input.filePath)
+        uniqueFilePaths.push(input.filePath)
+      }
+    }
+    if (uniqueFilePaths.length === 0) return inputs
+
+    const resolvedLists = await mapWithConcurrency(
+      uniqueFilePaths,
+      RESOLUTION_NORMALIZATION_CONCURRENCY,
+      (filePath) =>
+        resolveFileSelector(filePath, {
+          store: this.store,
+          ...(this.projectRoot !== undefined ? { projectRoot: this.projectRoot } : {}),
+        }),
     )
+
+    const resolvedByPath = new Map<string, ResolvedFileSelector[]>()
+    for (let index = 0; index < uniqueFilePaths.length; index += 1) {
+      const filePath = uniqueFilePaths[index]
+      const resolved = resolvedLists[index]
+      if (filePath !== undefined && resolved !== undefined) {
+        resolvedByPath.set(filePath, resolved)
+      }
+    }
+
+    return inputs.map((input) => {
+      if (input.filePath === undefined) return input
+      const resolved = resolvedByPath.get(input.filePath) ?? []
+      const workspaceMatch = resolved.filter((entry) => entry.workspace === input.workspace)
+      const selected =
+        workspaceMatch.length === 1
+          ? workspaceMatch[0]
+          : resolved.length === 1
+            ? resolved[0]
+            : undefined
+      if (selected === undefined) return input
+      return {
+        ...input,
+        workspace: selected.workspace,
+        filePath: selected.canonicalPath,
+      }
+    })
   }
 }
 

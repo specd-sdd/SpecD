@@ -315,6 +315,15 @@
 - **THEN** exactly one exact batch symbol lookup serves all candidates
 - **AND** candidate order, missing-symbol handling, and deterministic output are preserved
 
+#### Scenario: Batch symbol resolution bounds file-selector normalization concurrency
+
+- **GIVEN** an open `CodeGraphProvider` backed by a store with a bounded pending-operation ceiling (such as the default SQLite worker queue)
+- **AND** a `resolveSymbolReferences` batch containing more than 128 unique project-relative `filePath` values (plus repeated `filePath` values for multiple symbols in the same file)
+- **WHEN** `provider.resolveSymbolReferences(inputs)` executes
+- **THEN** each unique `filePath` is normalized through `resolveFileSelector` at most once
+- **AND** concurrent file-selector store lookups remain bounded well below the worker queue ceiling so the batch completes without throwing `StoreOverloadError`
+- **AND** the returned resolutions preserve the exact order and disambiguation semantics of `inputs`
+
 ### Requirement: Resolution-aware impact provider surface
 
 #### Scenario: Logical resolution reaches traversal intact

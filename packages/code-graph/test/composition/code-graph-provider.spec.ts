@@ -1187,4 +1187,186 @@ describe('CodeGraphProvider', () => {
       await provider.close()
     }
   })
+
+  it('bounds file-selector normalization concurrency and deduplicates paths in resolveSymbolReferences', async () => {
+    // Given an instrumented store that tracks concurrent selector RPCs and per-path lookup counts
+    tempDir = mkdtempSync(join(tmpdir(), 'specd-graph-provider-bounded-norm-'))
+    const baseStore = new InMemoryGraphStore(tempDir)
+    let inFlight = 0
+    let maxInFlight = 0
+    const lookupsByPath = new Map<string, number>()
+
+    const track = async <T>(fn: () => Promise<T>): Promise<T> => {
+      inFlight += 1
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        return await fn()
+      } finally {
+        inFlight -= 1
+      }
+    }
+
+    const origGetFile = baseStore.getFile.bind(baseStore)
+    const origGetDocument = baseStore.getDocument.bind(baseStore)
+    const origFindFilesByRel = baseStore.findFilesByProjectRelativePath.bind(baseStore)
+    const origFindDocsByRel = baseStore.findDocumentsByProjectRelativePath.bind(baseStore)
+
+    baseStore.getFile = (path) => track(() => origGetFile(path))
+    baseStore.getDocument = (path) => track(() => origGetDocument(path))
+    baseStore.findFilesByProjectRelativePath = (relPath) =>
+      track(() => {
+        lookupsByPath.set(relPath, (lookupsByPath.get(relPath) ?? 0) + 1)
+        return origFindFilesByRel(relPath)
+      })
+    baseStore.findDocumentsByProjectRelativePath = (relPath) =>
+      track(() => origFindDocsByRel(relPath))
+
+    const provider = createCodeGraphProvider({
+      storagePath: tempDir,
+      projectRoot: tempDir,
+      graphStoreFactories: { instrumented: { create: () => baseStore } },
+      graphStoreId: 'instrumented',
+    })
+    await provider.open()
+
+    try {
+      const uniqueCount = 150
+      for (let i = 0; i < uniqueCount; i += 1) {
+        const rel = `packages/app/src/mod-${i}.ts`
+        await baseStore.upsertFile(
+          createFileNode({
+            path: `app:src/mod-${i}.ts`,
+            projectRelativePath: rel,
+            language: 'typescript',
+            contentHash: `h-${i}`,
+            workspace: 'app',
+          }),
+          [],
+          [],
+        )
+      }
+      // Add a second workspace owning the same projectRelativePath to verify disambiguation
+      await baseStore.upsertFile(
+        createFileNode({
+          path: 'other:src/mod-0.ts',
+          projectRelativePath: 'packages/app/src/mod-0.ts',
+          language: 'typescript',
+          contentHash: 'h-other',
+          workspace: 'other',
+        }),
+        [],
+        [],
+      )
+
+      const inputs = [
+        // 150 unique mapped paths
+        ...Array.from({ length: uniqueCount }, (_, i) => ({
+          workspace: 'app',
+          requested: `fn${i}`,
+          filePath: `packages/app/src/mod-${i}.ts`,
+        })),
+        // 59 duplicate paths + 1 unmapped path = 210 total inputs
+        ...Array.from({ length: 59 }, (_, i) => ({
+          workspace: 'app',
+          requested: `fnDup${i}`,
+          filePath: `packages/app/src/mod-${i}.ts`,
+        })),
+        {
+          workspace: 'app',
+          requested: 'unmappedFn',
+          filePath: 'packages/app/src/does-not-exist.ts',
+        },
+      ]
+
+      // When resolving the full batch through the provider
+      const results = await provider.resolveSymbolReferences(inputs)
+
+      // Then concurrency stays bounded well below the 256 worker queue ceiling,
+      // each unique path is normalized once, and input order/disambiguation is preserved
+      expect(maxInFlight).toBeLessThanOrEqual(32)
+      expect(results).toHaveLength(210)
+      for (let i = 0; i < uniqueCount; i += 1) {
+        expect(lookupsByPath.get(`packages/app/src/mod-${i}.ts`)).toBe(1)
+        expect(results[i]?.request.workspace).toBe('app')
+        expect(results[i]?.request.filePath).toBe(`app:src/mod-${i}.ts`)
+        expect(results[i]?.request.requested).toBe(`fn${i}`)
+      }
+      for (let i = 0; i < 59; i += 1) {
+        expect(results[uniqueCount + i]?.request.filePath).toBe(`app:src/mod-${i}.ts`)
+        expect(results[uniqueCount + i]?.request.requested).toBe(`fnDup${i}`)
+      }
+      expect(results[209]?.request.filePath).toBe('packages/app/src/does-not-exist.ts')
+    } finally {
+      await provider.close()
+    }
+  })
+
+  it('resolves large symbol batches (>128 unique files) on default SQLite store without StoreOverloadError', async () => {
+    // Given a default SQLite-backed provider (maxPendingOperations = 256) with 140 indexed files
+    tempDir = mkdtempSync(join(tmpdir(), 'specd-graph-provider-sqlite-large-batch-'))
+    const codeRoot = join(tempDir, 'packages', 'app')
+    const srcDir = join(codeRoot, 'src')
+    mkdirSync(srcDir, { recursive: true })
+
+    const fileCount = 140
+    for (let i = 0; i < fileCount; i += 1) {
+      writeFileSync(
+        join(srcDir, `f${i}.ts`),
+        `export function fn${i}(): number { return ${i} }\nexport const val${i} = ${i}\n`,
+      )
+    }
+
+    const provider = createCodeGraphProvider({
+      storagePath: tempDir,
+      projectRoot: tempDir,
+    })
+    await provider.open()
+
+    try {
+      await provider.index({
+        projectRoot: tempDir,
+        vcsRoot: null,
+        workspaces: [
+          {
+            name: 'app',
+            prefix: null,
+            codeRoot,
+            specRepo: makeMockRepo(),
+            ownership: 'owned',
+            isExternal: false,
+          },
+        ],
+        graphConfig: { includePaths: [], excludePaths: [], workspaces: new Map() },
+        codeGraphVersion: readInstalledCodeGraphVersion(),
+      })
+
+      const inputs = [
+        ...Array.from({ length: fileCount }, (_, i) => ({
+          workspace: 'app',
+          requested: `fn${i}`,
+          filePath: `packages/app/src/f${i}.ts`,
+        })),
+        ...Array.from({ length: 70 }, (_, i) => ({
+          workspace: 'app',
+          requested: `val${i}`,
+          filePath: `packages/app/src/f${i}.ts`,
+        })),
+      ]
+
+      // When resolving 210 symbols spanning 140 unique project-relative file paths
+      const results = await provider.resolveSymbolReferences(inputs)
+
+      // Then the batch succeeds without StoreOverloadError and preserves exact order
+      expect(results).toHaveLength(210)
+      expect(results[0]?.status).toBe('resolved')
+      expect(results[0]?.request.requested).toBe('fn0')
+      expect(results[139]?.status).toBe('resolved')
+      expect(results[139]?.request.requested).toBe('fn139')
+      expect(results[209]?.status).toBe('resolved')
+      expect(results[209]?.request.requested).toBe('val69')
+    } finally {
+      await provider.close()
+    }
+  })
 })

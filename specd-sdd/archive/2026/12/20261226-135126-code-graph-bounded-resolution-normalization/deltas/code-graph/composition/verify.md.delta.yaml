@@ -1,0 +1,18 @@
+- op: added
+  description: 'Verify bounded file-selector normalization concurrency during large resolveSymbolReferences batches'
+  position:
+    parent:
+      type: section
+      matches: 'Requirement: Symbol-reference provider surface'
+    after:
+      type: section
+      matches: 'Scenario: Ambiguity presentation enriches candidates through one batch lookup'
+  content: |
+    #### Scenario: Batch symbol resolution bounds file-selector normalization concurrency
+
+    - **GIVEN** an open `CodeGraphProvider` backed by a store with a bounded pending-operation ceiling (such as the default SQLite worker queue)
+    - **AND** a `resolveSymbolReferences` batch containing more than 128 unique project-relative `filePath` values (plus repeated `filePath` values for multiple symbols in the same file)
+    - **WHEN** `provider.resolveSymbolReferences(inputs)` executes
+    - **THEN** each unique `filePath` is normalized through `resolveFileSelector` at most once
+    - **AND** concurrent file-selector store lookups remain bounded well below the worker queue ceiling so the batch completes without throwing `StoreOverloadError`
+    - **AND** the returned resolutions preserve the exact order and disambiguation semantics of `inputs`

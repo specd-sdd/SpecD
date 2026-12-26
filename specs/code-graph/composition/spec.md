@@ -241,6 +241,8 @@ Host use cases receive an already-open `CodeGraphProvider`. They MUST NOT replac
 
 `CodeGraphProvider` SHALL expose single and batch symbol-reference resolution plus canonical-symbol and public-binding impact operations. These operations SHALL delegate to the shared resolver/traversal services under the provider's existing lifecycle and availability checks.
 
+When normalizing raw `filePath` selectors for batch symbol-reference resolution (`resolveSymbolReferences`), the provider SHALL deduplicate unique file selectors and bound concurrent file-selector store lookups so that large batches (including batches spanning more unique files than the store worker's pending-operation ceiling) MUST NOT exhaust the store operation queue or fail with `StoreOverloadError`, while preserving input ordering and selector disambiguation semantics.
+
 The provider SHALL expose an exact public-binding lookup keyed by public surface, exported name, symbol space, and canonical target identity. The lookup SHALL return the selected binding and its declarations without passing through ranked or paginated search, so common export names cannot hide an already-resolved binding behind a result limit.
 
 Selector resolution SHALL distinguish unique, ambiguous, and missing outcomes. Unqualified impact selectors SHALL use case-exact names first, fall back only to case-insensitive exact names, never widen to prefixes/text, and bound ambiguity candidates before returning them to a host.
