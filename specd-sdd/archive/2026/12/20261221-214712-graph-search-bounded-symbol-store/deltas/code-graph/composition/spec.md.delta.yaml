@@ -1,0 +1,116 @@
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Code Graph-orchestrated search surface$'
+  content: |
+    `CodeGraphProvider` SHALL expose one multi-category search operation accepting the query, requested `symbols | files | specs | documents` categories, shared filters, per-category limit, snippet preference, and symbol preview range preference. Shared filters SHALL include `filePattern` for symbols, source files, and documents. It SHALL normalize an exact file filter from canonical workspace-relative, config/project-relative, or absolute form to one graph file or one document when that selector uniquely identifies the resource; wildcard filters SHALL remain patterns. A wildcard `filePattern` SHALL match a symbol, source file, or document when the pattern matches that resource canonical graph path or `projectRelativePath`. `*` is the only wildcard; every other character in a `filePattern` SHALL match literally. The curated package surface SHALL export this path-matching rule as `matchesFilePattern` so that hosts apply the same semantics.
+
+    The snippet preference and the preview range preference SHALL be independent; the preview range preference defaults to `false`. The unified operation SHALL forward both to symbol search, so a symbol hit carries `snippet` only when a snippet was requested and `startLine`/`endLine` only when a preview range was requested. These preferences MUST NOT remove the match ranges of source-file, spec, or document results, or symbol declaration and selection ranges.
+
+    To classify symbol results by file category and to match logical-target surfaces against `filePattern`, the unified search SHALL read content-free summaries of only the files involved. It MUST NOT load file content, or every file summary, for those two purposes.
+
+    Source-content matching SHALL be case-insensitive, and every returned range and matched text SHALL address the original persisted content, including content with characters whose lowercase form has a different UTF-16 length (for example `İ`).
+
+    A Code Graph application use case SHALL build the shared query plan, execute semantic-symbol and backend content lanes, locate precise file occurrences, suppress only occurrences represented by returned symbol selection ranges, group and rank results, cap general/wildcard occurrences per file, and apply category limits after logical grouping and suppression. Exact single-file searches SHALL return every retained occurrence. The provider SHALL return the unified deterministic projection under its existing lifecycle and availability checks.
+
+    Delivery adapters MUST NOT reproduce query expansion, invoke category searches independently to merge them, deduplicate symbol/file matches, or apply final limits. Existing lower-level provider search methods MAY remain for compatibility, but the unified operation is authoritative for cross-category behavior.
+
+    The curated package surface SHALL export the unified search input/result and source-match value objects needed by hosts. It SHALL also export the `SymbolSearchHit` type, the result of the provider symbol search. Apart from `matchesFilePattern` and `SymbolSearchHit`, backend candidate types and implementation helpers SHALL remain internal.
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Package exports$'
+  content: |
+    The `@specd/code-graph` `"."` public barrel SHALL export only the runtime values
+    below plus the type-only contracts of the same areas:
+
+    - composition and wiring: `createCodeGraphProvider`,
+      `createSqliteGraphStoreFactory`, and type-only `CodeGraphProvider`,
+      `CodeGraphCompositionOptions` (including the optional `onWarning` receiver),
+      `CodeGraphOptions`, `GraphStoreFactory`, `GraphStoreFactoryOptions`,
+      `SqliteGraphStoreFactoryOptions`, `SqliteRuntimeDescriptor`, and
+      `SQLiteGraphStoreOptions`;
+    - isolated graph indexing: `runIsolatedGraphIndex` plus its host-facing input,
+      progress, result, and typed worker failure contracts;
+    - host use cases: `GetGraphHealth`, `createGetGraphHealth`,
+      `IndexProjectGraph`, `createIndexProjectGraph`, `GetSpecCoverage`,
+      `createGetSpecCoverage`, `GetChangeSpecCoverage`,
+      `createGetChangeSpecCoverage`, and their input and result types;
+    - VCS and config: `buildProjectGraphConfig`, `createBootstrapGraphConfig`, and
+      `GraphConfigOverrides`;
+    - public indexer and discovery: `DEFAULT_EXCLUDE_PATHS`, `FILE_CATEGORIES`,
+      `classifyFileCategory`, and the types `IndexOptions`,
+      `IndexProgressCallback`, `ProjectGraphConfig`, `WorkspaceIndexTarget`,
+      `DiscoveredSpec`, `IndexResult` (including `logicalDiagnostics`),
+      `IndexError`, `WorkspaceIndexBreakdown`, `DiscoverFilesOptions`,
+      `FileCategory`, and the index phase, coverage, and diagnostic summaries;
+    - traversal and impact: `analyzeFilesImpact`, `analyzeImpact`,
+      `analyzeResolvedSymbolImpact`, `analyzePublicBindingImpact`,
+      `collectImpactSpecIds`, `collectLogicalCoveringSpecs`,
+      `IMPACT_RESULT_TYPES`, and the types `TraversalOptions`, `TraversalResult`,
+      `ImpactResult`, `FileImpactResult`, `ChangeDetectionResult`, `RiskLevel`,
+      `ImpactResultFilter`, `ImpactResultType`, `CoveringSpecImpact`,
+      `CoveringSpecEvidence`, `PhysicalDependencyEvidence`,
+      `LogicalAffectedTarget`, `PhysicalOnlyAffectedTarget`,
+      `SemanticAffectedTarget`, `SemanticImpactCounts`,
+      `ResolvedSymbolImpactResult`, `ResolvedPublicBindingImpactInput`, and
+      `PublicBindingImpactResult`;
+    - semantic identity and reference facts: `createLogicalSymbol`,
+      `createPublicBinding`, `createLocalBinding`, `parseLogicalSymbol`,
+      `SymbolSpace`, `MemberKind`, `MemberDispatch`, `MemberAccessor`,
+      `DeclarationOccurrenceForm`, and the types `LogicalSymbol`,
+      `MemberSemantics`, `DeclarationOccurrence`, `PublicBinding`,
+      `LocalBinding`, `HierarchyFact`, `ResolutionStep`, `ReferenceFacts`,
+      `AdapterCapabilities`, and `AdapterDeclarationPolicy`;
+    - symbol resolution and selectors: `normalizeFileSelectorPath` and the types
+      `ResolveSymbolReferenceInput`, `SourcePosition`, `SymbolResolutionResult`,
+      `ResolutionStatus`, `ResolutionHealth`, `ResolutionCandidate`,
+      `ResolvedSymbolTarget`, `LogicalResolutionTarget`,
+      `DeclarationResolutionTarget`, `PublicBindingResolutionTarget`,
+      `ExactPublicBindingSelector`, `ExactPublicBindingResult`,
+      `ResolvedFileSelector`, `ResolvedSymbolSelector`, and
+      `ResolvedSymbolSelectorResult`;
+    - freshness and coverage: `FreshnessMode`, `FreshnessState`,
+      `IndexCoverageStatus`, `IndexedInputKind`, `IndexedResourceKind`, and the
+      types for indexed input observations, resource keys, freshness results,
+      freshness latches, and coverage health summaries;
+    - hotspots: `DEFAULT_HOTSPOT_KINDS`, `HotspotEntry`, `HotspotOptions`, and
+      `HotspotResult`;
+    - search: `expandSymbolName`, `expandSearchQuery`, `expandSearchToken`,
+      `matchesFilePattern` (the shared `filePattern` path-matching rule), and the
+      types `SearchOptions`, `SearchCategory`, `SearchCodeGraphInput`,
+      `SearchCodeGraphResult`, `SymbolSearchHit`, the reference-aware symbol results, and the
+      source-content, spec, and document search results;
+    - staleness and fingerprint: `isGraphStale`, `computeGraphFingerprint`,
+      `computeRootFingerprint`, `computeWorkspaceFingerprint`,
+      `parseFingerprintMap`, `serializeFingerprintMap`,
+      `detectFingerprintMismatch`, and `GraphFingerprintInput`;
+    - language adapter: `LanguageAdapter`;
+    - model vocabulary: `SymbolKind`, `RelationType`, `ImportDeclarationKind`,
+      `BindingScopeKind`, `BindingSourceKind`, `CallForm`, and the types
+      `FileNode`, `DocumentNode`, `SymbolNode`, `SpecNode`, `Relation`,
+      `SymbolQuery`, `GraphStatistics`, `ImportDeclaration`, `SourceLocation`,
+      `BindingScope`, `BindingFact`, `CallFact`, and `ResolvedDependency`;
+    - `SpecdCodeGraphError` and public subclasses including `StoreNotOpenError`,
+      `InvalidSymbolKindError`, `InvalidRelationTypeError`,
+      `DuplicateSymbolIdError`, `SpecNotFoundError`, `GraphProviderStaleError`,
+      `StoreOverloadError`, `StoreWorkerError`, `BulkSessionStateError`,
+      `InvalidGraphStoreConfigurationError`, `InvalidGraphSelectorError`,
+      `GraphSchemaIncompatibleError`, `GraphStorageRecoveryRequiredError`,
+      `GraphStoreRecreateRequiresClosedError`, `GraphDerivationMismatchError`,
+      `GraphBusyError`, and the isolated-worker failure subclasses;
+    - `CODE_GRAPH_VERSION`.
+
+    The runtime value list above is exact: the barrel test compares the barrel's
+    runtime exports with it. Type-only contracts are limited to the areas listed.
+
+    Raw index-lock acquisition, release, path, and unlocked-assertion helpers MUST
+    NOT be available from `"."`. Raw IPC envelopes, child bootstrap commands,
+    process-launcher adapters, the executable child implementation, concrete store
+    classes, and test-only worker protocol helpers MUST also remain internal.
+    Host-facing isolated-worker input/progress/result/error contracts are not raw IPC
+    DTOs and SHALL remain public.
+
+    `InMemoryIndexSession`, the concrete SQLite adapter, and other composition
+    internals SHALL remain available only from `"./internal"` where currently
+    supported. Removed Ladybug symbols MUST NOT be reintroduced.

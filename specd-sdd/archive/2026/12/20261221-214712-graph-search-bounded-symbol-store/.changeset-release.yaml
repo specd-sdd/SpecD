@@ -1,0 +1,6 @@
+releases:
+  code-graph:graph-store: minor
+  code-graph:sqlite-graph-store: minor
+  code-graph:composition: minor
+  cli:graph-search: minor
+  sdk:run-graph-search: minor

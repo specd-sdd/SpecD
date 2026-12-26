@@ -1,0 +1,17 @@
+- op: added
+  position:
+    parent:
+      type: section
+      matches: '^Requirement: runGraphSearch orchestration$'
+  content: |
+    #### Scenario: Preview range is independent from snippet
+
+    - **WHEN** `runGraphSearch` runs with `includePreviewRange: true` and no snippet option
+    - **THEN** symbol hits carry `startLine` and `endLine` but no `snippet`
+
+    #### Scenario: Unrequested preview fields are absent
+
+    - **WHEN** `runGraphSearch` runs without snippet or preview range options
+    - **THEN** symbol hits have no `snippet`, `startLine`, or `endLine` keys
+    - **AND** declaration locations and selection ranges are present
+    - **AND** spec and document entries keep `startLine` and `endLine`

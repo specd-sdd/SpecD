@@ -1,0 +1,39 @@
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Source line endings$'
+  content: |
+    Source-file match ranges and snippet previews SHALL treat LF (`\n`) and CRLF (`\r\n`) as equivalent line breaks. Indexed source content that differs only in those line endings SHALL produce identical 1-based `startLine`/`endLine` and identical `startColumn`/`endColumn` for corresponding occurrences. A `\r` that belongs to a CRLF pair MUST NOT increment the column. Offsets and columns SHALL remain UTF-16 code units.
+
+    A lone CR (`\r`) that is not part of a CRLF pair MUST NOT start a new line. It SHALL remain inside the current line for both match ranges and snippet splitting. This file-search line model is the scoped rule for source-content locations in this command. Hash and marker normalization remain owned by `default:_global/cross-platform`.
+
+    Symbol preview ranges and snippets SHALL follow the same line-break rule.
+
+    Snippet previews SHALL split persisted source lines with the same line-break rule and SHALL join preview lines with `\n`. Without `--snippet`, structured output SHALL still expose precise match ranges computed with this line-ending rule.
+
+    LF and CRLF versions of the same source SHALL keep identical file ranking, occurrence suppression, `totalMatches`, retained matches, and `omittedMatches`. Search MUST continue to derive these locations from persisted indexed content and MUST NOT read live source files.
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Output format$'
+  content: |
+    The command SHALL delegate graph querying and path projection to `sdk:run-graph-search`.
+
+    Default output, when `--detailed` is not passed, SHALL follow `Requirement: Compact default output and --detailed flag`. Compact JSON and TOON SHALL use `omitted` and SHALL omit zero-valued counts. When every omitted count is zero and there is no `expandCommand`, compact JSON and TOON MAY omit the `omitted` key. Compact text SHALL display `ℹ Excluded: <count> test files` and/or `<count> ignored files` with the `--include-tests / --include-ignored / --all` hint when those counts are greater than zero. Compact file matches SHALL expose `line`, `col`, and `text`, plus `snippet` only when `--snippet` is passed. Compact symbol rows SHALL expose `workspace`, `selector`, and `line`. When every selected category is empty, compact text output SHALL be `No results found for "<query>".`
+
+    When `--detailed` is passed, text, JSON, and TOON SHALL remain category-grouped in deterministic `symbols`, `files`, `specs`, and `documents` order. Detailed text category headers SHALL show the number returned and active per-category limit.
+
+    Detailed structured symbol entries SHALL expose logical identity, declarations, bindings, directly matched bindings, match tier/reasons, the symbol's complete construct plus declared-name selection ranges, and `projectRelativePath` on every declaration location (`location.projectRelativePath`), symbol hit (`symbol.projectRelativePath`), and logical target / public binding surface (`projectRelativePath`). Detailed text symbol entries SHALL show real declaration locations and SHALL NOT print serialized canonical identifiers by default. When a public export or barrel alias caused the match, detailed text SHALL show `matched export: <project-relative-path>::<exported-name>` followed by the underlying declaration location; other bindings MAY be summarized by count rather than enumerated.
+
+    Detailed source-file entries SHALL expose file identity (`workspace` and canonical `path`), `projectRelativePath`, retained precise matches, `totalMatches`, and `omittedMatches`; each match identifies whether it came from the complete query, a raw term, or an expanded term. Source-file entries in structured output SHALL NOT expose `configRelativePath`. General and wildcard-path output SHALL preserve the relevance-tier ordering of retained occurrences, while exact single-file output SHALL preserve source order. Detailed text SHALL render `N more matches in this file` when matches were omitted. Spec and document entries retain their existing identities and match locations; document entries in structured output SHALL expose `projectRelativePath` and SHALL NOT expose `configRelativePath`.
+
+    Without `--snippet`, structured output omits snippet content but retains precise match ranges, declaration locations, and selection ranges, and text renders compact locations. Detailed symbol hits SHALL NOT carry the preview range fields `startLine` and `endLine` without `--snippet`. With `--snippet`, every category MAY include sanitized match-centered preview blocks with a snippet range distinct from the underlying match or symbol range, and the command SHALL request both the snippet and the preview range for symbol hits. No separate flag controls the preview range.
+
+    A file containing several occurrences SHALL be rendered once with its ordered matches. A file whose declaration occurrence duplicates a symbol result but also contains a call, string, comment, or other non-symbol occurrence SHALL render only the remaining occurrences.
+
+    `--spec-content` continues to include full spec content only in JSON/TOON. When every selected category is empty, detailed text output SHALL be `No results found.`
+
+    When detailed `omittedCounts` indicates that results were filtered out (`tests > 0` or `ignored > 0`), detailed text mode output SHALL display an omission notice:
+    `ℹ Excluded from results: <count> test files, <count> ignored files. Use --include-tests, --include-ignored, or --all to view them.`
+
+    In detailed `json` or `toon` mode, the output object SHALL include `omittedCounts: { tests: number, ignored: number }`.

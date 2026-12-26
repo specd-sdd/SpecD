@@ -1,0 +1,140 @@
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Search with primary-identity prioritization$'
+  content: |
+    `GraphStore` SHALL provide:
+
+    - **`searchSymbols(options: SearchOptions)`** — search symbols using normalized search text and symbol comments, returning results ranked by relevance in descending order
+    - **`searchSpecs(options: SearchOptions)`** — search spec title, description, and content, returning results ranked by relevance in descending order
+    - **`searchDocuments(options: SearchOptions)`** — search document paths and textual content, returning results ranked by relevance in descending order
+    - **`rebuildFtsIndexes(): Promise<void>`** — a store-maintenance hook used by implementations whose search indexes require explicit rebuilding after bulk data changes
+
+    `searchSpecs` and `searchDocuments` results MUST return match-aware **snippets** and the corresponding 1-based **line range** (`startLine` to `endLine`) from the source content. `searchSymbols` results carry a preview snippet and a preview line range only when requested, as defined in `Requirement: Optional symbol search previews`.
+
+    Primary identity fields are:
+
+    - **specs** — canonical `specId`
+    - **symbols** — declared symbol `name` and canonical symbol `id`
+    - **documents** — canonical `path`, and any persisted alternate path identity such as `projectRelativePath` when the backend exposes it to search
+
+    Search ranking MUST prioritize primary-identity matches ahead of generic content-only matches, but MUST NOT narrow candidate retrieval to identity fields only. Generic text matching across the backend's searchable fields remains part of discovery.
+
+    Implementations MAY supplement their backend-native full-text candidate set with additional identity-derived candidates when the backend tokenizer would otherwise miss a strong identity hit required by this contract. Identity-aware logic may therefore affect both candidate coverage and final ordering, as long as generic text retrieval remains available.
+
+    Implementations MUST expand query tokens with a shared specd/code-aware lexical policy before applying identity-aware ranking. That expansion is lexical only — it does not classify user intent as “symbol”, “spec”, or “document”.
+
+    Required expansion behavior:
+
+    - preserve each normalized original token
+    - split on whitespace
+    - split useful specd/code separators such as `:`, `/`, `_`, `.`, and `-`
+    - split CamelCase and PascalCase boundaries
+
+    Examples:
+
+    - `core:change` expands to tokens including `core:change`, `core`, and `change`
+    - `ArchiveChange` expands to tokens including `archivechange`, `archive`, and `change`
+
+    Required observable ordering:
+
+    - **Exact canonical identity match** — prioritized first in its category.
+    - **Exact primary-name or alternate identity match** — prioritized ahead of body-only/comment-only/content-only matches.
+    - **Primary-identity prefix, suffix, or substring token match** — prioritized ahead of results whose relevance comes only from generic description, comment, or body-content frequency.
+    - **Structured identity component or path-component match** — prioritized ahead of arbitrary substring-only matches on the same identity field.
+
+    When a backend compares expanded query tokens against selected identity fields, token-strength MUST follow this order:
+
+    1. exact token match: `x`
+    2. prefix token match: `x%`
+    3. suffix token match: `%x`
+    4. substring token match: `%x%`
+
+    For structured identities such as spec ids and paths, a real component match (for example `core` in `core:change`) MUST rank above an arbitrary substring match (for example `core` in `score`).
+
+    When multiple expanded query tokens match the same candidate's selected identity fields, that higher token coverage MUST improve ranking ahead of candidates matching fewer identity tokens.
+
+    This means, for example:
+
+    - a spec whose `specId` contains the queried capability path MUST outrank unrelated specs that match only because the same word appears many times in their content
+    - a symbol whose declared name matches the query intent MUST outrank symbols that match only through attached comments
+    - a document whose path identity matches the query intent MUST outrank documents that match only through body text
+
+    `SearchOptions` is a value object with:
+
+    - **`query`** — the search query string (required)
+    - **`limit`** — maximum results to return (default `20`)
+    - **`kinds`** — filter symbols by one or more `SymbolKind` values (symbols only)
+    - **`filePattern`** — filter symbols and documents by file path glob (supports `*` wildcards, case-insensitive)
+    - **`workspace`** — filter results to a single workspace
+    - **`excludePaths`** — array of glob patterns to exclude by file path (supports `*` wildcards, case-insensitive)
+    - **`excludeWorkspaces`** — array of workspace names to exclude
+    - **`includeSnippet`** — request a preview snippet on symbol hits (default `false`; `searchSymbols` only)
+    - **`includePreviewRange`** — request the preview line range on symbol hits (default `false`; `searchSymbols` only)
+
+    All filters (kinds, filePattern, workspace, excludePaths, excludeWorkspaces) are applied before the result limit. `searchSymbols` and `searchDocuments` SHALL honour `filePattern` against the canonical path and `projectRelativePath`. In `filePattern`, `*` is the only wildcard and every other character matches literally. Score calculation and index-maintenance strategy are implementation concerns.
+
+    Generic text matching (BM25 or equivalent) SHALL still participate in retrieval and SHALL rank the remaining hits after primary-identity preference is applied.
+- op: added
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: Search with primary-identity prioritization$'
+  content: |
+    ### Requirement: Bounded search result materialisation
+
+    `searchSymbols`, `searchSpecs`, and `searchDocuments` SHALL apply every requested filter before the result limit inside the backend. A row that does not pass the filters MUST NOT consume a result slot, and a lower-ranked row that passes MUST be returned when higher-ranked rows are filtered out.
+
+    The number of result rows the backend hands to the application for one search call MUST NOT exceed `limit`. The backend MUST NOT materialise the full candidate set in order to filter or slice it. It MUST NOT read persisted content into a result, or build a snippet, for a candidate outside the retained rows; full-text matching and scoring against the search index are not restricted by this rule. Deferring content and snippets MUST NOT change which rows are returned, their order, their scores, their snippets, or their line ranges. A `limit` of zero or less SHALL return no results.
+
+    Results with equal ranking SHALL be ordered deterministically, so that repeating a search over unchanged data returns the same rows in the same order. The final tie-break SHALL be unique per row: symbol id for symbols, `specId` for specs, and canonical path for documents.
+
+    ### Requirement: Optional symbol search previews
+
+    `includeSnippet` and `includePreviewRange` SHALL be independent options of `searchSymbols`:
+
+    - when `includeSnippet` is true, each hit SHALL carry `snippet`
+    - when `includePreviewRange` is true, each hit SHALL carry the 1-based inclusive `startLine` and `endLine` of the preview window
+    - a field that was not requested MUST be omitted; it MUST NOT be replaced by an empty string or a placeholder line number
+    - when neither is requested, the search MUST NOT read any file content
+
+    The preview window SHALL contain the symbol declaration line with up to two non-blank lines above and below it, without leading or trailing blank lines. The snippet and the range SHALL describe the same window, whether one or both are requested. Preview content SHALL be read only for the rows retained after the limit. When no content is persisted for the file of a hit, both preview fields SHALL be omitted for that hit.
+
+    LF and CRLF versions of the same content SHALL produce identical preview ranges and snippets. Snippet lines SHALL be joined with `\n` and MUST NOT contain the `\r` of a CRLF pair. A lone `\r` MUST NOT start a new line.
+
+    These options MUST NOT change which symbols are returned, their order, their score, or their declaration and selection ranges.
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Exact batch node retrieval$'
+  content: |
+    `GraphStore` SHALL expose storage-neutral exact batch node lookups that mirror the
+    `getSymbolsByIds` contract for the other primary node families:
+
+    - `getFilesByPaths(paths: readonly string[]): Promise<FileNode[]>`
+      retrieves every existing requested file.
+    - `getFileSummariesByPaths(paths: readonly string[]): Promise<FileSummary[]>`
+      retrieves the lightweight summary of every existing requested file, with the
+      fields of `getAllFileSummaries()` and without `content` or `description`.
+    - `getDocumentsByPaths(paths: readonly string[]): Promise<DocumentNode[]>`
+      retrieves every existing requested document.
+    - `getSpecsByIds(specIds: readonly string[]): Promise<SpecNode[]>`
+      retrieves every existing requested spec.
+
+    Every exact batch node operation MUST:
+
+    - accept arbitrary input ordering;
+    - deduplicate repeated requested identities so each identity is returned once;
+    - preserve first-requested identity order in the result;
+    - omit identities that do not exist;
+    - return an empty array for empty input without backend work;
+    - execute each logical batch without one storage call per identity.
+
+    These operations complement the existing single-item APIs (`getFile`,
+    `getDocument`, `getSymbol`, `getSpec`) and complete-collection APIs
+    (`getAllFiles`, `getAllDocuments`, `getAllSpecs`), all of which remain available.
+    Exact batch retrieval MUST NOT be used to re-implement display-path derivation;
+    display paths are derivable from project/workspace configuration alone.

@@ -1,0 +1,94 @@
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: SQLite full-text search$'
+  content: |
+    `SQLiteGraphStore` SHALL implement symbol, spec, and document search using SQLite full-text search (FTS5).
+
+    The adapter MUST:
+
+    - provide full-text search over `Document` content and paths
+    - keep SQLite FTS candidate generation in place for `searchSymbols()`, `searchSpecs()`, and `searchDocuments()` using the existing `MATCH` query path
+    - sanitize and join multi-token queries using `OR` logic for broad discovery
+    - expand raw query tokens with the shared specd/code-aware lexical policy before applying identity-aware ranking
+    - supplement the FTS candidate set with identity-derived candidates when FTS tokenization alone would miss a strong identity hit required by the abstract contract
+    - compute identity-aware ranking in SQL with explicit ordering columns rather than relying on BM25 weights alone
+    - prioritize **exact canonical identity matches** (Spec ID, Symbol Name/ID, Document Path) by boosting results where the query matches the primary identity column exactly
+    - prioritize **strong non-exact identity matches** ahead of generic content-only matches, including:
+      - symbol declared-name equality when comment/body-only hits would otherwise rank higher
+      - spec-id prefix, suffix, substring, and real component matches
+      - document canonical-path or project-relative-path prefix, suffix, substring, and real component matches
+    - count how many expanded query tokens match the selected identity fields and use that token coverage to rank candidates that satisfy more of the query intent above candidates satisfying fewer identity tokens
+    - use kind-tiered ranking as a deterministic tie-breaker when symbol identity and relevance scores are equal:
+      - Tier 4: `class` and `interface`
+      - Tier 3: `function` and `method`
+      - Tier 2: `type` and `enum`
+      - Tier 1: `variable` and `property`
+        This prevents high-volume fine-grained property and variable symbols from displacing foundational types and callable routines in broad keyword queries.
+    - use BM25 ranking for remaining textual matches across searchable columns after identity preference is applied
+    - derive spec and document match-aware snippets and the corresponding 1-based line range from persisted content and FTS matches
+    - derive requested symbol previews from persisted file source content
+
+    Observable SQLite ordering semantics MUST hold:
+
+    - exact canonical identity matches rank first
+    - identity-oriented non-exact hits rank ahead of body-only/comment-only/content-only hits
+    - exact token identity matches outrank prefix token matches
+    - prefix token matches outrank suffix token matches
+    - suffix token matches outrank arbitrary substring token matches
+    - real identity-component matches outrank arbitrary substring-only hits on the same identity field
+    - candidates matching more expanded identity tokens outrank candidates matching fewer expanded identity tokens when generic text relevance is otherwise competing
+    - higher kind tiers outrank lower kind tiers as a tie-breaker when identity and relevance matches are equal
+    - generic term frequency in spec/document body content MUST NOT outrank a stronger spec-id, symbol-name, or document-path match for the same query intent
+
+    The SQLite FTS schema MUST include:
+
+    - **`symbol_fts`** virtual table covering `Symbol.name` and `Symbol.comment`
+    - **`spec_fts`** virtual table covering `Spec.title`, `Spec.description`, and `Spec.content`
+    - **`document_fts`** virtual table covering `Document.path` and `Document.content`
+
+    The implementation MAY use stemming, weighted BM25, identity boost unions, or other SQLite-supported ranking/indexing options, provided the abstract graph-store contract remains satisfied.
+
+    SQLite identity-aware ranking MUST be expressed through explicit SQL ordering logic over the discovered candidate set, such as computed rank columns or `CASE`-based ordering. Candidate discovery MAY combine FTS `MATCH` results with identity-derived candidates, but it MUST NOT replace FTS retrieval with plain whole-query `LIKE` filtering only.
+
+    Persisted `File` content used for snippet extraction SHALL NOT, by itself, become a separate full-text searchable file category in this change.
+- op: added
+  position:
+    parent:
+      type: section
+      matches: '^Requirements$'
+    after:
+      type: section
+      matches: '^Requirement: SQLite full-text search$'
+  content: |
+    ### Requirement: SQLite filtered and limited search statements
+
+    `searchSymbols`, `searchSpecs`, and `searchDocuments` SHALL apply kind, path-pattern, workspace, excluded-path, and excluded-workspace filters inside the SQL statement, before `ORDER BY` and a bound `LIMIT`. They MUST NOT filter or slice an unlimited row set in JavaScript.
+
+    SQL filtering SHALL give the same accept or reject decision as the shared domain path rules for `filePattern` and exclusions, including literal treatment of every character other than `*`. The adapter MAY register scalar SQL functions on its connection to reuse those rules. It MUST NOT approximate them with `GLOB` or `LIKE` translations that differ for any path.
+
+    The symbol candidate statement MUST NOT select `files.content`. When a symbol preview is requested, content SHALL be read after the limit, at most once per distinct file among the retained rows. When no preview is requested, symbol search MUST NOT select file content at all.
+
+    The statement that ranks and limits spec or document candidates MUST NOT select `content` and MUST NOT call `snippet()`. After the limit, content and FTS snippets SHALL be read only for the retained identifiers, using the same `MATCH` expression, in bounded parameter chunks. A retained row that the `MATCH` expression does not select carries an empty snippet. When no row is retained, the follow-up read MUST NOT run.
+
+    `LIMIT` MUST receive a non-negative integer; a negative value, which SQLite treats as unlimited, MUST NOT be bound.
+
+    These statements MUST NOT require a schema version change.
+- op: modified
+  selector:
+    type: section
+    matches: '^Requirement: Worker-backed exact batch node lookups$'
+  content: |
+    SQLite SHALL implement the exact batch node lookups defined by `GraphStore`
+    (`getFilesByPaths`, `getFileSummariesByPaths`, `getDocumentsByPaths`, `getSpecsByIds`, and the existing
+    `getSymbolsByIds`) as set-based worker operations. Each logical batch MUST cross
+    the worker boundary once as one typed RPC and MUST NOT issue one RPC per node.
+
+    File, document, spec, and symbol lookups SHALL use set-based predicates
+    (`path IN (...)`, `id IN (...)`). Large input sets MUST be divided into
+    deterministic bounded SQL parameter chunks inside the worker. Results MUST
+    deduplicate repeated identities, omit unknown identities, preserve first
+    requested-identity order, and return an empty array for empty input without RPC.
+
+    `getFileSummariesByPaths` MUST select only summary columns. File `content` and
+    `description` MUST NOT be selected.
