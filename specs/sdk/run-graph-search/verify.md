@@ -45,6 +45,18 @@
 - **WHEN** `runGraphSearch` is invoked with either spelling
 - **THEN** both spellings map to the same `filePattern` and `includeSnippet` values on the underlying search request
 
+#### Scenario: Preview range is independent from snippet
+
+- **WHEN** `runGraphSearch` runs with `includePreviewRange: true` and no snippet option
+- **THEN** symbol hits carry `startLine` and `endLine` but no `snippet`
+
+#### Scenario: Unrequested preview fields are absent
+
+- **WHEN** `runGraphSearch` runs without snippet or preview range options
+- **THEN** symbol hits have no `snippet`, `startLine`, or `endLine` keys
+- **AND** declaration locations and selection ranges are present
+- **AND** spec and document entries keep `startLine` and `endLine`
+
 ### Requirement: Elimination of legacy path properties
 
 #### Scenario: configRelativePath is not present

@@ -2211,7 +2211,7 @@ describe('SQLiteGraphStore', () => {
     await store.upsertFile(file, [symbol], [])
     await store.rebuildFtsIndexes()
 
-    const results = await store.searchSymbols({ query: 'target' })
+    const results = await store.searchSymbols({ query: 'target', includeSnippet: true })
     expect(results).toHaveLength(1)
 
     // Algorithm budget: 2 non-blank lines up, 2 non-blank lines down
@@ -2224,7 +2224,7 @@ describe('SQLiteGraphStore', () => {
     // 10: (blank)
     // 11:   // line 2 (non-blank 2) -> STOP
 
-    const snippet = results[0]!.snippet
+    const snippet = results[0]!.snippet!
     const lines = snippet.split('\n')
 
     expect(lines).toContain('export function target() {')

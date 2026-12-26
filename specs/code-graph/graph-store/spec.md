@@ -169,6 +169,9 @@ transparent to the result.
 
 - `getFilesByPaths(paths: readonly string[]): Promise<FileNode[]>`
   retrieves every existing requested file.
+- `getFileSummariesByPaths(paths: readonly string[]): Promise<FileSummary[]>`
+  retrieves the lightweight summary of every existing requested file, with the
+  fields of `getAllFileSummaries()` and without `content` or `description`.
 - `getDocumentsByPaths(paths: readonly string[]): Promise<DocumentNode[]>`
   retrieves every existing requested document.
 - `getSpecsByIds(specIds: readonly string[]): Promise<SpecNode[]>`
@@ -231,12 +234,13 @@ These follow the same atomic pattern as `upsertFile()` and `removeFile()`.
 - **`searchDocuments(options: SearchOptions)`** — search document paths and textual content, returning results ranked by relevance in descending order
 - **`rebuildFtsIndexes(): Promise<void>`** — a store-maintenance hook used by implementations whose search indexes require explicit rebuilding after bulk data changes
 
-Search results MUST return match-aware **snippets** and the corresponding 1-based **line range** (`startLine` to `endLine`) from the source content.
+`searchSpecs` and `searchDocuments` results MUST return match-aware **snippets** and the corresponding 1-based **line range** (`startLine` to `endLine`) from the source content. `searchSymbols` results carry a preview snippet and a preview line range only when requested, as defined in `Requirement: Optional symbol search previews`.
 
 Primary identity fields are:
 
 - **specs** — canonical `specId`
 - **symbols** — declared symbol `name` and canonical symbol `id`
+- **documents** — canonical `path`, and any persisted alternate path identity such as `projectRelativePath` when the backend exposes it to search
 
 Search ranking MUST prioritize primary-identity matches ahead of generic content-only matches, but MUST NOT narrow candidate retrieval to identity fields only. Generic text matching across the backend's searchable fields remains part of discovery.
 
@@ -284,17 +288,40 @@ This means, for example:
 
 - **`query`** — the search query string (required)
 - **`limit`** — maximum results to return (default `20`)
-- **`kind`** — filter symbols by `SymbolKind` (symbols only)
+- **`kinds`** — filter symbols by one or more `SymbolKind` values (symbols only)
 - **`filePattern`** — filter symbols and documents by file path glob (supports `*` wildcards, case-insensitive)
 - **`workspace`** — filter results to a single workspace
 - **`excludePaths`** — array of glob patterns to exclude by file path (supports `*` wildcards, case-insensitive)
 - **`excludeWorkspaces`** — array of workspace names to exclude
+- **`includeSnippet`** — request a preview snippet on symbol hits (default `false`; `searchSymbols` only)
+- **`includePreviewRange`** — request the preview line range on symbol hits (default `false`; `searchSymbols` only)
 
-All filters (kind, filePattern, workspace, excludePaths, excludeWorkspaces) are applied before the result limit. `searchSymbols` and `searchDocuments` SHALL honour `filePattern` against the canonical path and `projectRelativePath`. In `filePattern`, `*` is the only wildcard and every other character matches literally. Score calculation and index-maintenance strategy are implementation concerns.
+All filters (kinds, filePattern, workspace, excludePaths, excludeWorkspaces) are applied before the result limit. `searchSymbols` and `searchDocuments` SHALL honour `filePattern` against the canonical path and `projectRelativePath`. In `filePattern`, `*` is the only wildcard and every other character matches literally. Score calculation and index-maintenance strategy are implementation concerns.
 
 Generic text matching (BM25 or equivalent) SHALL still participate in retrieval and SHALL rank the remaining hits after primary-identity preference is applied.
 
-- **documents** — canonical `path`, and any persisted alternate path identity such as `projectRelativePath` when the backend exposes it to search
+### Requirement: Bounded search result materialisation
+
+`searchSymbols`, `searchSpecs`, and `searchDocuments` SHALL apply every requested filter before the result limit inside the backend. A row that does not pass the filters MUST NOT consume a result slot, and a lower-ranked row that passes MUST be returned when higher-ranked rows are filtered out.
+
+The number of result rows the backend hands to the application for one search call MUST NOT exceed `limit`. The backend MUST NOT materialise the full candidate set in order to filter or slice it. It MUST NOT read persisted content into a result, or build a snippet, for a candidate outside the retained rows; full-text matching and scoring against the search index are not restricted by this rule. Deferring content and snippets MUST NOT change which rows are returned, their order, their scores, their snippets, or their line ranges. A `limit` of zero or less SHALL return no results.
+
+Results with equal ranking SHALL be ordered deterministically, so that repeating a search over unchanged data returns the same rows in the same order. The final tie-break SHALL be unique per row: symbol id for symbols, `specId` for specs, and canonical path for documents.
+
+### Requirement: Optional symbol search previews
+
+`includeSnippet` and `includePreviewRange` SHALL be independent options of `searchSymbols`:
+
+- when `includeSnippet` is true, each hit SHALL carry `snippet`
+- when `includePreviewRange` is true, each hit SHALL carry the 1-based inclusive `startLine` and `endLine` of the preview window
+- a field that was not requested MUST be omitted; it MUST NOT be replaced by an empty string or a placeholder line number
+- when neither is requested, the search MUST NOT read any file content
+
+The preview window SHALL contain the symbol declaration line with up to two non-blank lines above and below it, without leading or trailing blank lines. The snippet and the range SHALL describe the same window, whether one or both are requested. Preview content SHALL be read only for the rows retained after the limit. When no content is persisted for the file of a hit, both preview fields SHALL be omitted for that hit.
+
+LF and CRLF versions of the same content SHALL produce identical preview ranges and snippets. Snippet lines SHALL be joined with `\n` and MUST NOT contain the `\r` of a CRLF pair. A lone `\r` MUST NOT start a new line.
+
+These options MUST NOT change which symbols are returned, their order, their score, or their declaration and selection ranges.
 
 ### Requirement: Bulk operations
 

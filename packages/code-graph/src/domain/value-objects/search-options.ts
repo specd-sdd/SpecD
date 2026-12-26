@@ -16,4 +16,8 @@ export interface SearchOptions {
   readonly categories?: readonly FileCategory[]
   readonly includeTests?: boolean
   readonly includeIgnored?: boolean
+  /** Attach a preview snippet to symbol hits. Default false. Symbol search only. */
+  readonly includeSnippet?: boolean
+  /** Attach the preview line range to symbol hits. Default false. Symbol search only. */
+  readonly includePreviewRange?: boolean
 }

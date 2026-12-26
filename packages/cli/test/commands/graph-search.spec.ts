@@ -190,6 +190,7 @@ describe('graph search', () => {
       categories: ['symbols', 'files', 'specs', 'documents'],
       limit: 10,
       includeSnippet: false,
+      includePreviewRange: false,
     })
     expect(mockProvider.searchSymbols).not.toHaveBeenCalled()
     expect(mockProvider.searchReferenceSymbols).not.toHaveBeenCalled()
@@ -227,6 +228,7 @@ describe('graph search', () => {
       categories: ['symbols', 'files'],
       limit: 7,
       includeSnippet: true,
+      includePreviewRange: true,
       kinds: ['function', 'method'],
       filePattern: '*:src/*',
       workspace: 'code-graph',
@@ -567,6 +569,42 @@ describe('graph search', () => {
       endLine: 3,
       endColumn: 8,
     })
+  })
+
+  it('emits symbol preview ranges in --detailed json only with --snippet', async () => {
+    const reference = makeReferenceSymbolResult()
+    const hit = reference.hits[0]!
+    const ranged = { ...hit, startLine: 4, endLine: 9 }
+    for (const [flags, expected] of [
+      [[], { startLine: undefined, endLine: undefined }],
+      [['--snippet'], { startLine: 4, endLine: 9 }],
+    ] as const) {
+      const { mockProvider, getStdout } = setup()
+      mockProvider.search.mockResolvedValue({
+        ...EMPTY_RESULT,
+        symbols: [{ ...reference, hits: [ranged] }],
+      })
+      await makeSearchProgram().parseAsync([
+        'node',
+        'specd',
+        'graph',
+        'search',
+        'Change',
+        '--detailed',
+        '--format',
+        'json',
+        ...flags,
+      ])
+
+      const parsed = JSON.parse(getStdout()) as {
+        readonly symbols: ReadonlyArray<{
+          readonly hits: ReadonlyArray<{ readonly startLine?: number; readonly endLine?: number }>
+        }>
+      }
+      const emitted = parsed.symbols[0]!.hits[0]!
+      expect({ startLine: emitted.startLine, endLine: emitted.endLine }).toEqual(expected)
+      vi.mocked(process.stdout.write).mockClear()
+    }
   })
 
   it('preserves the unified files category and exact ranges in --detailed toon output', async () => {

@@ -96,7 +96,7 @@ Filtered reads SHALL remain bounded and deterministic. Empty inclusion lists SHA
 ### Requirement: Worker-backed exact batch node lookups
 
 SQLite SHALL implement the exact batch node lookups defined by `GraphStore`
-(`getFilesByPaths`, `getDocumentsByPaths`, `getSpecsByIds`, and the existing
+(`getFilesByPaths`, `getFileSummariesByPaths`, `getDocumentsByPaths`, `getSpecsByIds`, and the existing
 `getSymbolsByIds`) as set-based worker operations. Each logical batch MUST cross
 the worker boundary once as one typed RPC and MUST NOT issue one RPC per node.
 
@@ -105,6 +105,9 @@ File, document, spec, and symbol lookups SHALL use set-based predicates
 deterministic bounded SQL parameter chunks inside the worker. Results MUST
 deduplicate repeated identities, omit unknown identities, preserve first
 requested-identity order, and return an empty array for empty input without RPC.
+
+`getFileSummariesByPaths` MUST select only summary columns. File `content` and
+`description` MUST NOT be selected.
 
 ### Requirement: Worker-backed logical declaration mapping
 
@@ -269,8 +272,8 @@ The adapter MUST:
   - Tier 1: `variable` and `property`
     This prevents high-volume fine-grained property and variable symbols from displacing foundational types and callable routines in broad keyword queries.
 - use BM25 ranking for remaining textual matches across searchable columns after identity preference is applied
-- sanitize and join multi-token queries using `OR` logic for broad discovery
-- derive match-aware snippets and the corresponding 1-based line range from persisted file source content or FTS matches
+- derive spec and document match-aware snippets and the corresponding 1-based line range from persisted content and FTS matches
+- derive requested symbol previews from persisted file source content
 
 Observable SQLite ordering semantics MUST hold:
 
@@ -295,6 +298,20 @@ The implementation MAY use stemming, weighted BM25, identity boost unions, or ot
 SQLite identity-aware ranking MUST be expressed through explicit SQL ordering logic over the discovered candidate set, such as computed rank columns or `CASE`-based ordering. Candidate discovery MAY combine FTS `MATCH` results with identity-derived candidates, but it MUST NOT replace FTS retrieval with plain whole-query `LIKE` filtering only.
 
 Persisted `File` content used for snippet extraction SHALL NOT, by itself, become a separate full-text searchable file category in this change.
+
+### Requirement: SQLite filtered and limited search statements
+
+`searchSymbols`, `searchSpecs`, and `searchDocuments` SHALL apply kind, path-pattern, workspace, excluded-path, and excluded-workspace filters inside the SQL statement, before `ORDER BY` and a bound `LIMIT`. They MUST NOT filter or slice an unlimited row set in JavaScript.
+
+SQL filtering SHALL give the same accept or reject decision as the shared domain path rules for `filePattern` and exclusions, including literal treatment of every character other than `*`. The adapter MAY register scalar SQL functions on its connection to reuse those rules. It MUST NOT approximate them with `GLOB` or `LIKE` translations that differ for any path.
+
+The symbol candidate statement MUST NOT select `files.content`. When a symbol preview is requested, content SHALL be read after the limit, at most once per distinct file among the retained rows. When no preview is requested, symbol search MUST NOT select file content at all.
+
+The statement that ranks and limits spec or document candidates MUST NOT select `content` and MUST NOT call `snippet()`. After the limit, content and FTS snippets SHALL be read only for the retained identifiers, using the same `MATCH` expression, in bounded parameter chunks. A retained row that the `MATCH` expression does not select carries an empty snippet. When no row is retained, the follow-up read MUST NOT run.
+
+`LIMIT` MUST receive a non-negative integer; a negative value, which SQLite treats as unlimited, MUST NOT be bound.
+
+These statements MUST NOT require a schema version change.
 
 ### Requirement: Transactional mutation model
 

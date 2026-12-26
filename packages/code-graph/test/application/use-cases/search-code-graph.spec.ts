@@ -134,6 +134,142 @@ describe('SearchCodeGraph', () => {
     })
   })
 
+  it('forwards preview preferences and leaves the preview range off by default', async () => {
+    const spy = vi.spyOn(store, 'searchSymbols')
+
+    await new SearchCodeGraph(store).execute({
+      query: 'anything',
+      categories: ['symbols'],
+      limit: 5,
+      includeSnippet: true,
+    })
+
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ includeSnippet: true, includePreviewRange: false }),
+    )
+  })
+
+  it('never loads full files to classify symbol hits or resolve file selectors', async () => {
+    for (const [path, category] of [
+      ['web:src/a.ts', 'source'],
+      ['web:test/a.spec.ts', 'test'],
+    ] as const) {
+      const file = createFileNode({
+        path,
+        projectRelativePath: path.slice('web:'.length),
+        language: 'typescript',
+        contentHash: path,
+        workspace: 'web',
+        category,
+        content: 'export function classified() {}',
+      })
+      const symbol = createSymbolNode({
+        name: 'classified',
+        kind: SymbolKind.Function,
+        filePath: path,
+        line: 1,
+        column: 0,
+      })
+      await store.upsertFile(file, [symbol], [])
+    }
+    const logical = createLogicalSymbol({
+      workspace: 'web',
+      surface: 'web:src/a.ts',
+      name: 'classified',
+      space: SymbolSpace.Value,
+      ownerId: undefined,
+      memberSemantics: undefined,
+    })
+    await store.replaceReferenceFacts({
+      logicalSymbols: [logical],
+      declarations: [],
+      publicBindings: [
+        createPublicBinding({
+          surface: logical.surface,
+          exportedName: 'classified',
+          space: SymbolSpace.Value,
+          targetId: logical.id,
+        }),
+      ],
+      localBindings: [],
+      steps: [],
+      coverage: [],
+    })
+    const fullLoad = vi.spyOn(store, 'getFilesByPaths')
+    const allSummaries = vi.spyOn(store, 'getAllFileSummaries')
+    const batchSummaries = vi.spyOn(store, 'getFileSummariesByPaths')
+
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'classified',
+      categories: ['symbols'],
+      limit: 5,
+      includeSnippet: false,
+      filePattern: 'web:*',
+    })
+
+    expect(result.symbols.flatMap((group) => group.hits.map((hit) => hit.symbol.filePath))).toEqual(
+      ['web:src/a.ts'],
+    )
+    expect(result.omittedCounts).toMatchObject({ tests: 1 })
+    expect(fullLoad).not.toHaveBeenCalled()
+    expect(allSummaries).not.toHaveBeenCalled()
+    expect(batchSummaries).toHaveBeenCalled()
+    expect(batchSummaries.mock.calls.flatMap(([paths]) => paths)).toEqual(
+      expect.arrayContaining(['web:src/a.ts', 'web:test/a.spec.ts']),
+    )
+  })
+
+  it('exact qualified-name lookup reads neither full files nor unfiltered summaries', async () => {
+    await store.upsertFile(fileNode('core:src/owners.ts', 'core'), [], [])
+    await store.upsertFile(fileNode('core:src/unrelated.ts', 'core'), [], [])
+    const owner = createLogicalSymbol({
+      workspace: 'core',
+      surface: 'core:src/owners.ts',
+      name: 'Owner',
+      space: SymbolSpace.Type,
+      ownerId: undefined,
+      memberSemantics: undefined,
+    })
+    const member = createLogicalSymbol({
+      workspace: 'core',
+      surface: 'core:src/owners.ts',
+      name: 'execute',
+      space: SymbolSpace.Value,
+      ownerId: owner.id,
+      memberSemantics: { kind: 'method', dispatch: 'instance' },
+    })
+    await store.replaceReferenceFacts({
+      logicalSymbols: assignQualifiedNames([owner, member]),
+      declarations: [
+        declaration(owner.id, 'core:src/owners.ts', owner.name, SymbolKind.Class, 1),
+        declaration(member.id, 'core:src/owners.ts', member.name, SymbolKind.Method, 2),
+      ],
+      publicBindings: [],
+      localBindings: [],
+      steps: [],
+      coverage: [],
+    })
+    const fullLoad = vi.spyOn(store, 'getFilesByPaths')
+    const allSummaries = vi.spyOn(store, 'getAllFileSummaries')
+    const batchSummaries = vi.spyOn(store, 'getFileSummariesByPaths')
+
+    const result = await new SearchCodeGraph(store).execute({
+      query: 'Owner.execute',
+      categories: ['symbols'],
+      limit: 5,
+      includeSnippet: false,
+      filePattern: 'core:src/owners.ts',
+    })
+
+    expect(result.symbols.map((item) => item.logicalTarget?.id)).toEqual([member.id])
+    expect(fullLoad).not.toHaveBeenCalled()
+    expect(allSummaries).not.toHaveBeenCalled()
+    expect(batchSummaries).toHaveBeenCalled()
+    expect(batchSummaries.mock.calls.flatMap(([paths]) => paths)).not.toContain(
+      'core:src/unrelated.ts',
+    )
+  })
+
   it('preserves broad kind filtering', async () => {
     const functionSymbol = createSymbolNode({
       name: 'target',

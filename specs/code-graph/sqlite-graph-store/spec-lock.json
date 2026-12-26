@@ -49,7 +49,12 @@
         "queryImpactFrontierDirection",
         "BulkStagingCommitOptions",
         "stageBulkRemovals",
-        "commitBulkStagingSession"
+        "commitBulkStagingSession",
+        "getFileSummariesByPaths",
+        "mapFileSummaryRow",
+        "SQLiteGraphDatabase.searchSpecs",
+        "SQLiteGraphDatabase.searchDocuments",
+        "SQLiteGraphDatabase.hydrateSearchRows"
       ]
     },
     {
@@ -74,7 +79,8 @@
         "SQLiteGraphStore.findPublicBindingsByExportedNames",
         "SQLiteGraphStore.findResolutionSteps",
         "SQLiteGraphStore.findIndexCoverage",
-        "beginBulkIndexSession"
+        "beginBulkIndexSession",
+        "getFileSummariesByPaths"
       ]
     },
     {
@@ -182,6 +188,9 @@
     },
     {
       "file": "code-graph:src/domain/services/reference-fact-order.ts"
+    },
+    {
+      "file": "code-graph:test/infrastructure/sqlite/sqlite-search-bounds.spec.ts"
     }
   ],
   "optimizations": {

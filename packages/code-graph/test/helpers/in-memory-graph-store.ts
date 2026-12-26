@@ -11,6 +11,8 @@ import {
   normalizePublicBinding,
   normalizeLocalBinding,
 } from '../../src/domain/services/reference-fact-order.js'
+import { buildSymbolPreview } from '../../src/domain/services/build-symbol-preview.js'
+import { type SymbolSearchHit } from '../../src/domain/value-objects/symbol-search-hit.js'
 import { matchesFilePattern } from '../../src/domain/services/matches-file-pattern.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -990,6 +992,28 @@ export class InMemoryGraphStore extends GraphStore {
     return results
   }
 
+  async getFileSummariesByPaths(paths: readonly string[]): Promise<FileSummary[]> {
+    this.ensureOpen()
+    const results: FileSummary[] = []
+    for (const path of new Set(paths)) {
+      const file = this.files.get(path)
+      if (file === undefined) continue
+      results.push({
+        path: file.path,
+        projectRelativePath: file.projectRelativePath,
+        language: file.language,
+        contentHash: file.contentHash,
+        workspace: file.workspace,
+        category: file.category,
+        ...(file.namespace !== undefined ? { namespace: file.namespace } : {}),
+        ...(file.namespaceSeparator !== undefined
+          ? { namespaceSeparator: file.namespaceSeparator }
+          : {}),
+      })
+    }
+    return results
+  }
+
   async getDocumentsByPaths(paths: readonly string[]): Promise<DocumentNode[]> {
     this.ensureOpen()
     const results: DocumentNode[] = []
@@ -1322,24 +1346,10 @@ export class InMemoryGraphStore extends GraphStore {
     }))
   }
 
-  async searchSymbols(options: SearchOptions): Promise<
-    Array<{
-      symbol: SymbolNode
-      score: number
-      snippet: string
-      startLine: number
-      endLine: number
-    }>
-  > {
+  async searchSymbols(options: SearchOptions): Promise<SymbolSearchHit[]> {
     this.ensureOpen()
     const query = expandSearchQuery(options.query)
-    const results: Array<{
-      symbol: SymbolNode
-      score: number
-      snippet: string
-      startLine: number
-      endLine: number
-    }> = []
+    const results: SymbolSearchHit[] = []
     for (const sym of this.symbols.values()) {
       const text = `${expandSymbolName(sym.name)} ${sym.comment ?? ''}`.toLowerCase()
       const contentScore = countContentTokenHits(text, query.expandedTokens)
@@ -1362,9 +1372,23 @@ export class InMemoryGraphStore extends GraphStore {
         contentScore,
       })
       const score = composeRankingScore(ranking)
-      results.push({ symbol: sym, score, snippet: '', startLine: 1, endLine: 1 })
+      const wantsPreview = options.includeSnippet === true || options.includePreviewRange === true
+      const content = wantsPreview ? this.files.get(sym.filePath)?.content : undefined
+      const preview = content === undefined ? undefined : buildSymbolPreview(content, sym.line)
+      results.push({
+        symbol: sym,
+        score,
+        ...(options.includeSnippet === true && preview !== undefined
+          ? { snippet: preview.snippet }
+          : {}),
+        ...(options.includePreviewRange === true && preview !== undefined
+          ? { startLine: preview.startLine, endLine: preview.endLine }
+          : {}),
+      })
     }
-    return results.sort((a, b) => b.score - a.score).slice(0, options.limit ?? 20)
+    return results
+      .sort((a, b) => b.score - a.score || a.symbol.id.localeCompare(b.symbol.id))
+      .slice(0, Math.max(0, options.limit ?? 20))
   }
 
   async searchSpecs(
@@ -1398,7 +1422,9 @@ export class InMemoryGraphStore extends GraphStore {
       const score = composeRankingScore(ranking)
       results.push({ spec, score, snippet: '', startLine: 1, endLine: 1 })
     }
-    return results.sort((a, b) => b.score - a.score).slice(0, options.limit ?? 20)
+    return results
+      .sort((a, b) => b.score - a.score || a.spec.specId.localeCompare(b.spec.specId))
+      .slice(0, Math.max(0, options.limit ?? 20))
   }
 
   async searchDocuments(options: SearchOptions): Promise<
@@ -1446,7 +1472,9 @@ export class InMemoryGraphStore extends GraphStore {
       const score = composeRankingScore(ranking)
       results.push({ document, score, snippet: '', startLine: 1, endLine: 1 })
     }
-    return results.sort((a, b) => b.score - a.score).slice(0, options.limit ?? 20)
+    return results
+      .sort((a, b) => b.score - a.score || a.document.path.localeCompare(b.document.path))
+      .slice(0, Math.max(0, options.limit ?? 20))
   }
 
   async searchSourceContentCandidates(

@@ -1,10 +1,12 @@
 import { type FileCategory, type FileNode } from '../value-objects/file-node.js'
+import { type SymbolSearchHit } from '../value-objects/symbol-search-hit.js'
 import { type DocumentNode } from '../value-objects/document-node.js'
 import { type SymbolNode } from '../value-objects/symbol-node.js'
 import { type SymbolKind } from '../value-objects/symbol-kind.js'
 
 /**
- * Content-free file metadata projection returned by {@link GraphStore.getAllFileSummaries}.
+ * Content-free file metadata projection returned by {@link GraphStore.getAllFileSummaries}
+ * and {@link GraphStore.getFileSummariesByPaths}.
  */
 export interface FileSummary {
   /** Workspace-prefixed canonical file path. */
@@ -666,6 +668,17 @@ export abstract class GraphStore
   abstract getFilesByPaths(paths: readonly string[]): Promise<FileNode[]>
 
   /**
+   * Retrieves content-free summaries for an exact batch of canonical file paths.
+   * Duplicate paths are ignored, unknown paths are omitted, and results follow
+   * the first requested-path order. Summaries carry the fields of
+   * {@link GraphStore.getAllFileSummaries} and omit `content` and `description`.
+   * Empty input must return without backend work.
+   * @param paths - Canonical file paths to retrieve.
+   * @returns Existing file summaries in deterministic requested-path order.
+   */
+  abstract getFileSummariesByPaths(paths: readonly string[]): Promise<FileSummary[]>
+
+  /**
    * Retrieves existing documents for an exact batch of canonical paths.
    * Duplicate paths are ignored, unknown paths are omitted, and results follow
    * the first requested-path order.
@@ -924,17 +937,9 @@ export abstract class GraphStore
    * Filters (kind, filePattern, workspace, excludePaths, excludeWorkspaces) are applied
    * before LIMIT in the query — no post-query filtering needed.
    * @param options - Search options including query, limit, and filters.
-   * @returns Matching symbols with BM25 scores and snippets, ordered by relevance.
+   * @returns Matching symbols with BM25 scores, ordered by relevance, with previews only when requested.
    */
-  abstract searchSymbols(options: SearchOptions): Promise<
-    Array<{
-      symbol: SymbolNode
-      score: number
-      snippet: string
-      startLine: number
-      endLine: number
-    }>
-  >
+  abstract searchSymbols(options: SearchOptions): Promise<SymbolSearchHit[]>
 
   /**
    * Full-text search across specs (title, description, and content).

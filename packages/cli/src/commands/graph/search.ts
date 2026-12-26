@@ -279,6 +279,7 @@ Exclude examples:
               categories,
               limit,
               snippet: opts.snippet === true,
+              includePreviewRange: opts.snippet === true,
               specContent: opts.specContent === true,
               ...(kinds !== undefined ? { kinds } : {}),
               ...(opts.file ? { file: opts.file } : {}),
@@ -373,7 +374,9 @@ Exclude examples:
                   }
                   if (opts.snippet) {
                     for (const { snippet, startLine, endLine } of group.hits) {
-                      if (snippet) renderSnippetBlock(lines, snippet, startLine, endLine)
+                      if (snippet && startLine !== undefined && endLine !== undefined) {
+                        renderSnippetBlock(lines, snippet, startLine, endLine)
+                      }
                     }
                   }
                 }

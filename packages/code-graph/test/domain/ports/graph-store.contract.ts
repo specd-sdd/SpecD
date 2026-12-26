@@ -64,6 +64,158 @@ export function graphStoreContractTests(
         if (cleanup) await cleanup()
       })
 
+      it('attaches only the requested symbol preview fields', async () => {
+        const body = ['// above', 'export function previewNeedle() {}', '// below']
+        const files = ['lf', 'crlf'].map((name) =>
+          createFileNode({
+            path: `web:${name}.ts`,
+            projectRelativePath: `${name}.ts`,
+            language: 'typescript',
+            contentHash: `sha256:${name}`,
+            workspace: 'web',
+            content: body.join(name === 'lf' ? '\n' : '\r\n'),
+          }),
+        )
+        const symbols = files.map((file) =>
+          createSymbolNode({
+            name: 'previewNeedle',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 2,
+            column: 0,
+          }),
+        )
+        await store.bulkLoad({ files, documents: [], symbols, specs: [], relations: [] })
+        const query = { query: 'previewNeedle' }
+
+        const neither = await store.searchSymbols(query)
+        const snippetOnly = await store.searchSymbols({ ...query, includeSnippet: true })
+        const rangeOnly = await store.searchSymbols({ ...query, includePreviewRange: true })
+        const both = await store.searchSymbols({
+          ...query,
+          includeSnippet: true,
+          includePreviewRange: true,
+        })
+
+        const snippet = body.join('\n')
+        expect(neither.map((hit) => Object.keys(hit).sort())).toEqual([
+          ['score', 'symbol'],
+          ['score', 'symbol'],
+        ])
+        expect(snippetOnly.map((hit) => [hit.snippet, hit.startLine, hit.endLine])).toEqual([
+          [snippet, undefined, undefined],
+          [snippet, undefined, undefined],
+        ])
+        expect(rangeOnly.map((hit) => [hit.snippet, hit.startLine, hit.endLine])).toEqual([
+          [undefined, 1, 3],
+          [undefined, 1, 3],
+        ])
+        expect(both.map((hit) => [hit.snippet, hit.startLine, hit.endLine])).toEqual([
+          [snippet, 1, 3],
+          [snippet, 1, 3],
+        ])
+        expect(both.map((hit) => hit.symbol.id)).toEqual(neither.map((hit) => hit.symbol.id))
+        expect(await store.searchSymbols({ ...query, limit: 1 })).toEqual(neither.slice(0, 1))
+        expect(await store.searchSymbols({ ...query, limit: 0 })).toEqual([])
+        expect(await store.searchSymbols({ ...query, limit: -1 })).toEqual([])
+        const ids = neither.map((hit) => hit.symbol.id)
+        expect(ids).toEqual([...ids].sort())
+      })
+
+      it('applies filters before the limit', async () => {
+        const files = ['src/a.ts', 'src/b.ts', 'src/c.ts'].map((path) =>
+          createFileNode({
+            path: `web:${path}`,
+            projectRelativePath: path,
+            language: 'typescript',
+            contentHash: `sha256:${path}`,
+            workspace: 'web',
+          }),
+        )
+        const symbols = files.map((file) =>
+          createSymbolNode({
+            name: 'filteredNeedle',
+            kind: SymbolKind.Function,
+            filePath: file.path,
+            line: 1,
+            column: 0,
+          }),
+        )
+        await store.bulkLoad({ files, documents: [], symbols, specs: [], relations: [] })
+
+        const hits = await store.searchSymbols({
+          query: 'filteredNeedle',
+          limit: 1,
+          excludePaths: ['web:src/a.ts', 'web:src/b.ts'],
+        })
+
+        expect(hits.map((hit) => hit.symbol.filePath)).toEqual(['web:src/c.ts'])
+      })
+
+      it('breaks spec and document ranking ties by their unique key', async () => {
+        // Inserted higher key first, so insertion order cannot satisfy the tie-break.
+        const specs = ['web:tie-b', 'web:tie-a'].map((specId) =>
+          createSpecNode({
+            specId,
+            path: `specs/${specId}`,
+            title: 'Tie',
+            contentHash: 'sha256:tie',
+            content: 'tiedneedle',
+            workspace: 'web',
+          }),
+        )
+        const documents = ['web:docs/tie-b.md', 'web:docs/tie-a.md'].map((path) =>
+          createDocumentNode({
+            path,
+            projectRelativePath: path.slice('web:'.length),
+            contentHash: 'sha256:tie',
+            content: 'tiedneedle',
+            workspace: 'web',
+          }),
+        )
+        await store.bulkLoad({ files: [], documents, symbols: [], specs, relations: [] })
+        await store.rebuildFtsIndexes()
+        const query = { query: 'tiedneedle', limit: 1 }
+
+        const specHits = await store.searchSpecs(query)
+        const documentHits = await store.searchDocuments(query)
+
+        expect(specHits.map((hit) => hit.spec.specId)).toEqual(['web:tie-a'])
+        expect(documentHits.map((hit) => hit.document.path)).toEqual(['web:docs/tie-a.md'])
+      })
+
+      it('omits preview fields when the file has no persisted content', async () => {
+        const file = createFileNode({
+          path: 'web:empty.ts',
+          projectRelativePath: 'empty.ts',
+          language: 'typescript',
+          contentHash: 'sha256:empty',
+          workspace: 'web',
+        })
+        const symbol = createSymbolNode({
+          name: 'contentlessNeedle',
+          kind: SymbolKind.Function,
+          filePath: file.path,
+          line: 1,
+          column: 0,
+        })
+        await store.bulkLoad({
+          files: [file],
+          documents: [],
+          symbols: [symbol],
+          specs: [],
+          relations: [],
+        })
+
+        const hits = await store.searchSymbols({
+          query: 'contentlessNeedle',
+          includeSnippet: true,
+          includePreviewRange: true,
+        })
+
+        expect(hits.map((hit) => Object.keys(hit).sort())).toEqual([['score', 'symbol']])
+      })
+
       it('upserts and retrieves a file', async () => {
         const file = createFileNode({
           path: 'src/main.ts',
@@ -612,6 +764,64 @@ export function graphStoreContractTests(
         expect(await store.getFilesByPaths([])).toEqual([])
         expect(await store.getDocumentsByPaths([])).toEqual([])
         expect(await store.getSpecsByIds([])).toEqual([])
+      })
+
+      it('batches file summaries without content and follows exact batch rules', async () => {
+        const fileA = createFileNode({
+          path: 'core:src/summary-a.ts',
+          projectRelativePath: 'src/summary-a.ts',
+          language: 'typescript',
+          contentHash: 'sha256:summary-a',
+          workspace: 'core',
+          description: 'Summary A docs',
+          content: 'export const summaryA = 1',
+        })
+        const fileB = createFileNode({
+          path: 'core:src/summary-b.ts',
+          projectRelativePath: 'src/summary-b.ts',
+          language: 'typescript',
+          contentHash: 'sha256:summary-b',
+          workspace: 'core',
+          description: 'Summary B docs',
+          content: 'export const summaryB = 2',
+          namespace: 'Summary',
+          namespaceSeparator: '.',
+        })
+
+        await store.bulkLoad({ files: [fileA, fileB], symbols: [], specs: [], relations: [] })
+
+        const summaries = await store.getFileSummariesByPaths([
+          fileB.path,
+          'unknown-file',
+          fileA.path,
+          fileB.path,
+          fileB.path,
+        ])
+
+        expect(summaries.map((summary) => summary.path)).toEqual([fileB.path, fileA.path])
+        expect(summaries[0]).toEqual({
+          path: fileB.path,
+          projectRelativePath: fileB.projectRelativePath,
+          language: fileB.language,
+          contentHash: fileB.contentHash,
+          workspace: fileB.workspace,
+          category: fileB.category,
+          namespace: 'Summary',
+          namespaceSeparator: '.',
+        })
+        expect(summaries[1]).toEqual({
+          path: fileA.path,
+          projectRelativePath: fileA.projectRelativePath,
+          language: fileA.language,
+          contentHash: fileA.contentHash,
+          workspace: fileA.workspace,
+          category: fileA.category,
+        })
+        for (const summary of summaries) {
+          expect(summary).not.toHaveProperty('content')
+          expect(summary).not.toHaveProperty('description')
+        }
+        expect(await store.getFileSummariesByPaths([])).toEqual([])
       })
 
       it('stages bounded bulk-session chunks until one commit and deduplicates relations', async () => {
@@ -2945,7 +3155,7 @@ export function graphStoreContractTests(
         const documentHits = await store.searchDocuments({ query: 'docs/change.md' })
 
         expect(symbolHits[0]?.symbol.id).toBe(exactSymbol.id)
-        expect(symbolHits[0]?.snippet).toBeDefined()
+        expect(symbolHits[0]).not.toHaveProperty('snippet')
         expect(specHits[0]?.spec.specId).toBe(exactSpec.specId)
         expect(specHits[0]?.snippet).toBeDefined()
         expect(documentHits[0]?.document.path).toBe(exactDocument.path)

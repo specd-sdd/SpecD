@@ -13,7 +13,12 @@
   "implementation": [
     {
       "file": "sdk:src/orchestration/run-graph-search.ts",
-      "symbols": ["runGraphSearch", "selectOtherMatchSymbolLocation"]
+      "symbols": [
+        "runGraphSearch",
+        "selectOtherMatchSymbolLocation",
+        "RunGraphSearchInput",
+        "ProjectedSymbolHit"
+      ]
     },
     {
       "file": "sdk:test/orchestration/run-graph-search.spec.ts"
@@ -39,36 +44,36 @@
   ],
   "optimizations": {
     "optimizedDescription": {
-      "value": "Host-agnostic SDK `runGraphSearch` orchestrates code-graph search and projects paths to `projectRelativePath`.",
+      "value": "Host-agnostic SDK `runGraphSearch`: code-graph search with `projectRelativePath` projection and selectors.",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:1328cf485d6e4e722c33640e9173d2a7677d00ec3b3f168fe92cc9bd2fd45fb9",
-          "lastModified": "2026-12-20T10:52:24.755Z"
+          "hash": "sha256:867d96c32dacb4cbab25284313ee9599f67d2596b28d50b5fa723202b5ed2177",
+          "lastModified": "2026-12-25T12:32:26.315Z"
         },
         "verify.md": {
-          "hash": "sha256:d40c28d8268431078cfe8fa7c057043c811be75359a938569dcab7d5c089db7d",
-          "lastModified": "2026-12-20T10:52:24.756Z"
+          "hash": "sha256:112a028a4b78fe02379547d6eda69632e193a124ff81ae52b26504ad65b7eddf",
+          "lastModified": "2026-12-25T12:32:26.316Z"
         }
       }
     },
     "optimizedContext": {
-      "value": "# runGraphSearch\n\n## Rules\n- `runGraphSearch(ctx: SdkHostContext, input: RunGraphSearchInput): Promise<RunGraphSearchResult>` SHALL:\n  - Accept 100% of code-graph search options: `query`; optional `categories` (`symbols`, `files`, `specs`, `documents`; default all); `kinds`; `file` or `filePattern`; `exactFile`; `workspace`; `excludePaths`; `excludeWorkspaces`; `fileCategories` (`source`, `test`, `ignored`); `includeTests`; `includeIgnored`; `limit` (default 20); `snippet` or `includeSnippet`; `specContent`; `provider` (caller-owned open `CodeGraphProvider`)\n  - If `input.provider` omitted: open transient provider via `withOpenGraphProvider(ctx, ...)`. If provided: query supplied open provider\n  - Forward all search options to `provider.search(...)`\n  - Project canonical graph locations to `projectRelativePath` via `ctx.kernel.project.getConfig.execute()`:\n    - Symbols: `projectRelativePath` on every declaration (`declaration.location.projectRelativePath`), symbol hit (`symbol.projectRelativePath`), logical target / public binding surface\n    - Files: `projectRelativePath` + canonical `path`; omit `configRelativePath`\n    - Documents: `projectRelativePath` + canonical `path`; omit `configRelativePath`\n    - Specs: retain `specId`, `path`, `title`, `description`\n  - Return category-grouped `RunGraphSearchResult`: `symbols`, `files`, `specs`, `documents`, `omittedCounts`\n- Project each symbol hit through explicit flat TOON-friendly summary adding `declarationText?: string` plus `id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, cleaned `comment`\n- Project deterministic reusable `selector` `<projectRelativePath>:<kind>:<qualifiedIdentifier>` on every symbol group and hit; `<qualifiedIdentifier>` = `<Owner>.<member>` for members, `<name>` for roots\n- Selector projection SHALL be pure from projected symbol metadata + config; no extra graph store queries\n- When `input.categories` is strict subset of four categories: also query non-requested categories, per-category cap 5, return non-empty secondary under `otherMatches`\n- Each `otherMatches` entry: `type` (`symbol` | `file` | `spec` | `document`), `projectRelativePath` (or `path`), primary `line`, concise `label` (selector/name, matched text, or `specId`)\n- Deduplicate `otherMatches` vs primary: omit file matches on exact `projectRelativePath` + declaration line of already-returned primary symbol. Omit categories with zero remaining secondary matches\n- When all four categories requested or `input.categories` omitted: `otherMatches` SHALL NOT be populated\n- `RunGraphSearchResult` SHALL expose `meta` with effective per-category `limit` and `hasMore` (true if ≥1 requested category hit limit)\n\n## Constraints\n- `RunGraphSearchResult` SHALL NOT expose `configRelativePath` or `displayPath`. Filesystem paths relative to repo root SHALL be `projectRelativePath` only\n- Path projection SHALL use project + workspace config alone. SHALL NOT perform graph store reads or availability validation\n- `runGraphSearch` SHALL return pure structured data. Terminal layout, ANSI, text tables, CLI omission notices stay in host presenters\n- SHALL NOT expose on search hit summaries: `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`\n",
+      "value": "# runGraphSearch\n\n## Rules\n- `runGraphSearch(ctx: SdkHostContext, input: RunGraphSearchInput): Promise<RunGraphSearchResult>`.\n- Input (all code-graph search options): `query`; `categories` (`symbols`, `files`, `specs`, `documents`; default all); `kinds`; `file`/`filePattern`; `exactFile` (pattern pre-resolved to exact file); `workspace`; `excludePaths`; `excludeWorkspaces`; `fileCategories` (`source`, `test`, `ignored`); `includeTests`; `includeIgnored`; `limit` (per category, default 20); `snippet`/`includeSnippet`; `specContent`; `provider` (caller-owned open `CodeGraphProvider`).\n- No `provider` → transient via `withOpenGraphProvider(ctx, ...)`; else use it. Forward all options to `provider.search(...)`.\n- Project canonical `<workspace>:<relPath>` to `projectRelativePath` using config (`ctx.kernel.project.getConfig.execute()`):\n  - symbols: every `declaration.location.projectRelativePath`, `symbol.projectRelativePath`, logical target/public binding surface\n  - files, documents: `projectRelativePath` + canonical `path`; omit `configRelativePath`\n  - specs: keep `specId`, `path`, `title`, `description`\n- Result: `symbols`, `files`, `specs`, `documents`, `omittedCounts`, `meta` (effective per-category `limit`; `hasMore` if any requested category hit limit).\n- Symbol hit = explicit flat TOON-friendly summary: `id`, `name`, `kind`, `filePath`, `projectRelativePath`, `line`, `column`, `endLine`, `endColumn`, `selectionRange`, `parentId`, cleaned `comment`, `declarationText?: string`.\n- Every symbol group and hit gets deterministic `selector` `<projectRelativePath>:<kind>:<qualifiedIdentifier>` (`<Owner>.<member>` for members, `<name>` for roots).\n- `categories` strict subset → also query others, cap 5 each, non-empty under `otherMatches`; all four or omitted → no `otherMatches`.\n- `otherMatches` entry: `type` (`symbol`|`file`|`spec`|`document`), `projectRelativePath` (or `path`), primary `line`, concise `label` (selector/name, matched text, `specId`).\n- `symbol`/`file`/`document` entry `line` MUST be in file named by `path`; symbol `path`+`line` from same declaration/hit; surface-only binding without declaration/hit there → surface path, `line` 1.\n- With `file`/`filePattern`, those three types MUST satisfy Code Graph path-matching rule; `spec` entries unfiltered; spec search with file filter not rejected.\n- Dedupe: omit file matches at exact `projectRelativePath` + declaration line of returned primary symbol; drop empty categories.\n\n## Constraints\n- No `configRelativePath`/`displayPath`; repo-root-relative paths only as `projectRelativePath`.\n- Path and selector projection pure (config/symbol metadata); no graph store reads or availability validation.\n- Returns pure data; layout, ANSI, tables, omission notices stay in host presenters.\n- Hit summaries exclude `returnTypeText`, `returnTypeSupplement`, `throwsText`, `throwsSupplement`, `returnPrincipalLogicalId`, `returnPrincipalRequiresUnwrap`.\n",
       "schema": {
         "name": "schema-std",
         "version": 1
       },
       "artifactState": {
         "spec.md": {
-          "hash": "sha256:1328cf485d6e4e722c33640e9173d2a7677d00ec3b3f168fe92cc9bd2fd45fb9",
-          "lastModified": "2026-12-20T10:52:24.755Z"
+          "hash": "sha256:867d96c32dacb4cbab25284313ee9599f67d2596b28d50b5fa723202b5ed2177",
+          "lastModified": "2026-12-25T12:32:26.315Z"
         },
         "verify.md": {
-          "hash": "sha256:d40c28d8268431078cfe8fa7c057043c811be75359a938569dcab7d5c089db7d",
-          "lastModified": "2026-12-20T10:52:24.756Z"
+          "hash": "sha256:112a028a4b78fe02379547d6eda69632e193a124ff81ae52b26504ad65b7eddf",
+          "lastModified": "2026-12-25T12:32:26.316Z"
         }
       }
     }

@@ -48,6 +48,8 @@ export interface RunGraphSearchInput {
   readonly snippet?: boolean
   /** Alias for `snippet`. */
   readonly includeSnippet?: boolean
+  /** Include the preview line range on symbol hits. Independent of `snippet`. */
+  readonly includePreviewRange?: boolean
   /** Include full spec content (for specs category). */
   readonly specContent?: boolean
   /** Optional pre-opened graph provider. When provided, lifecycle is caller-owned. */
@@ -124,8 +126,8 @@ export interface ProjectedSymbolHit {
     readonly declarationText?: string | undefined
   }
   readonly score: number
-  readonly startLine: number
-  readonly endLine: number
+  readonly startLine?: number | undefined
+  readonly endLine?: number | undefined
   readonly snippet?: string | undefined
 }
 
@@ -287,12 +289,15 @@ export async function runGraphSearch(
     const filePattern = input.filePattern ?? input.file
     const includeSnippet = input.includeSnippet ?? input.snippet ?? false
 
+    const includePreviewRange = input.includePreviewRange ?? false
+
     const effectiveLimit = input.limit ?? 20
     const searchInput: SearchCodeGraphInput = {
       query: input.query,
       categories,
       limit: effectiveLimit,
       includeSnippet,
+      includePreviewRange,
       ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
       ...(filePattern !== undefined ? { filePattern } : {}),
       ...(input.exactFile !== undefined ? { exactFile: input.exactFile } : {}),
@@ -342,8 +347,9 @@ export async function runGraphSearch(
               : {}),
           },
           score: h.score,
-          startLine: h.startLine,
-          endLine: h.endLine,
+          ...(includePreviewRange && h.startLine !== undefined && h.endLine !== undefined
+            ? { startLine: h.startLine, endLine: h.endLine }
+            : {}),
           ...(includeSnippet && h.snippet !== undefined ? { snippet: h.snippet } : {}),
         }
       })
@@ -489,6 +495,7 @@ export async function runGraphSearch(
         categories: remainingCategories,
         limit: OTHER_MATCHES_PER_CATEGORY_CAP,
         includeSnippet: false,
+        includePreviewRange: false,
       })
 
       const shownSymbolLocations = new Set<string>()

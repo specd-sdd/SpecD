@@ -440,6 +440,7 @@ describe('runGraphSearch', () => {
       categories: ['symbols', 'files'],
       limit: 10,
       includeSnippet: true,
+      includePreviewRange: false,
       kinds: [SymbolKind.Function],
       filePattern: 'src/*.ts',
       exactFile: true,
@@ -472,6 +473,31 @@ describe('runGraphSearch', () => {
         filePattern: 'src/main.ts',
         includeSnippet: true,
       }),
+    )
+  })
+
+  it('projects the preview range independently from the snippet', async () => {
+    const mockProvider = createMockGraphProvider({
+      search: vi.fn().mockResolvedValue(mockRawSearchResult),
+      open: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    })
+    const ctx = createSearchHost(mockConfig, mockProvider)
+
+    const ranged = await runGraphSearch(ctx, {
+      query: 'Auth',
+      includePreviewRange: true,
+      provider: mockProvider,
+    })
+    const bare = await runGraphSearch(ctx, { query: 'Auth', provider: mockProvider })
+
+    expect(ranged.symbols[0]!.hits[0]).toMatchObject({ startLine: 10, endLine: 20 })
+    expect(ranged.symbols[0]!.hits[0]).not.toHaveProperty('snippet')
+    expect(bare.symbols[0]!.hits[0]).not.toHaveProperty('startLine')
+    expect(bare.symbols[0]!.hits[0]).not.toHaveProperty('endLine')
+    expect(bare.specs[0]).toMatchObject({ startLine: 1, endLine: 10 })
+    expect(mockProvider.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeSnippet: false, includePreviewRange: false }),
     )
   })
 

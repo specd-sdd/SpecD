@@ -16,6 +16,7 @@ import {
   type ReferenceFactsWrite,
   type StorageGenerationSnapshot,
 } from '../../domain/ports/graph-store.js'
+import { type SymbolSearchHit } from '../../domain/value-objects/symbol-search-hit.js'
 import { type DocumentNode } from '../../domain/value-objects/document-node.js'
 import { type FileCategory, type FileNode } from '../../domain/value-objects/file-node.js'
 import { type GraphStatistics } from '../../domain/value-objects/graph-statistics.js'
@@ -350,6 +351,16 @@ export class SQLiteGraphStore extends GraphStore {
   async getFilesByPaths(paths: readonly string[]): Promise<FileNode[]> {
     if (paths.length === 0) return []
     return this.client.sendRequest('getFilesByPaths', { filePaths: paths })
+  }
+
+  /**
+   * Retrieves an exact batch of content-free file summaries through one worker request.
+   * @param paths - Canonical file paths to retrieve.
+   * @returns Existing file summaries in deterministic requested-path order.
+   */
+  async getFileSummariesByPaths(paths: readonly string[]): Promise<FileSummary[]> {
+    if (paths.length === 0) return []
+    return this.client.sendRequest('getFileSummariesByPaths', { filePaths: paths })
   }
 
   /**
@@ -693,15 +704,7 @@ export class SQLiteGraphStore extends GraphStore {
    * @param options - Search options including query and limit.
    * @returns Promise resolving to ranked symbol search hits.
    */
-  async searchSymbols(options: SearchOptions): Promise<
-    Array<{
-      symbol: SymbolNode
-      score: number
-      snippet: string
-      startLine: number
-      endLine: number
-    }>
-  > {
+  async searchSymbols(options: SearchOptions): Promise<SymbolSearchHit[]> {
     return this.client.sendRequest('searchSymbols', {
       query: options.query,
       options,

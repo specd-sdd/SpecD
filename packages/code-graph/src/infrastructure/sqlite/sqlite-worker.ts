@@ -211,6 +211,11 @@ export async function handleMessage(
         result = database.getFilesByPaths(p.filePaths)
         break
       }
+      case 'getFileSummariesByPaths': {
+        const p = payload as { filePaths: readonly string[] }
+        result = database.getFileSummariesByPaths(p.filePaths)
+        break
+      }
       case 'getDocumentsByPaths': {
         const p = payload as { documentPaths: readonly string[] }
         result = database.getDocumentsByPaths(p.documentPaths)

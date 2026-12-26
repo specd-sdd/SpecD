@@ -1,4 +1,5 @@
 import { type GraphStore, type StorageGenerationSnapshot } from '../domain/ports/graph-store.js'
+import { type SymbolSearchHit } from '../domain/value-objects/symbol-search-hit.js'
 import { type AdapterRegistryPort } from '../domain/ports/adapter-registry-port.js'
 import { type IndexCodeGraph } from '../application/use-cases/index-code-graph.js'
 import { type IndexOptions } from '../domain/value-objects/index-options.js'
@@ -195,15 +196,7 @@ export interface CodeGraphProvider {
   clear(): Promise<void>
   detectChanges(changedFiles: string[], maxDepth?: number): Promise<ChangeDetectionResult>
   getHotspots(options?: HotspotOptions): Promise<HotspotResult>
-  searchSymbols(options: SearchOptions): Promise<
-    Array<{
-      symbol: SymbolNode
-      score: number
-      snippet: string
-      startLine: number
-      endLine: number
-    }>
-  >
+  searchSymbols(options: SearchOptions): Promise<SymbolSearchHit[]>
   searchReferenceSymbols(options: SearchOptions): Promise<readonly ReferenceAwareSymbolResult[]>
   search(input: SearchCodeGraphInput): Promise<SearchCodeGraphResult>
   searchSpecs(
@@ -968,15 +961,7 @@ export class CodeGraphProviderImpl implements CodeGraphProvider {
    * @param options - Search options including query, limit, and filters.
    * @returns Matching symbols with BM25 scores, ordered by relevance.
    */
-  async searchSymbols(options: SearchOptions): Promise<
-    Array<{
-      symbol: SymbolNode
-      score: number
-      snippet: string
-      startLine: number
-      endLine: number
-    }>
-  > {
+  async searchSymbols(options: SearchOptions): Promise<SymbolSearchHit[]> {
     await this.assertAvailable()
     return this.store.searchSymbols(options)
   }
@@ -995,7 +980,7 @@ export class CodeGraphProviderImpl implements CodeGraphProvider {
 
   /**
    * Executes the authoritative Code Graph-orchestrated multi-category search.
-   * @param input - Query, selected categories, filters, limit, and snippet preference.
+   * @param input - Query, selected categories, filters, limit, and preview preferences.
    * @returns Unified deterministic category projection.
    */
   async search(input: SearchCodeGraphInput): Promise<SearchCodeGraphResult> {

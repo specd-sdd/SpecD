@@ -11,6 +11,8 @@ import {
   normalizePublicBinding,
   normalizeLocalBinding,
 } from '../../domain/services/reference-fact-order.js'
+import { type SymbolSearchHit } from '../../domain/value-objects/symbol-search-hit.js'
+import { buildSymbolPreview } from '../../domain/services/build-symbol-preview.js'
 import { matchesFilePattern } from '../../domain/services/matches-file-pattern.js'
 import { mkdirSync, rmSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
@@ -152,9 +154,55 @@ interface SqliteDatabase {
   readonly open: boolean
   close(): void
   exec(sql: string): void
+  function(name: string, implementation: (a: unknown, b: unknown, c: unknown) => unknown): unknown
   pragma(pragma: string): unknown
   prepare(sql: string): SqliteStatement
   transaction<TArgs extends unknown[]>(fn: (...args: TArgs) => void): (...args: TArgs) => void
+}
+
+/** Identifier and ranking columns of one retained spec or document search row. */
+interface RankedSearchRow {
+  readonly id: string
+  readonly identity_tier: number
+  readonly identity_token_hits: number
+  readonly identity_match_strength: number
+  readonly text_score: number
+}
+
+/** Persisted spec columns read for one retained search row. */
+interface SpecSearchRow {
+  readonly id: string
+  readonly spec_id: string
+  readonly path: string
+  readonly title: string
+  readonly description: string
+  readonly content_hash: string
+  readonly content: string
+  readonly depends_on_json: string
+  readonly workspace: string
+}
+
+/** Persisted document columns read for one retained search row. */
+interface DocumentSearchRow {
+  readonly id: string
+  readonly path: string
+  readonly project_relative_path: string
+  readonly content_hash: string
+  readonly content: string
+  readonly workspace: string
+}
+
+/** Accept/reject rule applied by the `specd_search_accepts` SQL function. */
+type SearchPredicate = (path: string, projectRelativePath: string | null, extra: string) => boolean
+
+/**
+ * Normalises a search limit so SQLite never receives a negative (unlimited) value.
+ * @param limit - Requested limit.
+ * @returns A non-negative integer.
+ */
+function toSearchLimit(limit: number | undefined): number {
+  const requested = limit ?? 20
+  return Number.isFinite(requested) ? Math.max(0, Math.trunc(requested)) : 0
 }
 
 /**
@@ -388,6 +436,7 @@ interface IdentityCandidatePredicateSql {
 export class SQLiteGraphDatabase {
   private static readonly SQLITE_BUSY_TIMEOUT_MS = 5000
   private db: SqliteDatabase | undefined
+  private searchPredicate: SearchPredicate | undefined
   private _lastIndexedAt: string | undefined
   private _lastIndexedRef: string | null = null
   private _graphFingerprint: string | null = null
@@ -795,6 +844,39 @@ export class SQLiteGraphDatabase {
     return uniquePaths.flatMap((path) => {
       const file = filesByPath.get(path)
       return file === undefined ? [] : [file]
+    })
+  }
+
+  /**
+   * Retrieves a deterministic exact batch of content-free file summaries by canonical paths.
+   * @param paths - Canonical file paths to retrieve.
+   * @returns Existing file summaries in first requested-path order.
+   */
+  getFileSummariesByPaths(paths: readonly string[]): FileSummary[] {
+    const uniquePaths = [...new Set(paths)]
+    if (uniquePaths.length === 0) return []
+
+    const summariesByPath = new Map<string, FileSummary>()
+    for (const chunk of chunksOf(uniquePaths, SQLITE_BATCH_PARAMETER_LIMIT)) {
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = this.statement(
+        `SELECT path, project_relative_path, language, content_hash, workspace, category, namespace, namespace_separator FROM files WHERE path IN (${placeholders})`,
+      ).all(...chunk) as Array<{
+        path: string
+        project_relative_path: string
+        language: string
+        content_hash: string
+        workspace: string
+        category?: string | null
+        namespace?: string | null
+        namespace_separator?: string | null
+      }>
+      for (const row of rows) summariesByPath.set(row.path, this.mapFileSummaryRow(row))
+    }
+
+    return uniquePaths.flatMap((path) => {
+      const summary = summariesByPath.get(path)
+      return summary === undefined ? [] : [summary]
     })
   }
 
@@ -1299,16 +1381,7 @@ export class SQLiteGraphDatabase {
       namespace?: string | null
       namespace_separator?: string | null
     }>
-    return rows.map((row) => ({
-      path: row.path,
-      projectRelativePath: row.project_relative_path,
-      language: row.language,
-      contentHash: row.content_hash,
-      workspace: row.workspace,
-      category: (row.category ?? 'source') as FileCategory,
-      ...(row.namespace != null ? { namespace: row.namespace } : {}),
-      ...(row.namespace_separator != null ? { namespaceSeparator: row.namespace_separator } : {}),
-    }))
+    return rows.map((row) => this.mapFileSummaryRow(row))
   }
 
   /**
@@ -1854,13 +1927,7 @@ export class SQLiteGraphDatabase {
   searchSymbols(
     queryText: string,
     options: SearchOptions = { query: queryText },
-  ): Array<{
-    symbol: SymbolNode
-    score: number
-    snippet: string
-    startLine: number
-    endLine: number
-  }> {
+  ): SymbolSearchHit[] {
     const query = prepareExpandedSearchQuery(queryText)
     if (query.ftsQuery.length === 0) return []
 
@@ -1880,9 +1947,8 @@ export class SQLiteGraphDatabase {
       alternateComponentsExpr: buildIdentityComponentsExpr('lower(s.name)'),
       expandedTokens: query.expandedTokens,
     })
-    const rows = this.ensureOpen()
-      .prepare(
-        `
+    const statement = this.ensureOpen().prepare(
+      `
           WITH raw_candidates AS (
             SELECT
               s.id,
@@ -1927,19 +1993,42 @@ export class SQLiteGraphDatabase {
             s.throws_supplement,
             s.return_principal_logical_id,
             s.return_principal_requires_unwrap,
-            f.content AS file_content,
             ${ranking.selectSql},
             c.text_score
           FROM candidates c
           INNER JOIN symbols s ON s.id = c.id
-          LEFT JOIN files f ON s.file_path = f.path
+          WHERE specd_search_accepts(s.file_path, s.project_relative_path, s.kind) = 1
           ORDER BY identity_tier DESC, identity_token_hits DESC, identity_match_strength DESC, text_score DESC,
             CASE s.kind WHEN 'class' THEN 4 WHEN 'interface' THEN 4 WHEN 'function' THEN 3 WHEN 'method' THEN 3 WHEN 'type' THEN 2 WHEN 'enum' THEN 2 ELSE 1 END DESC,
             s.name ASC,
-            s.line ASC
+            s.line ASC,
+            s.id ASC
+          LIMIT ?
         `,
-      )
-      .all(query.ftsQuery, ...identityCandidates.params, ...ranking.params) as Array<{
+    )
+    const accepts: SearchPredicate = (path, projectRelativePath, kind) => {
+      if (options.kinds && options.kinds.length > 0 && !options.kinds.includes(kind as never)) {
+        return false
+      }
+      if (
+        options.filePattern !== undefined &&
+        !matchesFilePattern(options.filePattern, path, projectRelativePath ?? undefined)
+      ) {
+        return false
+      }
+      const workspace = splitWorkspaceIdentity(path)?.workspace
+      if (options.workspace !== undefined && workspace !== options.workspace) return false
+      if (workspace !== undefined && options.excludeWorkspaces?.includes(workspace)) return false
+      return !matchesExclude(path, options.excludePaths, options.excludeWorkspaces)
+    }
+    const rows = this.runFiltered(accepts, () =>
+      statement.all(
+        query.ftsQuery,
+        ...identityCandidates.params,
+        ...ranking.params,
+        toSearchLimit(options.limit),
+      ),
+    ) as Array<{
       id: string
       name: string
       kind: string
@@ -1962,67 +2051,16 @@ export class SQLiteGraphDatabase {
       throws_supplement: string | null
       return_principal_logical_id: string | null
       return_principal_requires_unwrap: number | null
-      file_content: string | null
       identity_tier: number
       identity_token_hits: number
       identity_match_strength: number
       text_score: number
     }>
 
-    const filtered = rows.filter((row) => {
-      if (options.kinds && options.kinds.length > 0 && !options.kinds.includes(row.kind as never)) {
-        return false
-      }
-      if (options.filePattern !== undefined) {
-        if (!matchesFilePattern(options.filePattern, row.file_path, row.project_relative_path)) {
-          return false
-        }
-      }
-      if (
-        options.workspace !== undefined &&
-        splitWorkspaceIdentity(row.file_path)?.workspace !== options.workspace
-      ) {
-        return false
-      }
-      if (options.excludeWorkspaces !== undefined) {
-        const wsName = splitWorkspaceIdentity(row.file_path)?.workspace
-        if (wsName !== undefined && options.excludeWorkspaces.includes(wsName)) return false
-      }
-      return !matchesExclude(row.file_path, options.excludePaths, options.excludeWorkspaces)
-    })
+    const readPreviewContent = this.createPreviewContentReader(options)
 
-    return filtered.slice(0, options.limit ?? 20).map((row) => {
-      let snippet = ''
-      let startLine = 1
-      let endLine = 1
-
-      if (row.file_content !== null) {
-        const lines = row.file_content.split(/\r?\n/)
-        const targetLine = row.line - 1
-
-        let start = targetLine
-        let nonBlankAbove = 0
-        while (start > 0 && nonBlankAbove < 2) {
-          start--
-          if (lines[start]?.trim().length !== 0) nonBlankAbove++
-        }
-
-        let end = targetLine
-        let nonBlankBelow = 0
-        while (end < lines.length - 1 && nonBlankBelow < 2) {
-          end++
-          if (lines[end]?.trim().length !== 0) nonBlankBelow++
-        }
-
-        while (start < end && lines[start]?.trim().length === 0) start++
-        while (end > start && lines[end]?.trim().length === 0) end--
-
-        snippet = lines.slice(start, end + 1).join('\n')
-        startLine = start + 1
-        endLine = end + 1
-      }
-
-      return {
+    return rows.map((row) => {
+      const hit = {
         symbol: this.mapSymbolRow(row),
         score: composeIdentitySearchScore(
           row.identity_tier,
@@ -2030,11 +2068,57 @@ export class SQLiteGraphDatabase {
           row.identity_match_strength,
           row.text_score,
         ),
-        snippet,
-        startLine,
-        endLine,
+      }
+      const content = readPreviewContent?.(row.file_path) ?? null
+      if (content === null) return hit
+      const preview = buildSymbolPreview(content, row.line)
+      return {
+        ...hit,
+        ...(options.includeSnippet === true ? { snippet: preview.snippet } : {}),
+        ...(options.includePreviewRange === true
+          ? { startLine: preview.startLine, endLine: preview.endLine }
+          : {}),
       }
     })
+  }
+
+  /**
+   * Creates a reader that loads each retained file's content once, or nothing when
+   * no preview was requested.
+   *
+   * @param options - Search options carrying the preview preferences.
+   * @returns Cached content reader, or undefined when no preview is wanted.
+   */
+  private createPreviewContentReader(
+    options: SearchOptions,
+  ): ((filePath: string) => string | null) | undefined {
+    if (options.includeSnippet !== true && options.includePreviewRange !== true) return undefined
+    const statement = this.ensureOpen().prepare('SELECT content FROM files WHERE path = ?')
+    const cache = new Map<string, string | null>()
+    return (filePath) => {
+      const cached = cache.get(filePath)
+      if (cached !== undefined) return cached
+      const row = statement.get(filePath) as { content: string | null } | undefined
+      const content = row?.content ?? null
+      cache.set(filePath, content)
+      return content
+    }
+  }
+
+  /**
+   * Runs one statement with the predicate backing `specd_search_accepts`.
+   *
+   * @param predicate - Accept/reject rule for this search.
+   * @param run - Synchronous statement execution.
+   * @returns The statement result.
+   */
+  private runFiltered<T>(predicate: SearchPredicate, run: () => T): T {
+    this.searchPredicate = predicate
+    try {
+      return run()
+    } finally {
+      this.searchPredicate = undefined
+    }
   }
 
   /**
@@ -2063,14 +2147,12 @@ export class SQLiteGraphDatabase {
       canonicalComponentsExpr: buildIdentityComponentsExpr('lower(s.spec_id)'),
       expandedTokens: query.expandedTokens,
     })
-    const rows = this.ensureOpen()
-      .prepare(
-        `
+    const statement = this.ensureOpen().prepare(
+      `
           WITH raw_candidates AS (
             SELECT
               s.spec_id,
-              (-bm25(spec_fts)) AS text_score,
-              snippet(spec_fts, 3, '', '', '...', 32) AS snippet
+              (-bm25(spec_fts)) AS text_score
             FROM spec_fts
             INNER JOIN specs s ON s.spec_id = spec_fts.spec_id
             WHERE spec_fts MATCH ?
@@ -2079,66 +2161,58 @@ export class SQLiteGraphDatabase {
 
             SELECT
               s.spec_id,
-              0.0 AS text_score,
-              '' AS snippet
+              0.0 AS text_score
             FROM specs s
             WHERE ${identityCandidates.sql}
           ),
           candidates AS (
-            SELECT spec_id, max(text_score) AS text_score, max(snippet) AS snippet
+            SELECT spec_id, max(text_score) AS text_score
             FROM raw_candidates
             GROUP BY spec_id
           )
           SELECT
-            s.spec_id,
-            s.path,
-            s.title,
-            s.description,
-            s.content_hash,
-            s.content,
-            s.depends_on_json,
-            s.workspace,
+            s.spec_id AS id,
             ${ranking.selectSql},
-            c.text_score,
-            c.snippet
+            c.text_score
           FROM candidates c
           INNER JOIN specs s ON s.spec_id = c.spec_id
-          ORDER BY identity_tier DESC, identity_token_hits DESC, identity_match_strength DESC, text_score DESC
+          WHERE specd_search_accepts(s.path, NULL, s.workspace) = 1
+          ORDER BY identity_tier DESC, identity_token_hits DESC, identity_match_strength DESC, text_score DESC, s.spec_id ASC
+          LIMIT ?
         `,
-      )
-      .all(query.ftsQuery, ...identityCandidates.params, ...ranking.params) as Array<{
-      spec_id: string
-      path: string
-      title: string
-      description: string
-      content_hash: string
-      content: string
-      depends_on_json: string
-      workspace: string
-      identity_tier: number
-      identity_token_hits: number
-      identity_match_strength: number
-      text_score: number
-      snippet: string
-    }>
+    )
+    const accepts: SearchPredicate = (path, _projectRelativePath, workspace) => {
+      if (options.workspace !== undefined && workspace !== options.workspace) return false
+      if (options.excludeWorkspaces?.includes(workspace)) return false
+      return !matchesExclude(path, options.excludePaths, options.excludeWorkspaces)
+    }
+    const rows = this.runFiltered(accepts, () =>
+      statement.all(
+        query.ftsQuery,
+        ...identityCandidates.params,
+        ...ranking.params,
+        toSearchLimit(options.limit),
+      ),
+    ) as RankedSearchRow[]
 
-    const filtered = rows.filter((row) => {
-      if (options.workspace !== undefined && row.workspace !== options.workspace) return false
-      if (options.excludeWorkspaces?.includes(row.workspace)) return false
-      return !matchesExclude(row.path, options.excludePaths, options.excludeWorkspaces)
-    })
-
-    return filtered.slice(0, options.limit ?? 20).map((row) => {
-      const { startLine, endLine } = this.calculateLineRange(row.content, row.snippet)
+    return this.hydrateSearchRows<SpecSearchRow>(
+      rows,
+      query.ftsQuery,
+      (placeholders) =>
+        `SELECT spec_id AS id, spec_id, path, title, description, content_hash, content, depends_on_json, workspace FROM specs WHERE spec_id IN (${placeholders})`,
+      (placeholders) =>
+        `SELECT spec_id AS id, snippet(spec_fts, 3, '', '', '...', 32) AS snippet FROM spec_fts WHERE spec_fts MATCH ? AND spec_id IN (${placeholders})`,
+    ).map(({ ranked, row, snippet }) => {
+      const { startLine, endLine } = this.calculateLineRange(row.content, snippet)
       return {
         spec: this.mapSpecRow(row),
         score: composeIdentitySearchScore(
-          row.identity_tier,
-          row.identity_token_hits,
-          row.identity_match_strength,
-          row.text_score,
+          ranked.identity_tier,
+          ranked.identity_token_hits,
+          ranked.identity_match_strength,
+          ranked.text_score,
         ),
-        snippet: row.snippet,
+        snippet,
         startLine,
         endLine,
       }
@@ -2181,14 +2255,12 @@ export class SQLiteGraphDatabase {
       alternateComponentsExpr: buildIdentityComponentsExpr('lower(d.project_relative_path)'),
       expandedTokens: query.expandedTokens,
     })
-    const rows = this.ensureOpen()
-      .prepare(
-        `
+    const statement = this.ensureOpen().prepare(
+      `
           WITH raw_candidates AS (
             SELECT
               d.path,
-              (-bm25(document_fts)) AS text_score,
-              snippet(document_fts, 2, '', '', '...', 32) AS snippet
+              (-bm25(document_fts)) AS text_score
             FROM document_fts
             INNER JOIN documents d ON d.path = document_fts.path
             WHERE document_fts MATCH ?
@@ -2197,69 +2269,109 @@ export class SQLiteGraphDatabase {
 
             SELECT
               d.path,
-              0.0 AS text_score,
-              '' AS snippet
+              0.0 AS text_score
             FROM documents d
             WHERE ${identityCandidates.sql}
           ),
           candidates AS (
-            SELECT path, max(text_score) AS text_score, max(snippet) AS snippet
+            SELECT path, max(text_score) AS text_score
             FROM raw_candidates
             GROUP BY path
           )
           SELECT
-            d.path,
-            d.project_relative_path,
-            d.content_hash,
-            d.content,
-            d.workspace,
+            d.path AS id,
             ${ranking.selectSql},
-            c.text_score,
-            c.snippet
+            c.text_score
           FROM candidates c
           INNER JOIN documents d ON d.path = c.path
-          ORDER BY identity_tier DESC, identity_token_hits DESC, identity_match_strength DESC, text_score DESC
+          WHERE specd_search_accepts(d.path, d.project_relative_path, d.workspace) = 1
+          ORDER BY identity_tier DESC, identity_token_hits DESC, identity_match_strength DESC, text_score DESC, d.path ASC
+          LIMIT ?
         `,
+    )
+    const accepts: SearchPredicate = (path, projectRelativePath, workspace) => {
+      if (options.workspace !== undefined && workspace !== options.workspace) return false
+      if (options.excludeWorkspaces?.includes(workspace)) return false
+      if (matchesExclude(path, options.excludePaths, options.excludeWorkspaces)) return false
+      return (
+        options.filePattern === undefined ||
+        matchesFilePattern(options.filePattern, path, projectRelativePath ?? undefined)
       )
-      .all(query.ftsQuery, ...identityCandidates.params, ...ranking.params) as Array<{
-      path: string
-      project_relative_path: string
-      content_hash: string
-      content: string
-      workspace: string
-      identity_tier: number
-      identity_token_hits: number
-      identity_match_strength: number
-      text_score: number
-      snippet: string
-    }>
+    }
+    const rows = this.runFiltered(accepts, () =>
+      statement.all(
+        query.ftsQuery,
+        ...identityCandidates.params,
+        ...ranking.params,
+        toSearchLimit(options.limit),
+      ),
+    ) as RankedSearchRow[]
 
-    const filtered = rows.filter((row) => {
-      if (options.workspace !== undefined && row.workspace !== options.workspace) return false
-      if (options.excludeWorkspaces?.includes(row.workspace)) return false
-      if (matchesExclude(row.path, options.excludePaths, options.excludeWorkspaces)) return false
-      if (options.filePattern !== undefined) {
-        if (!matchesFilePattern(options.filePattern, row.path, row.project_relative_path)) {
-          return false
-        }
-      }
-      return true
-    })
-
-    return filtered.slice(0, options.limit ?? 20).map((row) => {
-      const { startLine, endLine } = this.calculateLineRange(row.content, row.snippet)
+    return this.hydrateSearchRows<DocumentSearchRow>(
+      rows,
+      query.ftsQuery,
+      (placeholders) =>
+        `SELECT path AS id, path, project_relative_path, content_hash, content, workspace FROM documents WHERE path IN (${placeholders})`,
+      (placeholders) =>
+        `SELECT path AS id, snippet(document_fts, 2, '', '', '...', 32) AS snippet FROM document_fts WHERE document_fts MATCH ? AND path IN (${placeholders})`,
+    ).map(({ ranked, row, snippet }) => {
+      const { startLine, endLine } = this.calculateLineRange(row.content, snippet)
       return {
         document: this.mapDocumentRow(row),
         score: composeIdentitySearchScore(
-          row.identity_tier,
-          row.identity_token_hits,
-          row.identity_match_strength,
-          row.text_score,
+          ranked.identity_tier,
+          ranked.identity_token_hits,
+          ranked.identity_match_strength,
+          ranked.text_score,
         ),
-        snippet: row.snippet,
+        snippet,
         startLine,
         endLine,
       }
+    })
+  }
+
+  /**
+   * Reads node columns and full-text snippets for the retained rows only, keeping
+   * ranking order.
+   *
+   * @param ranked - Ranked and limited identifiers with their ranking columns.
+   * @param ftsQuery - `MATCH` expression used to rank the rows.
+   * @param selectRows - Builds the node query; it must alias the identifier as `id`.
+   * @param selectSnippets - Builds the snippet query, taking the `MATCH` expression first.
+   * @returns Retained rows with their snippet, empty when `MATCH` did not select them.
+   */
+  private hydrateSearchRows<TRow extends { readonly id: string }>(
+    ranked: readonly RankedSearchRow[],
+    ftsQuery: string,
+    selectRows: (placeholders: string) => string,
+    selectSnippets: (placeholders: string) => string,
+  ): Array<{ ranked: RankedSearchRow; row: TRow; snippet: string }> {
+    const rows = new Map<string, TRow>()
+    const snippets = new Map<string, string>()
+    // One bound parameter of each chunk is reserved for the MATCH expression.
+    for (const chunk of chunksOf(
+      ranked.map((item) => item.id),
+      SQLITE_BATCH_PARAMETER_LIMIT - 1,
+    )) {
+      const placeholders = chunk.map(() => '?').join(', ')
+      const db = this.ensureOpen()
+      for (const row of db.prepare(selectRows(placeholders)).all(...chunk) as TRow[]) {
+        rows.set(row.id, row)
+      }
+      for (const match of db
+        .prepare(selectSnippets(placeholders))
+        .all(ftsQuery, ...chunk) as Array<{
+        id: string
+        snippet: string
+      }>) {
+        snippets.set(match.id, match.snippet)
+      }
+    }
+
+    return ranked.flatMap((item) => {
+      const row = rows.get(item.id)
+      return row === undefined ? [] : [{ ranked: item, row, snippet: snippets.get(item.id) ?? '' }]
     })
   }
 
@@ -3870,6 +3982,11 @@ export class SQLiteGraphDatabase {
    * @param db - Db parameter.
    */
   private configureDatabase(db: SqliteDatabase): void {
+    db.function('specd_search_accepts', (path, projectRelativePath, extra) => {
+      const accepts = this.searchPredicate
+      if (accepts === undefined) return 1
+      return accepts(path as string, projectRelativePath as string | null, extra as string) ? 1 : 0
+    })
     db.pragma('foreign_keys = ON')
     db.pragma('journal_mode = WAL')
     db.pragma(`busy_timeout = ${SQLiteGraphDatabase.SQLITE_BUSY_TIMEOUT_MS}`)
@@ -4939,6 +5056,42 @@ export class SQLiteGraphDatabase {
     return {
       startLine: linesBefore,
       endLine: linesBefore + snippetLines - 1,
+    }
+  }
+
+  /**
+   * Maps a content-free files row onto a {@link FileSummary}.
+   *
+   * @param row - Persisted file summary columns.
+   * @param row.path - Canonical file path.
+   * @param row.project_relative_path - Project-relative file path.
+   * @param row.language - Detected language identifier.
+   * @param row.content_hash - Indexed content hash.
+   * @param row.workspace - Owning workspace name.
+   * @param row.category - Optional file category.
+   * @param row.namespace - Optional enclosing namespace.
+   * @param row.namespace_separator - Optional namespace separator.
+   * @returns The mapped file summary without content or description.
+   */
+  private mapFileSummaryRow(row: {
+    path: string
+    project_relative_path: string
+    language: string
+    content_hash: string
+    workspace: string
+    category?: string | null
+    namespace?: string | null
+    namespace_separator?: string | null
+  }): FileSummary {
+    return {
+      path: row.path,
+      projectRelativePath: row.project_relative_path,
+      language: row.language,
+      contentHash: row.content_hash,
+      workspace: row.workspace,
+      category: (row.category ?? 'source') as FileCategory,
+      ...(row.namespace != null ? { namespace: row.namespace } : {}),
+      ...(row.namespace_separator != null ? { namespaceSeparator: row.namespace_separator } : {}),
     }
   }
 

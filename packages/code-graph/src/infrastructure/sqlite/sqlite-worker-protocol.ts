@@ -1,4 +1,5 @@
 import { type DocumentNode } from '../../domain/value-objects/document-node.js'
+import { type SymbolSearchHit } from '../../domain/value-objects/symbol-search-hit.js'
 import { type FileCategory, type FileNode } from '../../domain/value-objects/file-node.js'
 import { type Relation } from '../../domain/value-objects/relation.js'
 import { type RelationType } from '../../domain/value-objects/relation-type.js'
@@ -135,6 +136,8 @@ export interface SQLiteWorkerOperationMap {
   }
   /** Retrieves an exact batch of file nodes. */
   getFilesByPaths: { payload: { filePaths: readonly string[] }; result: FileNode[] }
+  /** Retrieves an exact batch of content-free file summaries. */
+  getFileSummariesByPaths: { payload: { filePaths: readonly string[] }; result: FileSummary[] }
   /** Retrieves an exact batch of document nodes. */
   getDocumentsByPaths: { payload: { documentPaths: readonly string[] }; result: DocumentNode[] }
   /** Retrieves an exact batch of spec nodes. */
@@ -234,13 +237,7 @@ export interface SQLiteWorkerOperationMap {
   /** Searches symbols using FTS. */
   searchSymbols: {
     payload: { query: string; options: SearchOptions }
-    result: Array<{
-      symbol: SymbolNode
-      score: number
-      snippet: string
-      startLine: number
-      endLine: number
-    }>
+    result: SymbolSearchHit[]
   }
   /** Searches specs using FTS. */
   searchSpecs: {

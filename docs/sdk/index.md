@@ -245,7 +245,10 @@ const searchResult = await runGraphSearch(host, {
   categories: ['symbols', 'files'],
   limit: 10,
 })
-// searchResult.hits[0].projectRelativePath === 'packages/core/src/bootstrap.ts'
+// searchResult.symbols[0].hits[0].symbol.projectRelativePath === 'packages/core/src/bootstrap.ts'
+//
+// Symbol hits carry no preview by default. `includeSnippet: true` adds `snippet`;
+// `includePreviewRange: true` adds `startLine`/`endLine`. The two are independent.
 
 // 2. Architectural hotspots: ranked symbols by coupling impact
 const hotspotsResult = await runGraphHotspots(host, {

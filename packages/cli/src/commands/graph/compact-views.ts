@@ -262,13 +262,15 @@ export function projectCompactSearch(
   const relatedSymbols: CompactRelatedSymbolRow[] = []
   const preview = (
     snippet: string | undefined,
-    startLine: number,
-    endLine: number,
+    startLine: number | undefined,
+    endLine: number | undefined,
   ): { snippet?: string; snippetRange?: CompactSnippetRange } => {
     if (!options.includeSnippet || snippet === undefined) return {}
     return {
       snippet,
-      ...(options.includeSnippetRange === true ? { snippetRange: { startLine, endLine } } : {}),
+      ...(options.includeSnippetRange === true && startLine !== undefined && endLine !== undefined
+        ? { snippetRange: { startLine, endLine } }
+        : {}),
     }
   }
 

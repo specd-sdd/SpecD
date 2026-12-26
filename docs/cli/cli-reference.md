@@ -1409,7 +1409,7 @@ If a graph index is currently running, this command may return `GRAPH_BUSY` with
 | `--files`                    | Search only indexed source-file content.                                                                                                                  |
 | `--specs`                    | Search only specs.                                                                                                                                        |
 | `--documents`                | Search only documents.                                                                                                                                    |
-| `--snippet`                  | Include snippet previews. Without it, output stays compact and location-first.                                                                            |
+| `--snippet`                  | Include snippet previews and, with `--detailed`, symbol preview line ranges. Without it, output stays compact and location-first.                         |
 | `--kind <list>`              | Filter symbol results by comma-separated kinds, for example `class,method`.                                                                               |
 | `--config <path>`            | Config file path. Mutually exclusive with `--path`.                                                                                                       |
 | `--path <path>`              | Repository root bootstrap path. Ignores any discovered config.                                                                                            |
@@ -1507,6 +1507,9 @@ there is no error or warning.
 Pass `--snippet` when you want preview text. In `json` and `toon`, the `snippet` field
 is omitted unless `--snippet` is passed. `--spec-content` remains independent and only
 controls whether full spec content is included in structured output.
+
+With `--detailed`, symbol hits carry `startLine` and `endLine` (the preview window) only
+when `--snippet` is passed. Spec and document entries always carry them.
 
 Text output renders each preview, compact or `--detailed`, as a labeled block:
 

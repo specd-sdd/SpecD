@@ -1,4 +1,5 @@
 import {
+  type FileSummary,
   type GraphStore,
   type LogicalDeclaration,
   type LogicalSymbolLookup,
@@ -44,9 +45,9 @@ export type SymbolSearchMatchTier =
 export interface ReferenceAwareSymbolHit {
   readonly symbol: SymbolNode
   readonly score: number
-  readonly snippet: string
-  readonly startLine: number
-  readonly endLine: number
+  readonly snippet?: string
+  readonly startLine?: number
+  readonly endLine?: number
 }
 
 /** Search projection grouped by logical identity while retaining every declaration and binding. */
@@ -68,6 +69,8 @@ export interface SearchCodeGraphInput {
   readonly categories: readonly SearchCategory[]
   readonly limit: number
   readonly includeSnippet: boolean
+  /** Attach the preview line range to symbol hits. Default false. */
+  readonly includePreviewRange?: boolean | undefined
   readonly kinds?: readonly SymbolKind[] | undefined
   readonly filePattern?: string | undefined
   /** True only when Code Graph resolved filePattern to one exact graph file. */
@@ -127,19 +130,19 @@ const MATCH_KIND_WEIGHT: Readonly<Record<SourceSearchMatchKind, number>> = {
 const SOURCE_CONTENT_CANDIDATE_PAGE_SIZE = 512
 
 /**
- * Loads project-relative paths for canonical public-binding or logical-target surfaces.
+ * Loads content-free metadata for the given graph files.
  * @param store - Open graph store.
- * @param surfaces - Canonical surface paths to resolve.
- * @returns Map from canonical surface path to `projectRelativePath`.
+ * @param paths - Canonical file paths to resolve.
+ * @returns Map from canonical path to file summary.
  */
-async function loadSurfaceProjectRelativePaths(
+async function loadFileSummaries(
   store: GraphStore,
-  surfaces: readonly string[],
-): Promise<ReadonlyMap<string, string>> {
-  const uniqueSurfaces = [...new Set(surfaces.filter((surface) => surface.length > 0))]
-  if (uniqueSurfaces.length === 0) return new Map()
-  const files = await store.getFilesByPaths(uniqueSurfaces)
-  return new Map(files.map((file) => [file.path, file.projectRelativePath]))
+  paths: readonly string[],
+): Promise<ReadonlyMap<string, FileSummary>> {
+  const wanted = [...new Set(paths.filter((path) => path.length > 0))]
+  if (wanted.length === 0) return new Map()
+  const summaries = await store.getFileSummariesByPaths(wanted)
+  return new Map(summaries.map((file) => [file.path, file]))
 }
 
 /** Orchestrates semantic and content search lanes for every graph category. */
@@ -153,7 +156,7 @@ export class SearchCodeGraph {
   /**
    * Executes one multi-category search and applies all grouping, suppression, and
    * final limits inside Code Graph.
-   * @param input - Query, selected categories, filters, limit, and snippet preference.
+   * @param input - Query, selected categories, filters, limit, and preview preferences.
    * @returns Deterministic category-grouped search projection.
    */
   async execute(input: SearchCodeGraphInput): Promise<SearchCodeGraphResult> {
@@ -181,6 +184,8 @@ export class SearchCodeGraph {
     const options: SearchOptions = {
       query: input.query,
       limit: Math.max(input.limit * 4, input.limit),
+      includeSnippet: input.includeSnippet,
+      includePreviewRange: input.includePreviewRange ?? false,
       ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
       ...(input.filePattern !== undefined ? { filePattern: input.filePattern } : {}),
       ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
@@ -218,13 +223,12 @@ export class SearchCodeGraph {
           symbolFilePaths.add(h.symbol.filePath)
         }
       }
-      const files = await this.store.getFilesByPaths([...symbolFilePaths])
-      const fileCategoryMap = new Map(files.map((f) => [f.path, f.category]))
+      const symbolFiles = await loadFileSummaries(this.store, [...symbolFilePaths])
 
       for (const cand of symbolCandidates) {
         const primaryPath =
           cand.declarations[0]?.declaration.location.filePath ?? cand.hits[0]?.symbol.filePath
-        const cat = primaryPath ? (fileCategoryMap.get(primaryPath) ?? 'source') : 'source'
+        const cat = primaryPath ? (symbolFiles.get(primaryPath)?.category ?? 'source') : 'source'
         if (!admittedFileCategories.has(cat)) {
           if (primaryPath) {
             if (cat === 'test') omittedTestFiles.add(primaryPath)
@@ -340,10 +344,10 @@ export class SearchCodeGraph {
         binding.targetId === undefined ? [] : [binding.targetId],
       ),
     ])
-    const surfaceProjectRelativePaths =
+    const surfaceFiles =
       options.filePattern === undefined
-        ? new Map<string, string>()
-        : await loadSurfaceProjectRelativePaths(
+        ? new Map<string, FileSummary>()
+        : await loadFileSummaries(
             this.store,
             publicBindings.map((binding) => binding.surface),
           )
@@ -382,7 +386,7 @@ export class SearchCodeGraph {
             matchesFilePattern(
               options.filePattern!,
               binding.surface,
-              surfaceProjectRelativePaths.get(binding.surface),
+              surfaceFiles.get(binding.surface)?.projectRelativePath,
             ),
           )
         ) {
@@ -546,7 +550,7 @@ export class SearchCodeGraph {
           )
           .map((item) => item.logicalSymbolId),
       )
-      const surfaceProjectRelativePaths = await loadSurfaceProjectRelativePaths(
+      const surfaceFiles = await loadFileSummaries(
         this.store,
         targets.map((target) => target.surface),
       )
@@ -556,7 +560,7 @@ export class SearchCodeGraph {
           matchesFilePattern(
             filePattern,
             target.surface,
-            surfaceProjectRelativePaths.get(target.surface),
+            surfaceFiles.get(target.surface)?.projectRelativePath,
           ),
       )
     }

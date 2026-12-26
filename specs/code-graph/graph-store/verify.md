@@ -187,7 +187,7 @@
 #### Scenario: Symbol search result includes file-backed snippet
 
 - **GIVEN** a matching symbol with a persisted source file and recorded location
-- **WHEN** `searchSymbols(...)` returns that symbol
+- **WHEN** `searchSymbols(...)` returns that symbol with `includeSnippet: true`
 - **THEN** the result includes a `snippet` preview derived from persisted file source content around the symbol location
 
 #### Scenario: Spec search matches description and content
@@ -322,6 +322,68 @@
 - **AND** another spec ID contains substring `core` only inside a larger token such as `score`
 - **WHEN** `searchSpecs({ query: 'core' })` is executed
 - **THEN** the real component match appears ahead of the arbitrary-substring hit
+
+### Requirement: Bounded search result materialisation
+
+#### Scenario: Filtered-out top candidates do not consume the limit
+
+- **GIVEN** more than `limit` higher-ranked candidates that a filter rejects
+- **AND** one lower-ranked candidate that the filter accepts
+- **WHEN** the search runs with that filter and limit
+- **THEN** the accepted candidate is returned
+- **AND** this holds for symbol, spec, and document search
+
+#### Scenario: Backend hands over no more rows than the limit
+
+- **GIVEN** many more matching candidates than the limit, spread over several files
+- **WHEN** `searchSymbols`, `searchSpecs`, or `searchDocuments` runs with `limit: 3`
+- **THEN** at most 3 result rows cross from the backend to the application
+- **AND** no persisted content is read and no snippet is built for a candidate outside those rows
+
+#### Scenario: Ties are ordered by a unique key
+
+- **GIVEN** two symbols with equal ranking, name, and declaration line in different files
+- **WHEN** the same search is repeated with `limit: 1`
+- **THEN** every run returns the same symbol, the one with the lower id
+
+#### Scenario: Non-positive limit returns nothing
+
+- **WHEN** a search runs with `limit: 0` or `limit: -1`
+- **THEN** the result is empty
+
+### Requirement: Optional symbol search previews
+
+#### Scenario: Each combination of preview options
+
+- **GIVEN** a matching symbol with persisted file content
+- **WHEN** `searchSymbols` runs with each combination of `includeSnippet` and `includePreviewRange`
+- **THEN** `snippet` is present only when `includeSnippet` is true
+- **AND** `startLine` and `endLine` are present only when `includePreviewRange` is true
+- **AND** the symbols, order, scores, and selection ranges are identical across the four combinations
+
+#### Scenario: No preview requested reads no content
+
+- **WHEN** `searchSymbols` runs without either preview option
+- **THEN** no file content is read
+
+#### Scenario: LF and CRLF previews are identical
+
+- **GIVEN** two copies of one source file that differ only in LF and CRLF line endings
+- **WHEN** their symbols are searched with both preview options
+- **THEN** `startLine`, `endLine`, and `snippet` are identical
+- **AND** neither snippet contains `\r`
+
+#### Scenario: Lone carriage return does not split a line
+
+- **GIVEN** a source line containing a `\r` that is not followed by `\n`
+- **WHEN** a preview covering that line is built
+- **THEN** the `\r` stays inside the line and line numbers do not change
+
+#### Scenario: Missing file content omits preview fields
+
+- **GIVEN** a matching symbol whose file has no persisted content
+- **WHEN** both preview options are requested
+- **THEN** the hit is returned without `snippet`, `startLine`, or `endLine`
 
 ### Requirement: Query methods
 
@@ -479,6 +541,15 @@
 - **WHEN** display paths are derived
 - **THEN** derivation uses project and workspace configuration only
 - **AND** `getFilesByPaths`, `getDocumentsByPaths`, `getSpecsByIds`, or `getSymbolsByIds` is not invoked for path derivation
+
+#### Scenario: File summaries by path omit content and follow exact batch rules
+
+- **GIVEN** a requested path list with duplicates, existing files with content, and an unknown path
+- **WHEN** `getFileSummariesByPaths()` is called
+- **THEN** each existing file summary is returned once in first-requested order
+- **AND** unknown paths are omitted
+- **AND** no summary includes `content` or `description`
+- **AND** empty input returns an empty array without backend work
 
 ### Requirement: Metadata-only and lightweight summary queries
 

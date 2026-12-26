@@ -268,6 +268,13 @@
 - **WHEN** an exact batch node query has no paths, ids, or spec ids
 - **THEN** it returns an empty array without dispatching a worker RPC or executing SQL
 
+#### Scenario: File summary batch selects no content
+
+- **GIVEN** several persisted files with content
+- **WHEN** `getFileSummariesByPaths` is invoked for some of them
+- **THEN** the statement selects neither `content` nor `description`
+- **AND** only rows for the requested paths are read
+
 ### Requirement: Worker-backed logical declaration mapping
 
 #### Scenario: Mapping batch crosses the worker boundary once
@@ -495,8 +502,9 @@
 
 #### Scenario: Symbol result derives snippet from file content even for comment-driven hit
 
-- **GIVEN** a symbol search hit is returned because of matched comment text
-- **WHEN** `searchSymbols(...)` returns the symbol
+- **GIVEN** a symbol whose query match comes primarily from its comment
+- **AND** the symbol has a persisted file path and source location
+- **WHEN** `searchSymbols()` returns the symbol with a snippet requested
 - **THEN** the result snippet is derived from persisted file source content at the symbol location
 
 #### Scenario: FTS structures can be refreshed after bulk writes
@@ -611,6 +619,45 @@
 - **WHEN** `searchSymbols()` is executed on the SQLite backend
 - **THEN** the class (Tier 4) ranks above the function (Tier 3), which ranks above the type (Tier 2), which ranks above the property (Tier 1)
 - **AND** fine-grained property and variable symbols do not displace foundational classes and functions in equal-relevance rankings
+
+### Requirement: SQLite filtered and limited search statements
+
+#### Scenario: Candidate statement excludes file content
+
+- **WHEN** symbol search runs, with or without preview options
+- **THEN** the candidate statement does not select `files.content`
+
+#### Scenario: One content read per retained file
+
+- **GIVEN** several retained symbol hits in the same file
+- **WHEN** a preview is requested
+- **THEN** that file content is read once
+- **AND** files whose candidates were all cut by the limit are not read
+
+#### Scenario: Spec and document content is read only for retained rows
+
+- **GIVEN** more matching specs and documents than the limit
+- **WHEN** `searchSpecs` or `searchDocuments` runs with `limit: 2`
+- **THEN** the ranking statement selects no `content` and calls no `snippet()`
+- **AND** the follow-up read returns content and snippets for at most the 2 retained rows
+
+#### Scenario: Identity-only hit keeps an empty snippet
+
+- **GIVEN** a spec or document found through its identity but not through the full-text `MATCH`
+- **WHEN** it is among the retained rows
+- **THEN** it is returned with an empty snippet
+
+#### Scenario: SQL filtering matches the domain path rules
+
+- **GIVEN** paths containing `(`, `[`, `+`, `%`, and `_`, and a path that matches only through `projectRelativePath`
+- **WHEN** search runs with `filePattern` or `excludePaths` selectors over them
+- **THEN** the accepted rows are exactly those accepted by the shared domain path rules
+- **AND** no selector raises a pattern syntax error
+
+#### Scenario: Negative limit is not treated as unlimited
+
+- **WHEN** a search runs with `limit: -1`
+- **THEN** no rows are returned
 
 ### Requirement: Transactional mutation model
 

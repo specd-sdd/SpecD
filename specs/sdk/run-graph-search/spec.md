@@ -24,6 +24,7 @@ Provides a host-agnostic SDK orchestration function `runGraphSearch` that combin
    - `includeIgnored`: optional boolean to include ignored category files.
    - `limit`: optional maximum results per category (defaulting to 20).
    - `snippet` or `includeSnippet`: optional boolean requesting code snippet previews.
+   - `includePreviewRange`: optional boolean requesting the preview line range on symbol hits (default `false`, independent of the snippet option).
    - `specContent`: optional boolean requesting full specification requirement markdown.
    - `provider`: optional pre-opened caller-owned `CodeGraphProvider`.
 2. When `input.provider` is omitted, open a transient provider using `withOpenGraphProvider(ctx, ...)`. When provided, execute queries on the supplied open provider directly.
@@ -33,7 +34,8 @@ Provides a host-agnostic SDK orchestration function `runGraphSearch` that combin
    - On file entries: include `projectRelativePath` alongside canonical `path`, and omit `configRelativePath`.
    - On document entries: include `projectRelativePath` alongside canonical `path`, and omit `configRelativePath`.
    - On spec entries: retain `specId`, `path`, `title`, and `description`.
-5. Return a category-grouped `RunGraphSearchResult` containing `symbols`, `files`, `specs`, `documents`, and `omittedCounts`.
+5. On symbol hits, include `snippet` only when a snippet was requested, and `startLine`/`endLine` only when a preview range was requested. Omitted fields MUST NOT be replaced by placeholders. Declaration locations, selection ranges, and the match ranges of file, spec, and document entries SHALL be returned regardless of these options.
+6. Return a category-grouped `RunGraphSearchResult` containing `symbols`, `files`, `specs`, `documents`, and `omittedCounts`.
 
 ### Requirement: Elimination of legacy path properties
 

@@ -35,7 +35,8 @@
         "SpecSummary",
         "SymbolSummary",
         "IndexWriteSession",
-        "CompatibilityIndexWriteSession"
+        "CompatibilityIndexWriteSession",
+        "getFileSummariesByPaths"
       ]
     },
     {
@@ -52,7 +53,8 @@
         "getIncomingSymbolRelations",
         "getOutgoingSymbolRelations",
         "InMemoryGraphStore.searchDocuments",
-        "searchSourceContentCandidates"
+        "searchSourceContentCandidates",
+        "getFileSummariesByPaths"
       ]
     },
     {
@@ -85,7 +87,8 @@
         "searchSourceCandidates",
         "SQLiteGraphDatabase.searchDocuments",
         "searchSymbols",
-        "searchDocuments"
+        "searchDocuments",
+        "SQLiteGraphDatabase.searchSpecs"
       ]
     },
     {
@@ -94,7 +97,8 @@
         "SQLiteGraphStore",
         "getSymbolsByIds",
         "getIncomingSymbolRelations",
-        "getOutgoingSymbolRelations"
+        "getOutgoingSymbolRelations",
+        "getFileSummariesByPaths"
       ]
     },
     {
@@ -197,6 +201,21 @@
     },
     {
       "file": "code-graph:src/domain/errors/index.ts"
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/search-options.ts",
+      "symbols": ["SearchOptions"]
+    },
+    {
+      "file": "code-graph:src/domain/value-objects/symbol-search-hit.ts",
+      "symbols": ["SymbolSearchHit"]
+    },
+    {
+      "file": "code-graph:src/domain/services/build-symbol-preview.ts",
+      "symbols": ["buildSymbolPreview"]
+    },
+    {
+      "file": "code-graph:src/infrastructure/sqlite/sqlite-worker-protocol.ts"
     }
   ],
   "optimizations": {

@@ -344,6 +344,12 @@
 - **THEN** structured output omits snippet content
 - **AND** the occurrence still exposes the precise match range computed with the LF and CRLF line-break rule
 
+#### Scenario: Symbol previews are identical for LF and CRLF
+
+- **GIVEN** indexed copies of one source file that differ only in LF and CRLF line endings
+- **WHEN** symbol search runs with `--snippet --detailed`
+- **THEN** corresponding hits expose identical `startLine`, `endLine`, and snippet text
+
 ### Requirement: Error cases
 
 #### Scenario: Provider cannot be opened exits with code 3
@@ -396,7 +402,8 @@
 - **WHEN** `specd graph search "hook" --detailed --format json` is run
 - **THEN** output is `{"symbols":[...],"files":[...],"specs":[...],"documents":[...]}`
 - **AND** each entry includes a `workspace` field and a `score` field
-- **AND** each entry includes `startLine` and `endLine` fields
+- **AND** spec and document entries include `startLine` and `endLine` fields
+- **AND** symbol hits include no `startLine` or `endLine` fields unless `--snippet` was passed
 - **AND** no entry includes a `snippet` field unless `--snippet` was passed
 - **AND** spec entries include `specId`, `path`, `title`, `description` but NOT `content`
 - **AND** document entries include `path`, `projectRelativePath` but NOT `content`
@@ -408,19 +415,20 @@
 
 - **WHEN** `specd graph search "hook" --detailed --format json --snippet` is run
 - **THEN** visible result entries include a `snippet` field
-- **AND** the entries still include `startLine` and `endLine`
+- **AND** symbol hits include `startLine` and `endLine`
 
 #### Scenario: Toon output omits snippet unless requested
 
 - **WHEN** `specd graph search "hook" --detailed --format toon` is run without `--snippet`
 - **THEN** visible result entries omit the `snippet` field
-- **AND** the entries still include `startLine` and `endLine`
+- **AND** symbol hits omit `startLine` and `endLine`
+- **AND** spec and document entries still include `startLine` and `endLine`
 
 #### Scenario: Toon output includes snippet when requested
 
 - **WHEN** `specd graph search "hook" --detailed --format toon --snippet` is run
 - **THEN** visible result entries include a `snippet` field
-- **AND** the entries still include `startLine` and `endLine`
+- **AND** symbol hits include `startLine` and `endLine`
 
 #### Scenario: JSON with --spec-content includes full spec content
 

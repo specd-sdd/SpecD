@@ -252,6 +252,7 @@ export {
 
 // Search
 export { type SearchOptions } from './domain/value-objects/search-options.js'
+export { type SymbolSearchHit } from './domain/value-objects/symbol-search-hit.js'
 export type {
   ReferenceAwareSymbolHit,
   ReferenceAwareSymbolResult,

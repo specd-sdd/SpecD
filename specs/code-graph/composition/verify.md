@@ -205,6 +205,11 @@
 - **THEN** every enumerated export is present
 - **AND** no concrete store class, raw IPC envelope, or index-lock helper is exported
 
+#### Scenario: Symbol search hit type is public
+
+- **WHEN** a host imports `SymbolSearchHit` as a type from `@specd/code-graph`
+- **THEN** it resolves and matches the result element of `CodeGraphProvider.searchSymbols`
+
 ### Requirement: Public and internal entry points
 
 #### Scenario: package.json exports public and internal
@@ -427,3 +432,23 @@
 - **WHEN** it imports `matchesFilePattern`
 - **THEN** the function is available and applies the same selector rule as unified search
 - **AND** `compileFilePattern` is not exported from the public surface
+
+#### Scenario: Preview preferences are independent
+
+- **GIVEN** a query with symbol, source-file, spec, and document matches
+- **WHEN** the unified search runs with each combination of snippet and preview range preferences
+- **THEN** symbol hits carry `snippet` only when a snippet was requested and `startLine`/`endLine` only when a preview range was requested
+- **AND** file match ranges, spec and document line ranges, and symbol selection ranges are unchanged
+
+#### Scenario: Preview range defaults to off
+
+- **WHEN** the unified search runs with a snippet preference and no preview range preference
+- **THEN** symbol hits carry `snippet` without `startLine` or `endLine`
+
+#### Scenario: Symbol classification reads only the needed file summaries
+
+- **GIVEN** symbol matches in source and test files, and unrelated files in the graph
+- **WHEN** the unified search runs on symbols with a wildcard `filePattern`
+- **THEN** test results are omitted and counted as before
+- **AND** no full file node is loaded and no unfiltered file summary read occurs
+- **AND** only summaries for files of the matched symbols and target surfaces are requested

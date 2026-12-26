@@ -56,6 +56,8 @@ Source-file match ranges and snippet previews SHALL treat LF (`\n`) and CRLF (`\
 
 A lone CR (`\r`) that is not part of a CRLF pair MUST NOT start a new line. It SHALL remain inside the current line for both match ranges and snippet splitting. This file-search line model is the scoped rule for source-content locations in this command. Hash and marker normalization remain owned by `default:_global/cross-platform`.
 
+Symbol preview ranges and snippets SHALL follow the same line-break rule.
+
 Snippet previews SHALL split persisted source lines with the same line-break rule and SHALL join preview lines with `\n`. Without `--snippet`, structured output SHALL still expose precise match ranges computed with this line-ending rule.
 
 LF and CRLF versions of the same source SHALL keep identical file ranking, occurrence suppression, `totalMatches`, retained matches, and `omittedMatches`. Search MUST continue to derive these locations from persisted indexed content and MUST NOT read live source files.
@@ -72,7 +74,7 @@ Detailed structured symbol entries SHALL expose logical identity, declarations, 
 
 Detailed source-file entries SHALL expose file identity (`workspace` and canonical `path`), `projectRelativePath`, retained precise matches, `totalMatches`, and `omittedMatches`; each match identifies whether it came from the complete query, a raw term, or an expanded term. Source-file entries in structured output SHALL NOT expose `configRelativePath`. General and wildcard-path output SHALL preserve the relevance-tier ordering of retained occurrences, while exact single-file output SHALL preserve source order. Detailed text SHALL render `N more matches in this file` when matches were omitted. Spec and document entries retain their existing identities and match locations; document entries in structured output SHALL expose `projectRelativePath` and SHALL NOT expose `configRelativePath`.
 
-Without `--snippet`, structured output omits snippet content but retains precise match ranges, and text renders compact locations. With `--snippet`, every category MAY include sanitized match-centered preview blocks with a snippet range distinct from the underlying match or symbol range.
+Without `--snippet`, structured output omits snippet content but retains precise match ranges, declaration locations, and selection ranges, and text renders compact locations. Detailed symbol hits SHALL NOT carry the preview range fields `startLine` and `endLine` without `--snippet`. With `--snippet`, every category MAY include sanitized match-centered preview blocks with a snippet range distinct from the underlying match or symbol range, and the command SHALL request both the snippet and the preview range for symbol hits. No separate flag controls the preview range.
 
 A file containing several occurrences SHALL be rendered once with its ordered matches. A file whose declaration occurrence duplicates a symbol result but also contains a call, string, comment, or other non-symbol occurrence SHALL render only the remaining occurrences.
 
